@@ -149,6 +149,21 @@ public:
 		return simp_stats.sc_calls == 0 && simp_stats.sc_rows == 0 &&
 				simp_rows_.size() == 0;
 	}
+
+	bool indexedHelper(bool inactive) {
+		if (inactive && !simp_rows_.set(rows_.back(), rows_.back().content,
+				false, decisionLevel())) return false;
+		if (inactive)
+			return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+					simp_stats.sc_commits == 0;
+		return commit(1, 3, false) && simp_stats.sc_pairs == 1 &&
+				simp_stats.sc_occurrences > 0 && simp_stats.sc_candidates > 8;
+	}
+
+	bool disjointIndex() {
+		return unchanged(false) && simp_stats.sc_candidates == 0 &&
+				simp_stats.sc_occurrences == 2 * rows_.size();
+	}
 };
 
 GPMC::Configuration scConfig(
@@ -166,6 +181,8 @@ GPMC::Configuration scConfig(
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 	return config;
 }
 
@@ -283,6 +300,29 @@ int main() {
 		SCTestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(positive) || !counter.ablationSkipsSC()) return 12;
+	}
+	for (bool inactive : {false, true}) {
+		GPMC::Configuration config = scConfig();
+		SCTestCounter counter(config);
+		counter.init();
+		std::ostringstream formula;
+		formula << "* #variable= 13 #constraint= 12\n"
+				<< "+8 x1 +3 x2 +2 x3 >= 5 ;\n";
+		for (int variable = 4; variable <= 13; ++variable)
+			formula << "+1 x1 +1 x" << variable << " >= 1 ;\n";
+		formula << "+1 x2 +1 x3 >= 1 ;\n";
+		if (!counter.prepare(formula.str()) || !counter.indexedHelper(inactive))
+			return 13;
+	}
+	{
+		GPMC::Configuration config = scConfig();
+		SCTestCounter counter(config);
+		counter.init();
+		std::ostringstream formula;
+		formula << "* #variable= 40 #constraint= 20\n";
+		for (int variable = 1; variable <= 40; variable += 2)
+			formula << "+1 x" << variable << " +1 x" << variable + 1 << " >= 1 ;\n";
+		if (!counter.prepare(formula.str()) || !counter.disjointIndex()) return 14;
 	}
 	return 0;
 }

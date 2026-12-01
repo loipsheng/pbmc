@@ -7,6 +7,11 @@
 /build-debug/
 /bin/
 /bin-debug/
+/build-lp/
+/build-debug-lp/
+/bin-lp/
+/bin-debug-lp/
+/.deps/
 
 # Upstream repositories downloaded by setup-complete-code.sh.
 /temp-source-clones/

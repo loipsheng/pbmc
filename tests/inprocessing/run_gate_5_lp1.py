@@ -17,8 +17,8 @@ from mc_oracle import count_models
 
 
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
-_OFF = "1:2:3:4:5:6:7:8:9:10:11"
-_SBLP = "1:2:3:4:5:6:7:8:9:10"
+_OFF = "1:2:3:4:5:6:7:8:9:10:11:12:13"
+_SBLP = "1:2:3:4:5:6:7:8:9:10:12:13"
 
 
 def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:
@@ -67,19 +67,19 @@ def check_case(
     expected = count_models(instance)
     off = run(solver, instance, cache, _OFF)
     sblp = run(solver, instance, cache, _SBLP)
-    values = (count(off, "off"), count(sblp, "SB-LP"))
+    values = (count(off, "off"), count(sblp, "SB-LP, SC-LP"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
     if stat(off.stdout, "SB-LP calls", "off") != 0:
         raise AssertionError("ablated SB-LP was called")
-    if stat(sblp.stdout, "SB-LP calls", "SB-LP") == 0:
+    if stat(sblp.stdout, "SB-LP calls", "SB-LP, SC-LP") == 0:
         raise AssertionError("enabled SB-LP was not called")
     if require_candidate:
-        if stat(sblp.stdout, "SB-LP candidates", "SB-LP") == 0:
+        if stat(sblp.stdout, "SB-LP candidates", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: GLPK produced no candidate")
-        if stat(sblp.stdout, "SB-LP exact passed", "SB-LP") == 0:
+        if stat(sblp.stdout, "SB-LP exact passed", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: exact checker proved no candidate")
-        if stat(sblp.stdout, "SB-LP implied", "SB-LP") == 0:
+        if stat(sblp.stdout, "SB-LP implied", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: no implication was committed")
 
 

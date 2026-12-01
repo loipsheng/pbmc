@@ -175,6 +175,8 @@ GPMC::Configuration gcdConfig(
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 	if (!cs) config.cntr.ablation.insert(GPMC::SimpRule::CS);
 	return config;
 }

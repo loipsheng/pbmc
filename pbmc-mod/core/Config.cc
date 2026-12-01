@@ -127,6 +127,12 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 		case static_cast<int>(SimpRule::SBLP):
 			result.insert(SimpRule::SBLP);
 			break;
+		case static_cast<int>(SimpRule::SCLP):
+			result.insert(SimpRule::SCLP);
+			break;
+		case static_cast<int>(SimpRule::RIRLP):
+			result.insert(SimpRule::RIRLP);
+			break;
 		default:
 			throw std::invalid_argument("unknown -ablation rule ID: " + token);
 		}

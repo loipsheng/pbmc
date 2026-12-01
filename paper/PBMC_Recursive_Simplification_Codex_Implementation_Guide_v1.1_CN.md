@@ -1,5 +1,7 @@
 # PBMC 递归简化模块：Codex 分阶段编码、验收与缓存迁移实施指南（v1.1，持续更新）
 
+> **版本归档**：2026-12-01 起当前实施指导为 [v1.2](PBMC_Recursive_Simplification_Codex_Implementation_Guide_v1.2_CN.md)。v1.1 保留历史验收；v3.1 补丁对齐、SC incidence/Top-Q、PB 数据规模与 Adaptive K 设计统一维护在 v1.2 第 17 节。
+
 > **用途**：本文件既是源码审计后的可执行开发计划，也是后续唯一的持续进度记录。每次开始工作前先重新查看本指南；每完成一个简化技术或基础设施模块，立即在本文件记录真实接口、实现范围、测试结果、限制和下一停止点。后续不再创建独立伪代码文档，也不设置“先写伪代码、等待审批”的 P 关。
 >
 > **审计基线**：`819fd7e`，初审日期 2026-11-24，BICP/Equality/Cardinality 与 EDPLLSim component cache 补充审计日期 2026-11-25。本文的调用点、缓存行为和回跳协议已与真实源码核对；行号仅用于该基线，后续优先按函数名定位。所有“建议新增”的接口仍是下一关设计，不是现有 API。
@@ -8,7 +10,7 @@
 >
 > **v1.1 的重要限制**：新框架只允许普通 MC（当前 `-mode=0`）且关闭 d-DNNF；`-mode=1/2/3` 全部拒绝进入新简化框架。PMC/WMC/WPMC 的既有测试只保留在审计记录中，不属于实施范围。0B/0E 的 Release 与 ASan/UBSan 基线已经通过；`-simp-cache=bypass` 已作为整次运行不 lookup/store 的安全无复用 oracle，Legacy 不是结构改写模式。
 
-> **2026-11-26 当前停止点**：Gate 0B、0E、1、Basic、BICP、Cache Bypass、residual cache、CS、GCD、RoundingSat Cardinality normalization、Pairwise Multi-row SC、scoped RIR、RPR、Generalized RSR、RUP 与 Gate 5-LP-1 SB-LP 已实现；EqualityGroup 原子 overlay/undo、ComponentManager 动态 overlay 读取，以及 cache entry 入口快照/模板引用 ownership 也已接通。默认关闭 GLPK 的 Release 为 30/30；显式启用 `PBMC_USE_GLPK` 后 Release 为 32/32，ASan+UBSan 为 32/32（当前 ptrace 执行环境不能启用 LeakSanitizer）。Gate 4E 审计确认：在禁止变量代换/消元的当前范围内，Equality-specific 没有超过“两个 canonical 方向同时作为普通活动行、分别运行现有规则”的独立能力，因此状态为 `NOT IMPLEMENTED`，不增加空 `equality()`、重复 pass 或消融编号。下一模块是 5-LP-2 SC-LP；继续坚持 GLPK/MIP 只产生候选、隔离的精确 PB checker 决定提交。
+> **2026-11-27 当前停止点**：Gate 0B、0E、1、Basic、BICP、Cache Bypass、residual cache、CS、GCD、RoundingSat Cardinality normalization、Pairwise Multi-row SC、scoped RIR、RPR、Generalized RSR、RUP，以及 Gate 5-LP-1/2/3 的 SB-LP、SC-LP、RIR-LP 已实现；EqualityGroup 原子 overlay/undo、ComponentManager 动态 overlay 读取，以及 cache entry 入口快照/模板引用 ownership 也已接通。默认关闭 GLPK 的干净 Release 为 30/30；显式启用 `PBMC_USE_GLPK` 后 Release 为 36/36，ASan+UBSan 为 36/36（当前 ptrace 执行环境不能启用 LeakSanitizer）。仓库内 EDPLLSim 的 GLPK 4.65 压缩包现可由 `make deps-glpk` 校验后安装到本地 `.deps`，无需网络、`sudo` 或系统写入；`make test-lp` 已验证 CMake 实际链接该本地静态库。Gate 4E 审计结论仍为 `NOT IMPLEMENTED`。下一模块是 Gate 6 Adaptive K；所有 GLPK/MIP 结论仍只作为候选，最终提交由隔离的精确 PB checker 决定。
 
 ---
 
@@ -72,7 +74,7 @@ docs/inprocessing/
 ### 1.1 本轮做什么
 
 - 以 **PBMC 普通无权精确 MC 搜索中的节点简化**为唯一计数目标，集成到实际 `count_main()` 状态机，而不是只在根部运行。
-- 三个功能阶段：**I 变量简化**（UP/逻辑 RV/BasicCheck、BICP，后续 SB-LP）；**II 系数简化**（CS、GCD、RoundingSat Cardinality normalization、两行 Multi-row SC，后续 SC-LP）；**III 约束简化**（RIR、RPR、Generalized RSR、RUP，后续 RIR-LP 和独立 Equality-specific 增强）。这里 **CS** 专指单行 `a_i=min(a_i,gap)` 系数饱和；**SC** 保留给依赖其他约束的 Multi-row SC/SC-LP，避免两个概念重名。
+- 三个功能阶段：**I 变量简化**（UP/逻辑 RV/BasicCheck、BICP、LP 增强 SB-LP）；**II 系数简化**（CS、GCD、RoundingSat Cardinality normalization、两行 Multi-row SC、LP 增强 SC-LP）；**III 约束简化**（RIR、RPR、Generalized RSR、RUP、LP 增强 RIR-LP，以及保持未实现的独立 Equality-specific 方向）。这里 **CS** 专指单行 `a_i=min(a_i,gap)` 系数饱和；**SC** 保留给依赖其他约束的 Multi-row SC/SC-LP，避免两个概念重名。
 - 只在规则真正需要时增加 dirty-row、revision、undo、预算和统计；首版不预建通用框架层。
 - 分层实现：先只读或 assignment-only；然后安全的约束失活；最后实际的系数/结构重写。**单项算法数学正确 ≠ 它已被安全接入求解器。**
 - 变量阶段完成后，先实现并验证**整次运行固定的 Cache Bypass**，再参考 EDPLLSim 的真实 `cache.h/.cc` 完成 residual-aware component cache；只有整个 cache 关通过后才开始 CS。当前源码没有安全 cache-off，不得把 `-cs=0/1` 当作已经关闭。
@@ -764,9 +766,9 @@ Equality-specific 首次实现前必须在本指南中回答“相比分别处�
 - 在现有禁区外能找到的真实新增能力只有用等式做变量代换/消元、Gaussian elimination、或向目标加入等式的有符号倍数以改变 support；前两者被本关明确禁止，后者属于更一般的 Multi-row SC/SC-LP 而不是独立 equality pass。
 - 结论：不新增 `Simplifier::equality()`、配置编号、统计或测试源码；保留 Equality-aware 通用基础设施。若以后放开变量代换/消元，必须作为新的独立设计关重新证明自由变量计数、Reason、分量和 cache 语义，不能复用本次 `NOT IMPLEMENTED` 结论作为授权。
 
-### 7.6 SB-LP、SC-LP、RIR-LP 尚不入主干
+### 7.6 SB-LP、SC-LP、RIR-LP 已按独立关完成
 
-三个 LP/MIP 增强将在结构简化与 cache 改造后按独立关卡实现，但代码仍统一放在 `simplify.cc/.h`。不将它们捆绑到同一个 PR 中，也不预设它们优于 BICP、Multi-row SC、RIR 或 RUP。SC-LP 的数学契约见第 11.3 节。
+三个 LP/MIP 增强已在结构简化与 residual cache 之后按 Gate 5-LP-1/2/3 分别完成，代码仍统一放在 `simplify.cc/.h`，共享同一组 GLPK 建模、状态、整数 representability guard 与隔离 exact checker。普通构建继续默认关闭 `PBMC_USE_GLPK`；启用后分别由同一个 `-ablation` 的 ID 11/12/13 控制。不能据此预设它们优于 BICP、Multi-row SC、RIR 或 RUP，实际收益留给后续实验与 Adaptive K。
 
 ---
 
@@ -821,11 +823,12 @@ void undoTo(int level) {
 
 - BICP：最多 32 个候选变量、每个方向 probe work 最多 50000、每节点累计最多 200000；因此最多启动 64 次双向 probe，实际可因工作量提前结束。
 - SB-LP：最多 16 个候选变量、32 次 MIP 调用、50000 个 residual 输入文字工作量；每个 GLPK simplex 与 intopt 各设 50 ms 上限。隔离 exact checker 最多接收 64 个局部变量、单次 0.05 秒、每节点累计最多 200000 确定性输入工作量；任一上限耗尽只返回 `BUDGET`/no-change。
+- SC-LP：最多 8 个目标行、32 个目标项/32 次 MIP、50000 个 residual 输入文字工作量；当前分量最多 64 个未赋值变量。每个 GLPK simplex 与 intopt 各设 50 ms，上界候选的隔离 exact checker 单次 0.05 秒、每节点累计最多 200000 确定性输入工作量。超限、超时、UNKNOWN、不可精确表示或证明失败均不提交；一次成功调用最多提交一个系数或失活一个目标行。
+- RIR-LP：最多 8 个目标行/8 次 MIP、50000 个 residual 输入文字工作量，当前分量最多 64 个未赋值变量；每个 GLPK simplex 与 intopt 各设 50 ms。隔离 exact checker 单次 0.05 秒，每次调用累计最多 200000 个输入与确定性 proof work；每次成功调用只失活一个目标方向，下一轮重新收集活动行并重新建模。超限、超时、GLPK infeasible/UNKNOWN、数值不可精确表示、base-UNSAT 或 exact proof 未通过均不提交。
 - Pairwise Multi-row SC：最多 8 个 helper、128 个候选 pair、每对最多 4 个 ratio，累计最多 200000 个精确检查工作量；提交前复验也必须留在预算内。
 - Generalized RSR：每次最多 4096 个无序行对，两个蕴含方向分别检查，累计最多 200000 个 helper/target 文字工作量；复验另计预算。
 - RUP：每次最多检查 32 个 target、累计最多 200000 个输入文字工作量。一次 proof 的确定性费用是当前 trail 长度、target 文字数及全部可用无 overlay 母版 helper 文字数之和；提交前重新收集并复验时再计一次。当前这是输入规模预算，不是墙钟预算，也不能在一次 RoundingSat `runPropagation(true)` 内按 watch 访问硬中断。
 - Basic、CS、GCD、Cardinality、RIR 是单次线性或单行操作，当前不设独立预算；RPR 通过同 LHS hash 分桶限制实际比较，但尚无硬预算，若以后放宽为一般候选扫描必须补充 pair/work 上限。
-- 后续 SC-LP、RIR-LP 必须同样限制候选数、LP/MIP 调用数、精确复核工作量和单节点累计工作；LP 超时、UNKNOWN、数值异常或精确复核未通过都只能 no-change。
 
 ---
 
@@ -1106,6 +1109,14 @@ z+w>=1
 
 **验收**：至少覆盖上述联合例、目标行污染、候选 L 偏大后 exact checker 拒绝、相反文字、`>2^53` 拒绝、GLPK UNKNOWN、一次一系数、helper 失活、回跳/兄弟分支、Bypass/residual cache 与完整模型集合比较。
 
+**Gate 5-LP-2 实现结果（PASS）**：
+
+- `sclp()` 已接在 `sc()` 与 `rir()` 之间，仍位于统一 `simplify.cc/.h`；显式 GLPK 构建时使用统一 `-ablation=12`，默认构建编译为 no-change。GLPK 状态、整数目标读取、double 连续整数 representability guard 和隔离 exact checker 与 SB-LP 复用同一组短 helper，没有复制第二套 LP 框架。
+- 候选模型只读取当前 top component 的活动、未满足 residual 行，统一展开负文字为 `GLP_LO` 的 Boolean 0/1 MIP，并从模型中排除目标行。候选 `L` 只有在隔离 RoundingSat 中以母版约束重新证明 `G ∧ (R<=L-1)` 为 `INCONSISTENT` 后才能使用；exact checker 同样排除目标母版。来自旧 overlay、循环依赖或偏大的候选会被母版 proof context 拒绝，GLPK infeasible/UNKNOWN 不冒充真实节点冲突。
+- 通过证明后，`L>=gap` 只按既有可回溯 active-mask 协议失活目标；否则只把一个系数改为 `gap-L` 并立即返回 `ROW_CHANGED`。等式使用 `setGroup()` 原子发布两个方向的同一事务；Legacy 只验证候选不提交，Bypass/Residual 发布 row-version overlay，attached solver row、watch、allocator 与已有 Reason 均不原地修改。下一次节点循环重新经过 `CS→GCD→Cardinality→传播`。
+- 单元测试覆盖联合三 helper、正负文字、等式原子事务、目标行污染、伪造的过强 overlay 被 exact checker 拒绝、整行冗余、非根 rollback、`>2^53`、预算、Legacy 和消融；另有连续两次调用测试确认每次只改一个系数。集成测试用独立穷举比较 `>=/<=/=`、三种 cache、完整模型集合和 12 个固定随机种子。默认关闭 GLPK 的干净 Release 为 30/30，本地 GLPK Release 为 34/34，ASan+UBSan 为 34/34。
+- 当前保守边界：GLPK 可使用当前活动 residual overlay 产生候选，但 exact checker 只信任除目标外的 attached 母版和当前 trail，因此不会利用尚无可传递 proof dependency 的 overlay 作为最终证书；这可能漏掉优化，但不会因循环证明错误提交。首版最多处理 64 个当前分量变量、8 个目标、32 个目标项/MIP，并沿用 PBMC 既有 residual overlay，而不替换物理 propagator。
+
 ### 11.4 RIR-LP（`Simplifier::rirlp()`）
 
 - 对目标 `C:L>=degree`，在 `F\{C}` 下最小化 `L`；只有 GLPK 提出 `min L>=degree` 且 exact RUP/native checker 再次证明 `F\{C}∧¬C` 冲突时，才能删除 C。
@@ -1115,11 +1126,26 @@ z+w>=1
 
 **验收**：移植 EDPLLSim RIR-LP 回归反例并改成 Boolean OPB；增加目标行污染、连续删除依赖、负文字、等式展开、非根 scope、GC/Reason、回跳、Bypass/residual cache 和普通 MC 对照。
 
+**Gate 5-LP-3 实现结果（PASS）**：
+
+- `rirlp()` 已接在 `rup()` 之后，调用行标注 `// RIR-LP`；因此 RUP 已给出充分证明的目标不会再进入 GLPK。算法仍只位于统一 `core/simplify.cc/.h`，显式 GLPK 构建时使用唯一 `-ablation=13`，默认构建编译为 no-change。`MipRow`、signed-literal 展开、`GLP_LO` 0/1 MIP、整数目标读取和隔离 RoundingSat checker 与 SB-LP/SC-LP 共用，没有增加第三套 LP 框架或规则专属源码。
+- 每个目标 `C` 都从 MIP 模型中排除；只有 GLPK 得到 `min(lhs(C))>=degree(C)` 才产生候选。exact checker 随后在当前 trail 与**除 C 外的活动 attached 母版行**上检查 `F\{C}∧¬C`，目标母版仍被排除；只有 `INCONSISTENT` 才接受。活动 residual overlay 可以参与候选生成，但不能单独成为最终证明前提，故伪造的过强 overlay、循环依赖和目标污染只会被拒绝或漏掉优化，不会导致误删。
+- 已 inactive/删除的方向不进入后续模型或 proof context；一次调用最多失活一个方向并立即返回 `ROW_REMOVED`，下一轮重新收集活动行、重建 MIP、重做 exact proof。GLPK infeasible/UNKNOWN、base-UNSAT、exact SAT/UNKNOWN、预算和数值异常全部保守 no-change，不触发主搜索冲突学习，也不把当前分支直接计为 0。
+- 提交只调用共用 `deactivate()`：standalone 写入 scoped active-mask；等式通过 `setGroup()` 把被证方向 inactive 与 sibling 当前内容/active 状态作为同一 transaction 原子发布。Legacy 只形成并精确验证 proposal，不发布 overlay；Bypass/Residual 才提交。attached constraint、watch、allocator 和 live Reason 均不修改；非根提交由现有 `SimpRows::undo()` 随回跳撤销。
+- `rirlp-test` 覆盖正/负文字、目标行同时从 MIP/proof 排除、伪造 overlay 的 exact 拒绝、等式单方向事务、一次一行、live Reason、非根 rollback、`F\{C}` 本身 infeasible 的保守 UNKNOWN、`>2^53` 入模前拒绝、预算、Legacy 和消融。`run_gate_5_lp3.py` 用独立穷举覆盖 `>=`、负文字、`<=`、`=`、Legacy/Bypass/Residual、删除前后完整模型集合和 12 个固定 seed。
+- 显式 GLPK Release 36/36；`ASAN_OPTIONS=detect_leaks=0` 下 ASan+UBSan 36/36。LeakSanitizer 因当前 ptrace 环境无法启动，不计入声明。`core/{Config,Counter,simplify}.*` 已与 `pbmc-mod/core` 对应文件逐字节同步。
+- 当前保守边界：最多 8 个 target/8 次 MIP、64 个当前分量未赋值变量、50000 输入工作量和 200000 exact work；一次仅删一个方向。checker 只信任活动 attached 母版，因此不会利用仅由已提交 overlay 才可证明的冗余；GLPK infeasible 也不会升级为节点冲突。这两点会漏删但保持普通无权 exact MC 安全。RIR-LP 仍是 counting residual-view 失活，不是物理删除 RoundingSat constraint。
+
 ### 11.5 GLPK 依赖与构建接入
 
-EDPLLSim 已提供 `utils/glpk-4.65.tar.gz`，`build_utils.sh` 通过 `configure → make → sudo make install → ldconfig` 安装，Makefile 用 `-lglpk` 链接。当前机器也已经存在 GLPK 4.65 的头文件和动态库。
+EDPLLSim 已提供 `utils/glpk-4.65.tar.gz`，`build_utils.sh` 通过 `configure → make → sudo make install → ldconfig` 安装，Makefile 用 `-lglpk` 链接。PBMC 复用仓库内这份归档，但不复用系统级安装步骤。
 
-PBMC 实现时不把下载、解压或 `sudo` 安装偷偷放入 CMake。增加默认关闭的 `PBMC_USE_GLPK`，用 `find_path(glpk.h)` 和 `find_library(glpk)` 检测；找不到时配置阶段明确失败。`simplify.cc` 始终是唯一简化实现文件：关闭选项时三项 LP 方法编译为明确的 disabled/no-change 路径，开启时才编译 GLPK 代码并由 `pbmc` target 传递链接依赖。静态构建需要另测 GLPK 的传递依赖，不能假设现有 `PBMC_STATIC_BUILD` 自动成功。
+实际审稿人构建入口如下：
+
+- `make deps-glpk` 调用 `scripts/build_glpk.sh`，先核对归档 SHA-256，再解压、`configure --disable-shared --enable-static` 并安装到 `.deps/glpk-4.65`；不下载、不使用 `sudo`、不调用 `ldconfig`，普通 `make clean` 也不会删除该依赖；
+- `make release-lp`/`make debug-lp` 分别生成独立的 `build-lp/bin-lp` 与 `build-debug-lp/bin-debug-lp`，通过 `PBMC_GLPK_ROOT` 要求 CMake 优先查找本地 `include` 和 `lib/lib64`；`make test-lp` 编译后运行完整 CTest；
+- `PBMC_USE_GLPK` 默认关闭，普通 `make release` 明确传入 `OFF`。显式打开但找不到头文件/库时配置阶段给出 `make deps-glpk` 提示。已检查 `build-lp/CMakeCache.txt`，实际库路径为 `.deps/glpk-4.65/lib/libglpk.a`；
+- `simplify.cc` 始终是唯一简化实现文件：关闭选项时 LP 方法为 disabled/no-change，开启时才编译 GLPK 代码并由 `pbmc` target 传递链接依赖。当前已验证本地静态 GLPK 参与普通 LP 构建；全静态 `PBMC_STATIC_BUILD` 仍须在其独立关卡检查系统传递依赖。
 
 ### 11.6 LP 专项报告
 
@@ -1182,14 +1208,15 @@ Oracle 使用精确整数计数。PMC/WMC/WPMC、投影集合和权重均不属�
 12. **RPR**：`x+y>=2; x+y>=1`，删弱行；
 13. **RSR**：`3x+2y>=3; 4x+3y+z>=3`，删后行；
 14. **RUP**：`x+y>=1; x+~y>=1; x>=1`，删第三行；
-15. **Decomposition**：上一节五变量桥接行例，MC=15；
-16. **Operators / Equality-aware**：`x+y>=1` 为 3 个模型，`x+y<=1` 为 3 个模型，`x+y=1` 为 2 个模型；equality 两方向必须共存，原式不可当单行直接 CS；
-17. **Signed coefficients / opposite literals**： `-3x+2~y>=4` 与正系数化式对照；
-18. **Free variable**：`x>=1` 加声明但未使用变量 z，MC 要含 z 的因子 2；
-19. **Large ints**：超 32 位系数、`3e9 x <= 3e9-1` 经合法方向转换，验证不发生 double 整数误删；
-20. **Duplicate/Complement literal**：同一 PB 约束 `2x+5~x>=4` 必须先合并或明确等价解释，禁止原二项 probing 越界；
-21. **Reason version**：旧行推出文字后被新版本替换，冲突分析、GC、回跳和兄弟分支仍能读取正确 Reason；
-22. **Backjump / Hash**：强制多层非顺序回跳、两个兄弟分支不同 overlay；常量 hash + exact compare 不得 false hit。
+15. **RIR-LP**：`x+y>=1` 加四条 `x+y±z±w>=1`；四条 helper 联合蕴含目标但 UP 不直接冲突，RIR-LP 删除目标且模型集合不变；
+16. **Decomposition**：上一节五变量桥接行例，MC=15；
+17. **Operators / Equality-aware**：`x+y>=1` 为 3 个模型，`x+y<=1` 为 3 个模型，`x+y=1` 为 2 个模型；equality 两方向必须共存，原式不可当单行直接 CS；
+18. **Signed coefficients / opposite literals**： `-3x+2~y>=4` 与正系数化式对照；
+19. **Free variable**：`x>=1` 加声明但未使用变量 z，MC 要含 z 的因子 2；
+20. **Large ints**：超 32 位系数、`3e9 x <= 3e9-1` 经合法方向转换，验证不发生 double 整数误删；
+21. **Duplicate/Complement literal**：同一 PB 约束 `2x+5~x>=4` 必须先合并或明确等价解释，禁止原二项 probing 越界；
+22. **Reason version**：旧行推出文字后被新版本替换，冲突分析、GC、回跳和兄弟分支仍能读取正确 Reason；
+23. **Backjump / Hash**：强制多层非顺序回跳、两个兄弟分支不同 overlay；常量 hash + exact compare 不得 false hit。
 
 每关还至少生成随机 5～12 变量的 `>=`、`<=`、`=` PB、负文字、负系数和稀疏/稠密实例；固定 seed；普通 MC 全部对 oracle。`=` 还要注入“第二方向漏失”“一边 commit 失败”“只恢复一边”的故障测试。若某测试因旧 baseline bug 失败，要记录 baseline 失败而不是静默修改预处理器。
 
@@ -1265,9 +1292,11 @@ resource: wall_time, cpu_time, peak_RSS, ASan/UBSan status
 | RUP | PASS（isolated-UP active-mask commit） | 独立 RoundingSat proof context；当前 trail + 无 overlay 母版 helper；排除 target/learned；精确否定冲突后复验；主 solver 状态不变 | Gate 4D + proof/no-proof/dependency/Reason/equality/deep-undo/budget/cache/exact MC oracle |
 | Equality-specific | NOT IMPLEMENTED（无独立增益） | 联合传播、逐方向规范化、整组冗余已分别由现有两方向 + setGroup/RUP 覆盖；剩余新增能力均落入被禁止的变量消元或后续 SC-LP | Gate 4E 数学/源码审计 + 双方向外部蕴含小实例 |
 | SB-LP | PASS（GLPK candidate + isolated exact checker） | `sblp()`；signed-literal `GLP_LO` 0/1 MIP；`>2^53` no-change；反向 assumption 仅 `INCONSISTENT` 提交；guarded Reason；构建默认关闭、消融 ID 11 | Gate 5-LP-1 + 三种 cache + brute-force MC + sanitizer |
+| SC-LP | PASS（joint MIP candidate + exact lower-bound checker） | `sclp()`；目标行同时从 MIP/proof 排除；母版 exact proof 防 overlay 循环；一次一系数/一行；EqualityGroup 原子 overlay；构建默认关闭、消融 ID 12 | Gate 5-LP-2 + 三种 cache + full model-set/brute-force MC + sanitizer |
+| RIR-LP | PASS（MIP candidate + exact redundancy checker） | `rirlp()`；目标行同时从 MIP/proof 排除；活动母版 proof 防 overlay/删除循环；一次一方向；EqualityGroup 原子 active-mask；Reason/attached row 不变；构建默认关闭、消融 ID 13 | Gate 5-LP-3 + 三种 cache + full model-set/brute-force MC + sanitizer |
 | Residual overlay | PASS（存储/撤销/读取层） | 单行 revision；EqualityGroup 两方向共享 transaction 并原子回跳；ComponentManager 使用 frozen occurrence 超集并过滤 inactive/removed term | overlay unit + ReferenceKey/split test |
 
-**当前继续位置**：Gate 5-LP-2 SC-LP。继续前重新查看第 6.4、8.4、9 和 11.3 节；优化模型与 exact checker 都必须排除目标行以及依赖目标行的派生行，只允许一次提交一个目标系数，并在提交后回到 `CS→GCD→Cardinality→传播`。本关只实现 SC-LP，不顺带进入 RIR-LP 或 Adaptive K；优先复用 SB-LP 的 GLPK 状态、representability guard、预算和隔离 checker 基础设施，不能复制第二套冗长框架。
+**当前继续位置**：Gate 6 Adaptive K。继续前重新查看第 8.4、11.6、12、13.5 节和全部已实现规则的预算/统计；K 只能选择已经验收的高成本增强路径，不能关闭 native UP、Basic 或改变任何规则的数学语义。第一步应先审计真实调用频率、预算命中和现有 `SimpStats`，定义固定配置 oracle 与 K 的状态输入/决策输出；本关不得顺带删除 PMC/WMC/WPMC 旧代码或重写 cache/启发式。
 
 ---
 

@@ -1580,6 +1580,10 @@ void PBcounter<T_data>::printStats() const
 					ablation += ablation.empty() ? "RUP" : ", RUP";
 				if(config.disabled(SimpRule::SBLP))
 					ablation += ablation.empty() ? "SB-LP" : ", SB-LP";
+				if(config.disabled(SimpRule::SCLP))
+					ablation += ablation.empty() ? "SC-LP" : ", SC-LP";
+				if(config.disabled(SimpRule::RIRLP))
+					ablation += ablation.empty() ? "RIR-LP" : ", RIR-LP";
 				printf("c o simplification ablation = %s\n",
 						ablation.empty() ? "none (all enabled)" : ablation.c_str());
 				printf("c o simplification calls    = %-11"PRIu64"\n", simp_stats.calls);
@@ -1588,9 +1592,9 @@ void PBcounter<T_data>::printStats() const
 				printf("c o simplification budget   = %-11"PRIu64"\n", simp_stats.budgets);
 				printf("c o simplification time     = %.6f s\n", simp_stats.seconds);
 #ifdef PBMC_USE_GLPK
-				printf("c o SB-LP backend           = GLPK\n");
+				printf("c o LP backend              = GLPK\n");
 #else
-				printf("c o SB-LP backend           = disabled at build time\n");
+				printf("c o LP backend              = disabled at build time\n");
 #endif
 				printf("c o Basic calls             = %-11"PRIu64"\n", simp_stats.basic_calls);
 				printf("c o Basic rows              = %-11"PRIu64"\n", simp_stats.basic_rows);
@@ -1621,6 +1625,40 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SB-LP work              = %-11"PRIu64"\n", simp_stats.sblp_work);
 				printf("c o SB-LP budgets           = %-11"PRIu64"\n", simp_stats.sblp_budgets);
 				printf("c o SB-LP time              = %.6f s\n", simp_stats.sblp_seconds);
+				printf("c o SC-LP calls             = %-11"PRIu64"\n", simp_stats.sclp_calls);
+				printf("c o SC-LP rows              = %-11"PRIu64"\n", simp_stats.sclp_rows);
+				printf("c o SC-LP target terms      = %-11"PRIu64"\n", simp_stats.sclp_terms);
+				printf("c o SC-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sclp_mip_calls);
+				printf("c o SC-LP candidates        = %-11"PRIu64"\n", simp_stats.sclp_candidates);
+				printf("c o SC-LP exact checks      = %-11"PRIu64"\n", simp_stats.sclp_exact_checks);
+				printf("c o SC-LP exact passed      = %-11"PRIu64"\n", simp_stats.sclp_exact_passed);
+				printf("c o SC-LP exact rejected    = %-11"PRIu64"\n", simp_stats.sclp_exact_rejected);
+				printf("c o SC-LP numeric rejected  = %-11"PRIu64"\n", simp_stats.sclp_numeric_rejected);
+				printf("c o SC-LP unknown           = %-11"PRIu64"\n", simp_stats.sclp_unknown);
+				printf("c o SC-LP coefficients      = %-11"PRIu64"\n", simp_stats.sclp_coefficients);
+				printf("c o SC-LP redundant         = %-11"PRIu64"\n", simp_stats.sclp_redundant);
+				printf("c o SC-LP removed rows      = %-11"PRIu64"\n", simp_stats.sclp_removed_rows);
+				printf("c o SC-LP commits           = %-11"PRIu64"\n", simp_stats.sclp_commits);
+				printf("c o SC-LP work              = %-11"PRIu64"\n", simp_stats.sclp_work);
+				printf("c o SC-LP budgets           = %-11"PRIu64"\n", simp_stats.sclp_budgets);
+				printf("c o SC-LP time              = %.6f s\n", simp_stats.sclp_seconds);
+				printf("c o RIR-LP calls            = %-11"PRIu64"\n", simp_stats.rirlp_calls);
+				printf("c o RIR-LP rows             = %-11"PRIu64"\n", simp_stats.rirlp_rows);
+				printf("c o RIR-LP equality rows    = %-11"PRIu64"\n", simp_stats.rirlp_equality_rows);
+				printf("c o RIR-LP targets          = %-11"PRIu64"\n", simp_stats.rirlp_targets);
+				printf("c o RIR-LP MIP calls        = %-11"PRIu64"\n", simp_stats.rirlp_mip_calls);
+				printf("c o RIR-LP candidates       = %-11"PRIu64"\n", simp_stats.rirlp_candidates);
+				printf("c o RIR-LP exact checks     = %-11"PRIu64"\n", simp_stats.rirlp_exact_checks);
+				printf("c o RIR-LP exact passed     = %-11"PRIu64"\n", simp_stats.rirlp_exact_passed);
+				printf("c o RIR-LP exact rejected   = %-11"PRIu64"\n", simp_stats.rirlp_exact_rejected);
+				printf("c o RIR-LP numeric rejected = %-11"PRIu64"\n", simp_stats.rirlp_numeric_rejected);
+				printf("c o RIR-LP unknown          = %-11"PRIu64"\n", simp_stats.rirlp_unknown);
+				printf("c o RIR-LP revalidations    = %-11"PRIu64"\n", simp_stats.rirlp_revalidations);
+				printf("c o RIR-LP removed rows     = %-11"PRIu64"\n", simp_stats.rirlp_removed_rows);
+				printf("c o RIR-LP commits          = %-11"PRIu64"\n", simp_stats.rirlp_commits);
+				printf("c o RIR-LP work             = %-11"PRIu64"\n", simp_stats.rirlp_work);
+				printf("c o RIR-LP budgets          = %-11"PRIu64"\n", simp_stats.rirlp_budgets);
+				printf("c o RIR-LP time             = %.6f s\n", simp_stats.rirlp_seconds);
 				printf("c o CS calls                = %-11"PRIu64"\n", simp_stats.cs_calls);
 				printf("c o CS rows                 = %-11"PRIu64"\n", simp_stats.cs_rows);
 				printf("c o CS equality rows        = %-11"PRIu64"\n", simp_stats.cs_equality_rows);
@@ -1640,6 +1678,8 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SC calls                = %-11"PRIu64"\n", simp_stats.sc_calls);
 				printf("c o SC rows                 = %-11"PRIu64"\n", simp_stats.sc_rows);
 				printf("c o SC pairs                = %-11"PRIu64"\n", simp_stats.sc_pairs);
+				printf("c o SC occurrence visits    = %-11"PRIu64"\n", simp_stats.sc_occurrences);
+				printf("c o SC candidate helpers    = %-11"PRIu64"\n", simp_stats.sc_candidates);
 				printf("c o SC lambdas              = %-11"PRIu64"\n", simp_stats.sc_lambdas);
 				printf("c o SC proposals            = %-11"PRIu64"\n", simp_stats.sc_proposals);
 				printf("c o SC coefficients         = %-11"PRIu64"\n", simp_stats.sc_coefficients);

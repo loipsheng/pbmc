@@ -89,8 +89,8 @@ def check_case(
     require_proposal: bool | None = True,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11")
-    rpr = run(solver, instance, cache, "1:2:3:4:5:6:7:9:10:11")
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12:13")
+    rpr = run(solver, instance, cache, "1:2:3:4:5:6:7:9:10:11:12:13")
     values = (count(empty, "empty"), count(rpr, "RPR"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
@@ -99,12 +99,12 @@ def check_case(
     ):
         raise AssertionError(f"{instance.name}: legacy RPR changed the search")
     if (
-        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RPR, RSR, RUP, SB-LP"
+        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
         not in empty.stdout
     ):
         raise AssertionError("empty simplifier ablation was not reported")
     if (
-        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RSR, RUP, SB-LP"
+        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
         not in rpr.stdout
     ):
         raise AssertionError("RPR-only ablation was not reported")

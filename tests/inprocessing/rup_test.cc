@@ -203,6 +203,8 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	if (disable_rup) result.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	result.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	result.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	result.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 	return result;
 }
 

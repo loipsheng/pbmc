@@ -1,5 +1,7 @@
 # PBMC 中文使用与开发指南
 
+递归简化的当前实施指导见 [v1.2 指导](paper/PBMC_Recursive_Simplification_Codex_Implementation_Guide_v1.2_CN.md)，其中第 17 节记录补丁对齐、现有 cache 合同、SC/超图与 Adaptive K 的后续安排。
+
 PBMC 是一个精确的伪布尔模型计数器（Pseudo-Boolean Model Counter），实现论文 *On Top-Down Pseudo-Boolean Model Counting* 中的 top-down 计数方法。它建立在 GPMC 的分量分解与缓存框架和 RoundingSat 的伪布尔传播、冲突分析能力之上，并加入了面向 PB 约束的 VCIS 变量启发式与缓存表示。
 
 本仓库最初只保存相对于 GPMC 和 RoundingSat 修改过的文件。第一次构建前，需要先下载指定版本的上游源码并进行拼装。
@@ -69,6 +71,28 @@ make help        # 查看 Makefile 帮助
 `make` 支持增量编译。修改一个 `.cc` 或 `.h` 后直接再次运行 `make` 即可，通常不需要先执行 `make clean`。
 
 `make static` 和 `make release` 都会写入 `bin/pbmc`，后执行的版本会覆盖前一个版本。
+
+### 3.1 启用 LP 简化（审稿人复现入口）
+
+SB-LP、SC-LP 和 RIR-LP 使用 GLPK。仓库已经随
+`AAAI_EDPLLSim/utils/glpk-4.65.tar.gz` 保存 GLPK 4.65 源码包及许可文件，
+因此下面的构建不联网，也不执行 `sudo`：
+
+```bash
+make release-lp
+```
+
+该命令先把 GLPK 静态安装到 `.deps/glpk-4.65`，再用
+`PBMC_USE_GLPK=ON` 构建 `bin-lp/pbmc`。完整 LP 回归测试可执行：
+
+```bash
+make test-lp
+```
+
+也可分开执行 `make deps-glpk` 和 `make debug-lp`。普通 `make clean` 不删除
+本地依赖；只有显式执行 `make clean-deps` 才会删除 `.deps`。若使用系统
+GLPK，可直接向 CMake 传入 `-DPBMC_USE_GLPK=ON`，必要时再传
+`-DPBMC_GLPK_ROOT=/path/to/prefix`。
 
 ## 4. 清理命令的区别
 

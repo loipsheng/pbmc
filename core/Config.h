@@ -30,7 +30,9 @@ enum class SimpRule : std::uint8_t {
 	RPR = 8,
 	RSR = 9,
 	RUP = 10,
-	SBLP = 11
+	SBLP = 11,
+	SCLP = 12,
+	RIRLP = 13
 };
 
 struct ConfigCounter {

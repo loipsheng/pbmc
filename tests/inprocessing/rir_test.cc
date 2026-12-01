@@ -157,6 +157,8 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rir = false) {
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	result.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	result.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	result.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 	return result;
 }
 

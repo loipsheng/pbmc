@@ -5,13 +5,21 @@ set(CMAKE_CXX_STANDARD 17)
 option(PBMC_STATIC_BUILD "build pbmc as a static execution file" off)
 option(RS_LOWER_PREC "Int256 instead of mpz_int in parts of roundingsat" ON)
 option(PBMC_USE_GLPK "enable GLPK-backed LP simplification candidates" OFF)
+set(PBMC_GLPK_ROOT "" CACHE PATH "optional local GLPK installation prefix")
 
 if(PBMC_USE_GLPK)
-  find_path(PBMC_GLPK_INCLUDE_DIR glpk.h)
-  find_library(PBMC_GLPK_LIBRARY NAMES glpk)
+  set(PBMC_GLPK_INCLUDE_HINTS)
+  set(PBMC_GLPK_LIBRARY_HINTS)
+  if(PBMC_GLPK_ROOT)
+    list(APPEND PBMC_GLPK_INCLUDE_HINTS "${PBMC_GLPK_ROOT}/include")
+    list(APPEND PBMC_GLPK_LIBRARY_HINTS
+      "${PBMC_GLPK_ROOT}/lib" "${PBMC_GLPK_ROOT}/lib64")
+  endif()
+  find_path(PBMC_GLPK_INCLUDE_DIR glpk.h HINTS ${PBMC_GLPK_INCLUDE_HINTS})
+  find_library(PBMC_GLPK_LIBRARY NAMES glpk HINTS ${PBMC_GLPK_LIBRARY_HINTS})
   if(NOT PBMC_GLPK_INCLUDE_DIR OR NOT PBMC_GLPK_LIBRARY)
     message(FATAL_ERROR
-      "PBMC_USE_GLPK=ON requires glpk.h and libglpk; install GLPK or disable the option")
+      "PBMC_USE_GLPK=ON requires glpk.h and libglpk; run 'make deps-glpk', set PBMC_GLPK_ROOT, install GLPK, or disable the option")
   endif()
 endif()
 
@@ -153,6 +161,18 @@ if(BUILD_TESTING)
       pbmc roundingsat flowcutter z mpfr gmp gmpxx
     )
     add_test(NAME gate_5_lp1_sblp_unit COMMAND sblp-test)
+
+    add_executable(sclp-test tests/inprocessing/sclp_test.cc)
+    target_link_libraries(sclp-test
+      pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    )
+    add_test(NAME gate_5_lp2_sclp_unit COMMAND sclp-test)
+
+    add_executable(rirlp-test tests/inprocessing/rirlp_test.cc)
+    target_link_libraries(rirlp-test
+      pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    )
+    add_test(NAME gate_5_lp3_rirlp_unit COMMAND rirlp-test)
   endif()
 
   add_executable(overlay-test tests/inprocessing/overlay_test.cc)
@@ -258,6 +278,18 @@ if(BUILD_TESTING)
         NAME gate_5_lp1_sblp
         COMMAND ${PYTHON_EXECUTABLE}
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp1.py
+                --solver $<TARGET_FILE:pbmc-bin>
+      )
+      add_test(
+        NAME gate_5_lp2_sclp
+        COMMAND ${PYTHON_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp2.py
+                --solver $<TARGET_FILE:pbmc-bin>
+      )
+      add_test(
+        NAME gate_5_lp3_rirlp
+        COMMAND ${PYTHON_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp3.py
                 --solver $<TARGET_FILE:pbmc-bin>
       )
     endif()

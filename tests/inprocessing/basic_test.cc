@@ -121,6 +121,8 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 		TestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kPropagationFormula, true) || !counter.nativeReasonAndGC())
@@ -139,6 +141,8 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 		TestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kPropagationFormula) || !counter.detectsMissedPropagation())
@@ -158,6 +162,8 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 		TestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kPropagationFormula) || !counter.ablationSkipsBasic())
@@ -176,6 +182,8 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
 		TestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kCleanupFormula) || !counter.keepsFormulaDuringCleanup())

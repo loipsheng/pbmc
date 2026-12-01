@@ -19,6 +19,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <unordered_map>
 #include <deque>
 #include <utility>
+#include <stdexcept>
 #include <math.h>
 
 #include "roundingsatInclude.h" // for rs namespace
@@ -774,6 +775,15 @@ public:
 			const SimpRows* simp_rows = nullptr);
 	bool hasRowBind(RowVersionID version) const;
 	const ComponentBind& rowBind(RowVersionID version) const;
+	// Zero-based variable; frozen PB row incidence, terminated by clid_Undef.
+	// Callers must filter current scope, active rows and residual support.
+	const int* rowOccurrences(Var variable) const {
+		if (variable < 0 || variable >= occlists_.size())
+			throw std::out_of_range("invalid occurrence variable");
+		uint32_t offset = occlists_[variable];
+		while (occ_pool_[offset] != var_Undef) ++offset;
+		return &occ_pool_[offset + 1];
+	}
 	bool validRowBind(RowVersionID version, uint64_t solver_id) const;
 	ReferenceKey referenceKey(Component& component, const vec<lbool>& assigns) const;
 

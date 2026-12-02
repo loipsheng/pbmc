@@ -1,0 +1,59 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file /home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-334-34-10.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Root input]
+c o Root declared vars     = 34
+c o Root declared rows     = 10
+c o Root parsed vars       = 34
+c o Root active vars       = 34
+c o Root parsed rows       = 10
+c o Root equalities        = 1
+c o Root input terms       = 247
+c o Root nonzeros          = 247
+c o Root empty supports    = 0
+c o Root max support       = 34
+c o Root max degree        = 9
+c o Root mean degree       = 7.264706
+c o Root density           = 0.726471
+c o Root feature seconds   = 0.000025
+c o Root feature bytes     = 96
+c o Root feature entries   = 68
+c o [Statistics]
+c o equality groups        = 1 (attached dirs 2, root-true dirs 0)
+c o conflicts             = 15          (count 15, sat 0)
+c o decisions             = 1491        (count 1491, sat 0)
+c o Components            = 1492
+c o Split                 = 1491
+c o Cache mode            = legacy
+c o Cache lookup          = 2432
+c o Cache hit             = 941
+c o Cache insert          = 1491
+c o Cache reduce          = 0
+c o Template request      = 0
+c o Template reuse        = 0
+c o Template wake         = 0
+c o Template reclaim      = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o backjumps             = 0           (with-lit 0, without-lit 0, fallback 0)
+c o chronological backs   = 1492
+c o analysis fallbacks     = 0          
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 5811
+c s log10-estimate 3.76425087543877
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.60 s
+c o Real time   = 0.60 s

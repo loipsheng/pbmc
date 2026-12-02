@@ -1,0 +1,38 @@
+Reproduction (2026-12-03, current Release build with PaToH and without GLPK):
+
+build/pbmc -no-td -heuristic=legacy -inprocess -simp-cache=residual -cs=128 -mem-lim=4096 benchmarks/opb/auction/auction-bench-123-53-3-0.27.opb
+
+The process aborts with an uncaught rs::OutOfMemoryException. The same pilot
+instance aborts with all six compared branch heuristics. A run without the
+address-space limit continued until manually interrupted; it did not reproduce
+the immediate exception. No solver code was changed for these experiments.
+
+GDB catch-throw stack under the 4096 MiB address-space limit:
+
+#0 __cxa_throw
+#1 rs::ConstraintAllocator::capacity(unsigned int) [clone .cold]
+#2 rs::Solver::Solver()
+#3 GPMC::Simplifier<mpz_class>::rup(...)::prove lambda
+#4 GPMC::Simplifier<mpz_class>::rup(...)
+#5 GPMC::Simplifier<mpz_class>::run(...)
+#6 GPMC::PBcounter<mpz_class>::simplifyNode()
+#7 GPMC::PBcounter<mpz_class>::count_main()
+#8 GPMC::PBcounter<mpz_class>::countModels()
+
+Relevant ownership observations:
+
+- core/simplify.cc: RUP's prove lambda creates a local ProofSolver for each proof.
+- roundingsat/Solver.cpp: Solver::Solver reserves 1024*1024 uint32_t words in ca.
+- roundingsat/SolverStructs.hpp: ConstraintAllocator owns a raw memory pointer.
+- No releasing destructor is declared for ProofSolver, rs::Solver or
+  ConstraintAllocator in the inspected implementation.
+
+This supports a resource leak in the repeated temporary proof solver as the
+cause of address-space exhaustion. A complete fix must audit constraint-object
+destruction and allocator ownership, not just increase the benchmark limit.
+The primary benchmark therefore disables recursive simplification. The residual
+pilot remains a separate diagnostic result, not a heuristic performance ranking.
+
+Update: the local ProofSolver cleanup is now implemented in core/simplify.cc.
+See RUP_RESOURCE_FIX_20261203_CN.md for regression evidence and the rerun using
+the same instances and resource limits. This file preserves the original diagnosis.

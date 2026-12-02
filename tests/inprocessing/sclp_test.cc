@@ -126,12 +126,23 @@ public:
 	bool rejectsInexactDouble() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_numeric_rejected == 1 &&
-				simp_stats.sclp_mip_calls == 0 && simp_rows_.size() == 0;
+				simp_stats.sclp_mip_calls == 0 && simp_rows_.size() == 0 &&
+				simp_stats.sclp_glpk_seconds == 0 && simp_stats.sclp_check_seconds == 0 &&
+				simp_stats.sclp_check_solve_seconds == 0;
+	}
+
+	bool fullScan() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sclp_targets == 65 && simp_stats.sclp_terms == 130 &&
+				simp_stats.sclp_mip_calls == 130 && simp_stats.sclp_budgets == 0 &&
+				simp_rows_.size() == 0 && trail.empty();
 	}
 
 	bool budgetIsUnknown() {
 		return simplifyNode().status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.sclp_budgets == 1 && simp_stats.sclp_commits == 0;
+				simp_stats.sclp_budgets == 1 && simp_stats.sclp_commits == 0 &&
+				simp_stats.sclp_targets == 8 && simp_stats.sclp_terms == 16 &&
+				simp_stats.sclp_mip_calls == 16;
 	}
 
 	bool legacyProposal() {
@@ -152,13 +163,12 @@ GPMC::Configuration config(
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = mode;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -187,11 +197,11 @@ constexpr const char* kFalseOverlay =
 		"+3 x1 +1 x2 +1 x3 +1 x4 >= 3 ;\n"
 		"+1 x2 +1 x3 +1 x4 >= 1 ;\n";
 
-std::string budgetFormula() {
+std::string budgetFormula(int variables = 10) {
 	std::ostringstream out;
-	out << "* #variable= 10 #constraint= 9\n";
-	for (int variable = 1; variable <= 9; ++variable)
-		out << "+1 x" << variable << " +1 x10 >= 1 ;\n";
+	out << "* #variable= " << variables << " #constraint= " << variables - 1 << '\n';
+	for (int variable = 1; variable < variables; ++variable)
+		out << "+1 x" << variable << " +1 x" << variables << " >= 1 ;\n";
 	return out.str();
 }
 
@@ -254,8 +264,9 @@ int main() {
 		counter.init();
 		if (!counter.prepare(kJoint) || !counter.rollback()) return 7;
 	}
-	{
+	for (bool full : {false, true}) {
 		GPMC::Configuration options = config();
+		options.cntr.lp_full = full;
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(
@@ -293,6 +304,20 @@ int main() {
 				"+1 x2 +1 x4 >= 1 ;\n"
 				"+1 x3 +1 x4 >= 1 ;\n") || !counter.oneCoefficientPerCall())
 			return 12;
+	}
+	{
+		auto options = config();
+		options.cntr.lp_full = true;
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(budgetFormula(66)) || !counter.fullScan()) return 13;
+	}
+	{
+		auto options = config();
+		options.cntr.lp_full = true;
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(kFalseOverlay) || !counter.rejectsUnprovedOverlay()) return 14;
 	}
 	return 0;
 }

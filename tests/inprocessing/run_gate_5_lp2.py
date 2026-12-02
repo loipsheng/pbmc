@@ -17,8 +17,8 @@ from mc_oracle import count_models, satisfying_assignments
 
 
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
-_OFF = "1:2:3:4:5:6:7:8:9:10:11:12:13"
-_SCLP = "1:2:3:4:5:6:7:8:9:10:11:13"
+_OFF = "1:2:3:4:5:6:7:8:9:10:11:12"
+_SCLP = "1:2:3:4:5:6:7:8:9:10:12"
 
 
 def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:

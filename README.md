@@ -332,6 +332,33 @@ gdb --args ./bin-debug/pbmc input.opb
 
 在开始实现递归内简化、预处理器或新启发式之前，建议先为若干小实例保存基准精确计数，以便每次修改后进行回归验证。
 
+## 13. EDPLLSim 启发式
+
+新增的 `core/heuristic.h` 和 `core/heuristic.cc` 已接入 Dom、Random、BC、DHP、Wdeg、Dom/Wdeg、BC-P、DHP-P、Dom/Wdeg-P 和 SHP。默认 `-heuristic=legacy` 沿用原 `-vs=0/1` 行为。当前新增策略支持 exact MC（`-mode=0`，不启用 d-DNNF）。
+
+```bash
+# 使用仓库已有的 PaToH 头文件与 Linux x86-64 静态库
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPBMC_USE_PATOH=ON
+cmake --build build --target pbmc-bin heuristic-test -j2
+./build/pbmc -no-td -heuristic=dhp -heuristic-seed=1 input.opb
+./build/pbmc -no-td -heuristic=dhp-p -heuristic-seed=1 input.opb
+./build/pbmc -no-td -heuristic=shp -heuristic-seed=1 input.opb
+./build/pbmc -no-td -heuristic=bc -inprocess -simp-cache=residual input.opb
+ctest --test-dir build -R '^heuristic_' --output-on-failure
+```
+
+可选值为 `legacy|dom|random|bc|dhp|wdeg|domwdeg|bc-p|dhp-p|domwdeg-p|shp`。`-heuristic-fallback=legacy|dom` 控制空割、零加权度或评分预算耗尽时的回退，默认 legacy。BC 和 DHP 的内部工作预算目前为 200 万，统计输出包含选择次数、回退原因、PaToH 调用数、增权次数和构图/选择耗时。
+
+P 模式优先消费从父问题继承的候选顺序，候选耗尽才重新计算。DHP-P 保存整个割集，BC-P 保存最高中心性的并列变量，再按 Dom/Wdeg、稳定变量 ID 排序；Dom/Wdeg-P 保存最小比值的并列变量。候选顺序不可变，组件各有自己的游标；决策节点为两个值分支保存同一份初始快照。队列不写入模型计数缓存，回跳随搜索栈释放后代状态。统计中的 `Heuristic P queue` 给出命中、跳过和重算次数。
+
+SHP 在根传播、化简稳定后且首次分解前建立静态顺序：先输出割集，再广度优先处理左右子问题；每次子分区保留全部根约束作为顶点，与 EDPLLSim 的构图方向一致。各分支独立保存 `shp_next` 游标，搜索中只过滤当前候选，不再分区。根构建累计输入扫描预算为 200 万；预算耗尽或后端失败的子问题按稳定 ID 顺序追加，保证顺序完整。`Heuristic SHP` 统计根构建次数、回退叶子数、跳过变量数和根构建耗时。
+
+PaToH 默认关闭；未开启时显式选择 DHP、DHP-P 或 SHP 会在启动时报错，其余策略可正常构建和运行。外部安装可通过 `-DPBMC_PATOH_ROOT=/path/to/patoh` 指定。Wdeg 及 P 模式排序使用的历史按稳定行版本维护，真实原生传播冲突与 RPR 双行冲突会增权，BICP 临时探测失败不增权；无法映射到基础行的学习约束冲突单独统计并跳过。
+
+完整设计见 [迁移指导](paper/EDPLLSim_to_PBMC_Heuristic_Migration_Guide_CN.md)。
+
+性能比较工具为 `scripts/compare_heuristics.py`，使用和实验说明见 [启发式基准实验](docs/heuristics/README.md)。默认关闭递归化简，串行比较六种主要策略，并保存原始日志、计数一致性检查和 CSV 汇总。
+
 ## 许可证
 
 PBMC 及所使用的上游组件分别遵循仓库中声明的许可证。分发或重构第三方代码时，应保留对应的许可证和来源说明。

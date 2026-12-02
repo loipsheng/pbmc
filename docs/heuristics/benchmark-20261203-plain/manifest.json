@@ -1,0 +1,125 @@
+{
+  "solver": "/home/experimenter/Desktop/lyc/PB/pbmc/build/pbmc",
+  "solver_sha256": "fdb234a87a148be965818464c98b7adc914f9e2d7573dd88f3d1c33bf8c0e5a4",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "profile": "plain",
+  "timeout": 2.0,
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "modes": [
+    "legacy",
+    "dhp",
+    "dhp-p",
+    "bc",
+    "bc-p",
+    "shp"
+  ],
+  "memory_mb": 4096,
+  "cache_mb": 128,
+  "selection": "declared-variable quantiles",
+  "variable_range": [
+    20,
+    100
+  ],
+  "instances": [
+    {
+      "index": 0,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-715-42-1-0.89.opb",
+      "sha256": "df3b880230ccb23d2ec3c1eadc980ce8a2bf1d413b3066533e7ff5ca7ae50dce",
+      "variables": 42,
+      "rows": 1
+    },
+    {
+      "index": 1,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-620-66-6-0.89.opb",
+      "sha256": "2d80ecfd0dc5845744c6427c98cdb41260f1e8833eadb5c142ecd53d4ce487b4",
+      "variables": 66,
+      "rows": 6
+    },
+    {
+      "index": 2,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-48-88-10-0.6.opb",
+      "sha256": "52cc0e937f05885b6a170e875b0dddff76604977608d0b44c8d16e24f619abb7",
+      "variables": 88,
+      "rows": 10
+    },
+    {
+      "index": 3,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-334-34-10.opb",
+      "sha256": "13ed12a1d7c49fb3c851751b55346c1c866bb18daca52f823233f07b9aec3336",
+      "variables": 34,
+      "rows": 10
+    },
+    {
+      "index": 4,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-220-61-6.opb",
+      "sha256": "05c601ba46e9e7fa436fa3bf5d7636c3e3f741d2e7400905d6bb132d298f77fd",
+      "variables": 61,
+      "rows": 6
+    },
+    {
+      "index": 5,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-565-87-14.opb",
+      "sha256": "344a04add957e9743b56b741f6fd96f28b34a141c8f6711d8ff98b0e65af99de",
+      "variables": 87,
+      "rows": 14
+    },
+    {
+      "index": 6,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/random-expected-degree-graph-spec1-43.mtx.opb",
+      "sha256": "40df355cfa51169290340781e8ccec71356172be66c9efcca083488b401cda3c",
+      "variables": 25,
+      "rows": 271
+    },
+    {
+      "index": 7,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/random-expected-degree-graph-spec2-172.mtx.opb",
+      "sha256": "557d8d81c6223ebc0d2814ed0741d5087cbe68df66f41e72650b5f021c6503e1",
+      "variables": 25,
+      "rows": 297
+    },
+    {
+      "index": 8,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/ba-random-graph-189.mtx.opb",
+      "sha256": "f59a300fdcbd6e45f182519cb9635fab1639d68c37ef7500cead70f3b7212688",
+      "variables": 61,
+      "rows": 1890
+    },
+    {
+      "index": 9,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-random-expected-degree-graph-spec1-43.mtx.opb",
+      "sha256": "a1bbce7eb2ce30375d130972256bd3dcd7f90ff636b032faa90f0dc14dda979b",
+      "variables": 25,
+      "rows": 271
+    },
+    {
+      "index": 10,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-random-expected-degree-graph-spec2-172.mtx.opb",
+      "sha256": "f4d02a0b1394e927b4542cc452484b73d90f882ac8579ac964214cf357ccc95f",
+      "variables": 25,
+      "rows": 297
+    },
+    {
+      "index": 11,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-ba-random-graph-189.mtx.opb",
+      "sha256": "4007534a4ad984843547af9a208d0cce6fd4537a11dd312f4566aa7b20626192",
+      "variables": 61,
+      "rows": 1890
+    }
+  ]
+}

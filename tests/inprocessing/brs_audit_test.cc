@@ -5,9 +5,9 @@
 #include <stdexcept>
 #include <string>
 
-class TestCounter final : public GPMC::PBcounter<mpz_class> {
+class BrsAuditCounter final : public GPMC::PBcounter<mpz_class> {
 public:
-	explicit TestCounter(GPMC::Configuration& config) : PBcounter(config) {}
+	explicit BrsAuditCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula, bool move_on_gc = false) {
 		if (move_on_gc) {
@@ -48,8 +48,8 @@ public:
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
 		if (trail.size() != trail_size || Reason[2] != reason2 || Reason[3] != reason3)
 			return false;
-		if (simp_stats.basic_calls != 1 || simp_stats.basic_rows != 1 ||
-				simp_stats.basic_open != 0 || simp_stats.basic_satisfied != 1)
+		if (simp_stats.brs_calls != 1 || simp_stats.brs_rows != 1 ||
+				simp_stats.brs_open != 0 || simp_stats.brs_satisfied != 1)
 			return false;
 
 		garbage_collect();
@@ -57,8 +57,8 @@ public:
 		if (Reason[2] == reason2 || Reason[2] != Reason[3]) return false;
 		if (ca[Reason[2]].id != reason_id) return false;
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_stats.basic_calls == 2 && simp_stats.basic_rows == 2 &&
-				simp_stats.basic_satisfied == 2;
+		return simp_stats.brs_calls == 2 && simp_stats.brs_rows == 2 &&
+				simp_stats.brs_satisfied == 2;
 	}
 
 	bool detectsMissedPropagation() {
@@ -68,17 +68,31 @@ public:
 			(void)simplifyNode();
 		} catch (const std::logic_error& error) {
 			return std::string(error.what()) ==
-					"Basic found an implication missed by native propagation";
+					"BRS found an implication missed by native propagation";
 		}
 		return false;
 	}
 
-	bool ablationSkipsBasic() {
+	bool auditsBeforeCommit() {
+		decide(1); // Satisfy the first row, but deliberately skip UP in the second.
+		qhead = trail.size();
+		try {
+			(void)simplifyNode();
+		} catch (const std::logic_error& error) {
+			return std::string(error.what()) ==
+					"BRS found an implication missed by native propagation" &&
+					simp_stats.brs_satisfied == 1 && simp_stats.brs_rows == 2 &&
+					simp_stats.brs_commits == 0 && simp_rows_.size() == 0;
+		}
+		return false;
+	}
+
+	bool ablationSkipsBrs() {
 		decide(-1);
 		qhead = trail.size();
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_stats.calls == 1 && simp_stats.basic_calls == 0 &&
-				simp_stats.basic_rows == 0;
+		return simp_stats.calls == 1 && simp_stats.brs_calls == 0 &&
+				simp_stats.brs_rows == 0;
 	}
 
 	bool keepsFormulaDuringCleanup() {
@@ -95,8 +109,6 @@ public:
 	}
 };
 
-namespace {
-
 constexpr const char* kPropagationFormula =
 		"* #variable= 3 #constraint= 1\n"
 		"+2 x1 +2 x2 +1 x3 >= 3 ;\n";
@@ -104,8 +116,6 @@ constexpr const char* kPropagationFormula =
 constexpr const char* kCleanupFormula =
 		"* #variable= 2 #constraint= 1\n"
 		"+1 x1 +1 x2 >= 1 ;\n";
-
-} // namespace
 
 int main() {
 	{
@@ -116,14 +126,13 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 		config.cntr.ablation.insert(GPMC::SimpRule::SC);
-		config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
-	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-		TestCounter counter(config);
+		config.cntr.ablation.insert(GPMC::SimpRule::RUP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
+		BrsAuditCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kPropagationFormula, true) || !counter.nativeReasonAndGC())
 			return 1;
@@ -136,14 +145,13 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 		config.cntr.ablation.insert(GPMC::SimpRule::SC);
-		config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
-	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-		TestCounter counter(config);
+		config.cntr.ablation.insert(GPMC::SimpRule::RUP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
+		BrsAuditCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kPropagationFormula) || !counter.detectsMissedPropagation())
 			return 2;
@@ -151,22 +159,21 @@ int main() {
 	{
 		GPMC::Configuration config;
 		config.cntr.inprocess = true;
-		config.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+		config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CS);
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 		config.cntr.ablation.insert(GPMC::SimpRule::SC);
-		config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
-	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-		TestCounter counter(config);
+		config.cntr.ablation.insert(GPMC::SimpRule::RUP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
+		BrsAuditCounter counter(config);
 		counter.init();
-		if (!counter.prepare(kPropagationFormula) || !counter.ablationSkipsBasic())
+		if (!counter.prepare(kPropagationFormula) || !counter.ablationSkipsBrs())
 			return 3;
 	}
 	{
@@ -177,17 +184,29 @@ int main() {
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 		config.cntr.ablation.insert(GPMC::SimpRule::SC);
-		config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 		config.cntr.ablation.insert(GPMC::SimpRule::RSR);
-	config.cntr.ablation.insert(GPMC::SimpRule::RUP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-		TestCounter counter(config);
+		config.cntr.ablation.insert(GPMC::SimpRule::RUP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
+		config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
+		BrsAuditCounter counter(config);
 		counter.init();
 		if (!counter.prepare(kCleanupFormula) || !counter.keepsFormulaDuringCleanup())
 			return 4;
+	}
+	{
+		GPMC::Configuration config;
+		config.cntr.inprocess = true;
+		config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+		for (int id = 2; id <= 12; ++id)
+			config.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
+		BrsAuditCounter counter(config);
+		counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 >= 1 ;\n"
+				"+1 ~x1 +1 x3 >= 1 ;\n") || !counter.auditsBeforeCommit())
+			return 5;
 	}
 	return 0;
 }

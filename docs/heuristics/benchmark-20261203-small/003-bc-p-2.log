@@ -1,0 +1,68 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file /home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-264-22-12.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Root input]
+c o Root declared vars     = 22
+c o Root declared rows     = 12
+c o Root parsed vars       = 22
+c o Root active vars       = 22
+c o Root parsed rows       = 12
+c o Root equalities        = 1
+c o Root input terms       = 179
+c o Root nonzeros          = 179
+c o Root empty supports    = 0
+c o Root max support       = 22
+c o Root max degree        = 9
+c o Root mean degree       = 8.136364
+c o Root density           = 0.678030
+c o Root feature seconds   = 0.000014
+c o Root feature bytes     = 96
+c o Root feature entries   = 44
+c o [Statistics]
+c o equality groups        = 1 (attached dirs 2, root-true dirs 0)
+c o conflicts             = 0           (count 0, sat 0)
+c o decisions             = 65          (count 65, sat 0)
+c o Branch heuristic      = bc-p
+c o Heuristic seed        = 3
+c o Heuristic selections  = 65 (fallback 0)
+c o Heuristic failures    = empty-cut 0, zero-degree 0, budget 0, backend 0
+c o Heuristic PaToH calls = 0
+c o Heuristic weights     = updates 0, unmapped 0
+c o Heuristic P queue     = hits 64, skips 2, rebuilds 1
+c o Heuristic SHP         = builds 0, fallback-leaves 0, skips 0, time 0.000000 s
+c o Heuristic time        = view 0.000110, select 0.000037 s
+c o Components            = 66
+c o Split                 = 65
+c o Cache mode            = legacy
+c o Cache lookup          = 78
+c o Cache hit             = 13
+c o Cache insert          = 65
+c o Cache reduce          = 0
+c o Template request      = 0
+c o Template reuse        = 0
+c o Template wake         = 0
+c o Template reclaim      = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o backjumps             = 0           (with-lit 0, without-lit 0, fallback 0)
+c o chronological backs   = 66
+c o analysis fallbacks     = 0          
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 117
+c s log10-estimate 2.06818586174616
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.03 s
+c o Real time   = 0.03 s

@@ -171,12 +171,11 @@ GPMC::Configuration scConfig(
 	GPMC::Configuration config;
 	config.cntr.inprocess = true;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::CS);
 	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);

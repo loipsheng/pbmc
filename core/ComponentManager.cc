@@ -13,6 +13,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <unordered_map>
 #include <unordered_set>
 #include <iterator>
+#include <chrono>
 
 using namespace GPMC;
 
@@ -91,6 +92,11 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 		const vector<rs::CRef>& sconstraints, const rs::ConstraintAllocator& sca,
 		const vector<RowInfo>& rows, const SimpRows* simp_rows) {
 	simp_rows_ = simp_rows;
+	heuristic_.reset();
+	heuristic_solver_rows_.clear();
+	for (const RowInfo& row : rows)
+		if (heuristic_.needsWeights() && row.state == RowState::ATTACHED)
+			heuristic_solver_rows_.emplace(row.solver_id, row.version);
 	vec< vec<Var> > binlinks(nvars);
 	vec< vec<ClID> > occ(nvars); // using clid here because rs::ID is unsigned and we use negative values as seperator values
 	unordered_map<uint64_t, RowVersionID> versions;
@@ -454,6 +460,12 @@ void ComponentManager<T_data>::initDecisionStack()
 
 template <typename T_data>
 int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const vec<T_data>& lit_weight){
+	// Root propagation/simplification has reached a fixpoint. Build before
+	// decomposition so the static order covers every root component.
+	if (heuristic_.kind() == BranchHeuristic::SHP && !heuristic_.rootOrderInitialized()) {
+		if (dl_.size() != 1) throw logic_error("SHP must initialize before the first root split");
+		heuristic_.initializeRootOrder(buildHeuristicView(assigns, true));
+	}
 	int p; Var v; ClID c;
 	T_data tmp_model_count;
 	NodeIndex cachedNode = UNDEF_NODE;
@@ -496,6 +508,9 @@ int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const ve
 				comp_stack_.push_back(new Component(nvars_in_comp, ncls_in_comp, isPVar(v)));
 
 				Component & newcomp = *(comp_stack_.back());
+				// Each component gets its own cursor. The parent's seed stays
+				// unchanged for siblings and for the opposite value branch.
+				newcomp.heuristic_inherited = topDecision().heuristic_seed;
 
 				int pp; Var vv; ClID cc;
 				for (pp = 0; (vv = targetcomp[pp]) != var_Undef; pp++)
@@ -752,6 +767,83 @@ Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 	}
 	assert(maxv != var_Undef);
 	return maxv;
+}
+
+template <typename T_data>
+void ComponentManager<T_data>::bumpHeuristicConflict(uint64_t solver_id) {
+	if (!heuristic_.needsWeights()) return;
+	auto found = heuristic_solver_rows_.find(solver_id);
+	heuristic_.bumpRows(found == heuristic_solver_rows_.end()
+			? vector<RowVersionID>{} : vector<RowVersionID>{found->second});
+}
+
+template <typename T_data>
+HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& assigns, bool root) {
+	const auto start = std::chrono::steady_clock::now();
+	Component& component = topComponent();
+	HeuristicView view;
+	for (int i = 0; i < component.nVars(); ++i) {
+		const Var v = component[i];
+		if (v < 0 || v >= assigns.size())
+			throw logic_error("heuristic component contains an invalid variable");
+		if (root && assigns[v] != l_Undef) continue;
+		if (assigns[v] != l_Undef)
+			throw logic_error("heuristic component contains an assigned or invalid variable");
+		view.variables.push_back(v);
+		if (isPVar(v)) view.eligible.push_back(v);
+	}
+	std::sort(view.variables.begin(), view.variables.end());
+	std::sort(view.eligible.begin(), view.eligible.end());
+	for (int i = component.nVars() + 1;
+			i < component.nVars() + component.nlongCls() + 1; ++i) {
+		const ClID clid = component[i];
+		vector<pair<rs::Lit, rs::BigCoef>> terms;
+		rs::BigVal gap = 0, available = 0;
+		if (!effectiveRow(clid, terms, gap)) continue;
+		HeuristicRow row;
+		row.version = clid_binds_.at(clid).version;
+		row.failure_weight = heuristic_.weight(row.version);
+		for (const auto& term : terms) {
+			const Var v = rs::toVar(term.first) - 1;
+			if (v < 0 || v >= assigns.size() || term.second <= 0)
+				throw logic_error("invalid heuristic effective PB term");
+			if (assigns[v] == l_Undef) {
+				row.support.push_back(v);
+				available += term.second;
+			} else if ((term.first > 0 && assigns[v] == l_True) ||
+					(term.first < 0 && assigns[v] == l_False)) gap -= term.second;
+		}
+		if (gap <= 0) continue;
+		if (available < gap) throw logic_error("heuristic reached an unhandled residual conflict");
+		std::sort(row.support.begin(), row.support.end());
+		row.support.erase(std::unique(row.support.begin(), row.support.end()), row.support.end());
+		for (Var v : row.support)
+			if (!std::binary_search(view.variables.begin(), view.variables.end(), v))
+				throw logic_error("heuristic residual support escapes component");
+		view.rows.push_back(std::move(row));
+	}
+	heuristic_.addViewSeconds(std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - start).count());
+	return view;
+}
+
+template <typename T_data>
+Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
+		const vec<double>& exscore, const vec<lbool>& assigns) {
+	if (config.heuristic == BranchHeuristic::Legacy) return pickBranchVar(activity, exscore);
+	const HeuristicView view = buildHeuristicView(assigns);
+	if (view.eligible.empty()) throw logic_error("counting component has no heuristic candidates");
+	auto result = heuristic_.select(view, topComponent().heuristic_inherited);
+	topComponent().heuristic_child = result.child_state;
+	Var variable = result.variable;
+	if (result.status != HeuristicStatus::Selected) {
+		heuristic_.noteFallback();
+		variable = config.heuristicFallbackDom ? view.eligible.front() : pickBranchVar(activity, exscore);
+	}
+	if (!std::binary_search(view.eligible.begin(), view.eligible.end(), variable) ||
+			assigns[variable] != l_Undef)
+		throw logic_error("heuristic returned an ineligible variable");
+	return variable;
 }
 
 template <class T_data>

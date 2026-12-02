@@ -162,13 +162,12 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rsr = false) {
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	if (disable_rsr) result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);

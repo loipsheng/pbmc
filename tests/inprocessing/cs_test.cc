@@ -85,9 +85,10 @@ public:
 		const std::vector<rs::CRef> reasons_before = Reason;
 		const uint32_t allocator_before = ca.at;
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		// Both root directions were normalized by input postProcess().
 		return Reason == reasons_before && ca.at == allocator_before &&
-				simp_stats.cs_calls == 1 && simp_stats.cs_rows == 2 &&
-				simp_stats.cs_equality_rows == 2 &&
+				simp_stats.cs_calls == 1 && simp_stats.cs_rows == 0 &&
+				simp_stats.cs_skipped == 2 && simp_stats.cs_equality_rows == 0 &&
 				simp_stats.cs_changed_rows == 0 && simp_stats.cs_commits == 0;
 	}
 
@@ -132,12 +133,11 @@ GPMC::Configuration csConfig(
 	GPMC::Configuration config;
 	config.cntr.inprocess = true;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
-	config.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RUP);

@@ -144,6 +144,8 @@ class Decision {
 	NodeIndex nodes[2];
 
 public:
+	// Seed for both value branches, never consumed by descendants.
+	HeuristicPathState heuristic_seed;
 	Decision(int trail_pos, unsigned basecomp) :
 		trail_pos_(trail_pos), cur_branch_(false), basecomp_(basecomp),
 		splitcompFrom_(basecomp + 1), splitcompEnd_(basecomp + 1), num_cur_branch_comps(0), models_{ 0, 0 }, hasmodel_{false, false} {
@@ -254,6 +256,8 @@ class Component {
 	vec<int> data_;	// [vars ..] @ [var_Undef] @ [clids ..] @ [clid_Undef]
 
 public:
+	HeuristicPathState heuristic_inherited;
+	HeuristicPathState heuristic_child;
 	Component(int nvars, int ncls, bool hasPVar) :
 		hasPVar_(hasPVar) {
 		capacity(nvars, ncls);
@@ -738,6 +742,8 @@ class ComponentManager {
 	DTNodeManager nodeMgr;
 
 	ConfigComponentManager config;
+	HeuristicEngine heuristic_;
+	unordered_map<uint64_t, RowVersionID> heuristic_solver_rows_;
 
 	// for pb
 	rs::ConstraintAllocator pbca_;
@@ -766,7 +772,10 @@ public:
 		}
 	}
 
-	void setConfig(ConfigComponentManager cfg) { this->config = cfg; }
+	void setConfig(ConfigComponentManager cfg) {
+		this->config = cfg;
+		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed);
+	}
 	void init(int nvars, int npvars, const vec<CRef>& sclauses, const ClauseAllocator& sca);
 
 	// overloading for pb
@@ -793,6 +802,12 @@ public:
 
 	// overloading for pb
 	Glucose::Var pickBranchVar(const vector<rs::ActValV>& activity, const vec<double>& exscore);
+	Glucose::Var pickBranchVar(const vector<rs::ActValV>& activity,
+			const vec<double>& exscore, const vec<lbool>& assigns);
+	HeuristicView buildHeuristicView(const vec<lbool>& assigns, bool root = false);
+	void bumpHeuristicConflict(uint64_t solver_id);
+	void bumpHeuristicRows(const vector<RowVersionID>& rows) { heuristic_.bumpRows(rows); }
+	const HeuristicEngine& heuristicEngine() const { return heuristic_; }
 
 	// Decision Stack
 	Decision<T_data>& topDecision() {
@@ -803,6 +818,7 @@ public:
 	}
 	void pushDecision(int trailp) {
 		dl_.push_back(Decision<T_data>(trailp, comp_stack_.size() - 1));
+		dl_.back().heuristic_seed = topComponent().heuristic_child;
 	}
 	void popDecision() {
 		dl_.pop_back();
@@ -865,6 +881,18 @@ public:
 	void printDimacs(const vec<CRef>& clauses, const ClauseAllocator& ca, const vec<lbool>& assign);
 
 	void printStats() const {
+		if (config.heuristic != BranchHeuristic::Legacy) {
+			const auto& hs = heuristic_.stats();
+			printf("c o Branch heuristic      = %s\n", branchHeuristicName(config.heuristic));
+			printf("c o Heuristic seed        = %u\n", config.heuristicSeed);
+			printf("c o Heuristic selections  = %" PRIu64 " (fallback %" PRIu64 ")\n", hs.selections, hs.fallbacks);
+			printf("c o Heuristic failures    = empty-cut %" PRIu64 ", zero-degree %" PRIu64 ", budget %" PRIu64 ", backend %" PRIu64 "\n", hs.empty_cuts, hs.zero_degrees, hs.budgets, hs.backend_failures);
+			printf("c o Heuristic PaToH calls = %" PRIu64 "\n", hs.patoh_calls);
+			printf("c o Heuristic weights     = updates %" PRIu64 ", unmapped %" PRIu64 "\n", hs.weight_updates, hs.unmapped_conflicts);
+			printf("c o Heuristic P queue     = hits %" PRIu64 ", skips %" PRIu64 ", rebuilds %" PRIu64 "\n", hs.persistent_hits, hs.persistent_skips, hs.persistent_rebuilds);
+			printf("c o Heuristic SHP         = builds %" PRIu64 ", fallback-leaves %" PRIu64 ", skips %" PRIu64 ", time %.6f s\n", hs.shp_builds, hs.shp_fallback_leaves, hs.shp_skips, hs.shp_build_seconds);
+			printf("c o Heuristic time        = view %.6f, select %.6f s\n", hs.view_seconds, hs.select_seconds);
+		}
 		printf("c o Components            = %"PRIu64"\n", components);
 		printf("c o Split                 = %"PRIu64"\n", num_try_split);
 		cache_.printStats();

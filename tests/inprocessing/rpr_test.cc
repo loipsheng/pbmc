@@ -65,10 +65,10 @@ public:
 		return true;
 	}
 
-	bool collisionIsNotProof() {
+	bool differentCoefficients() {
 		return rows_.size() == 2 &&
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rpr_rows == 2 && simp_stats.rpr_pairs == 1 &&
+				simp_stats.rpr_rows == 2 && simp_stats.rpr_pairs == 0 &&
 				simp_stats.rpr_proposals == 0 && simp_rows_.size() == 0;
 	}
 
@@ -170,6 +170,78 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rpr_calls == 0 && simp_rows_.size() == 0;
 	}
+
+	std::vector<unsigned> models() const {
+		std::vector<unsigned> result;
+		for (unsigned mask = 0; mask < (1u << nVars()); ++mask) {
+			auto value = [&](rs::Lit literal) {
+				const bool bit = (mask >> (rs::toVar(literal) - 1)) & 1;
+				return literal > 0 ? bit : !bit;
+			};
+			bool model = true;
+			for (rs::Lit literal : trail) model &= value(literal);
+			for (const auto& info : rows_) {
+				const auto* overlay = simp_rows_.find(info.version);
+				if (overlay != nullptr && !overlay->active) continue;
+				const auto& row = overlay == nullptr ? info.content : overlay->content;
+				rs::BigVal lhs = 0;
+				for (size_t i = 0; i < row.lits.size(); ++i)
+					if (value(row.lits[i])) lhs += row.coeffs[i];
+				model &= lhs >= row.rhs;
+			}
+			if (model) result.push_back(mask);
+		}
+		return result;
+	}
+
+	bool opposite(bool conflict, bool overlays = false, bool inactive = false) {
+		if (overlays) {
+			for (const auto& info : rows_) {
+				PBconstraint scaled = info.content;
+				for (Int& coefficient : scaled.coeffs) coefficient *= 2;
+				scaled.rhs = 2 * scaled.rhs - 1; // 2*L >= 2*d-1 iff L >= d
+				if (!simp_rows_.set(info, scaled, true, decisionLevel())) return false;
+			}
+		}
+		if (inactive && !simp_rows_.set(rows_[0], rows_[0].content, false,
+				decisionLevel())) return false;
+		const auto before = models();
+		const auto reasons = Reason;
+		const auto assigned = trail;
+		const auto allocator = ca.at;
+		const auto revision = simp_rows_.nextRevision();
+		const auto conflicts = simp_stats.rpr_conflicts;
+		const auto all_conflicts = simp_stats.conflicts;
+		const auto result = simplifyNode();
+		return result.status == (conflict ? GPMC::SimpStatus::CONFLICT :
+				GPMC::SimpStatus::UNCHANGED) &&
+				simp_stats.rpr_conflicts == conflicts + unsigned(conflict) &&
+				simp_stats.conflicts == all_conflicts + unsigned(conflict) &&
+				(conflict ? before.empty() && simp_stats.rpr_opposite_pairs > 0 : !before.empty()) &&
+				models() == before && Reason == reasons && trail == assigned &&
+				ca.at == allocator && simp_rows_.nextRevision() == revision;
+	}
+
+	bool scopedConflict() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		const auto root = key();
+		decide(1);
+		if (runPropagationWithoutLearnt(true) || Reason[7] == rs::CRef_Undef) return false;
+		const auto reason = Reason[7];
+		const auto id = ca[reason].id;
+		if (!opposite(true) || simp_stats.rpr_commits != 0) return false;
+		backjumpTo(0);
+		if (key() != root || ca[reason].id != id) return false;
+		decide(-1);
+		return !runPropagationWithoutLearnt(true) && opposite(false) &&
+				simp_stats.rpr_conflicts == 1;
+	}
+
+	bool subsetSumHole() {
+		return models().empty() && simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rpr_opposite_pairs > 0 && simp_stats.rpr_conflicts == 0 &&
+				simp_stats.rpr_commits == 0 && simp_rows_.size() == 0;
+	}
 };
 
 constexpr const char* kChain =
@@ -181,7 +253,7 @@ constexpr const char* kProportionalNegative =
 		"* #variable= 5 #constraint= 2\n"
 		"+2 ~x1 +2 x2 +2 ~x3 +2 x4 +2 x5 >= 5 ;\n"
 		"+3 x5 +3 x4 +3 ~x3 +3 x2 +3 ~x1 >= 10 ;\n";
-constexpr const char* kHashCollision =
+constexpr const char* kDifferentCoefficients =
 		"* #variable= 4 #constraint= 2\n"
 		"+2 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
 		"+1 x1 +2 x2 +1 x3 +1 x4 >= 2 ;\n";
@@ -206,13 +278,12 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rpr = false) {
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	if (disable_rpr) result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -240,7 +311,7 @@ int main() {
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
 		RprCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kHashCollision) || !counter.collisionIsNotProof())
+		if (!counter.prepare(kDifferentCoefficients) || !counter.differentCoefficients())
 			return 3;
 	}
 	{
@@ -279,6 +350,70 @@ int main() {
 		RprCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kChain) || !counter.ablationSkipsRpr()) return 9;
+	}
+	const std::string lhs = "+1 ~x1 +1 x2 +1 ~x3 +1 x4 +1 x5";
+	const std::string reverse = "+1 x1 +1 ~x2 +1 x3 +1 ~x4 +1 ~x5";
+	for (auto cache : {GPMC::CacheMode::LEGACY, GPMC::CacheMode::BYPASS,
+			GPMC::CacheMode::RESIDUAL}) {
+		for (bool swapped : {false, true}) {
+			GPMC::Configuration options = config(cache);
+			RprCounter counter(options);
+			counter.init();
+			if (!counter.prepare("* #variable= 5 #constraint= 2\n" +
+					(swapped ? reverse : lhs) + " >= 3 ;\n" +
+					(swapped ? lhs : reverse) + " >= 3 ;\n") ||
+					!counter.opposite(true)) return 10;
+		}
+		for (const std::string& formula : {
+				"* #variable= 5 #constraint= 2\n" + lhs + " >= 2 ;\n" + reverse + " >= 2 ;\n",
+				"* #variable= 5 #constraint= 1\n" + lhs + " = 3 ;\n"}) {
+			GPMC::Configuration options = config(cache);
+			RprCounter counter(options);
+			counter.init();
+			if (!counter.prepare(formula) || !counter.opposite(false)) return 11;
+		}
+		GPMC::Configuration options = config(cache);
+		RprCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 1\n"
+				"+2 ~x1 +2 x2 +2 ~x3 +2 x4 +2 x5 = 5 ;\n") ||
+				!counter.opposite(true)) return 12;
+	}
+	for (bool inactive : {false, true}) {
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		RprCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 2\n" + lhs +
+				" >= 3 ;\n" + reverse + " >= 3 ;\n") ||
+				!counter.opposite(!inactive, !inactive, inactive)) return 13;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		RprCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 7 #constraint= 3\n"
+				"+3 ~x1 +1 x2 +1 x3 +1 x4 +1 x5 +1 x6 >= 3 ;\n"
+				"+3 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 +1 ~x5 +1 ~x6 >= 3 ;\n"
+				"+1 x1 +1 x7 = 1 ;\n") || !counter.scopedConflict()) return 14;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		RprCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+4000000000000000000 x1 +3000000000000000000 ~x2 "
+				"+2000000000000000000 x3 +999999999999999999 x4 >= 5000000000000000000 ;\n"
+				"+4000000000000000000 ~x1 +3000000000000000000 x2 "
+				"+2000000000000000000 ~x3 +999999999999999999 ~x4 >= 4999999999999999999 ;\n") ||
+				!counter.opposite(false)) return 15;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		RprCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 1\n"
+				"+4 x1 +4 ~x2 +4 x3 +7 x4 +7 ~x5 = 9 ;\n") ||
+				!counter.subsetSumHole()) return 16;
 	}
 	return 0;
 }

@@ -8,6 +8,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #define Instance_h
 
 #include <vector>
+#include <unordered_map>
 #include "core/SolverTypes.h"
 
 #include <gmpxx.h>
@@ -89,6 +90,27 @@ inline Glucose::lbool Instance<T_data>::value (Glucose::Lit p) const { return as
 
 // Instance class for PB below
 
+struct RootStats {
+	int declared_vars = 0;
+	int declared_rows = 0;
+	std::uint64_t vars = 0; // distinct input variable IDs, including canceled terms
+	std::uint64_t active_vars = 0; // nonzero affine coefficient in at least one row
+	std::uint64_t rows = 0;
+	std::uint64_t equalities = 0;
+	std::uint64_t terms = 0; // original terms, including explicit zeros/repetitions
+	std::uint64_t nnz = 0; // sum of affine support sizes, equality counted once
+	std::uint64_t empty_rows = 0;
+	std::uint64_t max_support = 0;
+	std::uint64_t max_degree = 0;
+	std::uint64_t peak_entries = 0; // temporary variable + per-row map entries
+	double seconds = 0.0;
+
+	void add(const PBconstraint& row, std::unordered_map<Int, std::uint64_t>& degrees);
+	void print() const;
+	double meanDegree() const { return vars == 0 ? 0.0 : double(nnz) / vars; }
+	double density() const { return vars == 0 || rows == 0 ? 0.0 : double(nnz) / vars / rows; }
+};
+
 // values for variable map
 // const Glucose::Var var_Determined = {-2}; // commented out for now
 
@@ -96,6 +118,7 @@ template <class T_data>
 class PBInstance {
 public:
 	PBInstance();
+	RootStats root; // parsed before renumbering, inference and equality expansion
 
 	void load(std::istream& in, bool weighted, bool projected, bool ddnnf);
 	// bool addClause(std::vector<Glucose::Lit>& lits, bool learnt=false);

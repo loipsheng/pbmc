@@ -2,6 +2,7 @@
 #define PBMC_SIMPLIFY_H
 
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -9,17 +10,35 @@
 
 namespace GPMC {
 
+struct RootStats;
+
+struct RootK {
+	enum class State : std::uint8_t { OFF, COMPLETE, BUDGET };
+	State state = State::OFF;
+	std::uint64_t n = 0, rows = 0, k = 0;
+	std::uint64_t work = 0, overlaps = 0, peak_entries = 0;
+	mpz_class pairs = 0;
+	mpq_class jreg = 0;
+	double seconds = 0.0;
+
+	void compute(const RootStats& root, const std::vector<PBconstraint>& input,
+			std::uint64_t max_work = 200000, std::uint64_t max_entries = 200000,
+			std::size_t max_bits = 32768);
+	void print() const;
+};
+
 enum class SimpStatus : std::uint8_t {
 	UNCHANGED,
 	IMPLIED,
 	ROW_CHANGED,
 	ROW_REMOVED,
-	CONFLICT,
+	CONFLICT, // exact component-local UNSAT proof under the real trail, not a probe
 	BUDGET
 };
 
 struct SimpResult {
 	SimpStatus status = SimpStatus::UNCHANGED;
+	std::vector<RowVersionID> conflict_rows; // real-node conflict premises only
 };
 
 struct SimpRow {
@@ -78,10 +97,21 @@ struct SimpStats {
 	std::uint64_t changed = 0;
 	std::uint64_t conflicts = 0;
 	std::uint64_t budgets = 0;
-	std::uint64_t basic_calls = 0;
-	std::uint64_t basic_rows = 0;
-	std::uint64_t basic_open = 0;
-	std::uint64_t basic_satisfied = 0;
+	std::uint64_t nodes = 0;
+	std::uint64_t optional_skips = 0;
+	std::uint64_t norm_wakes = 0;
+	std::uint64_t norm_occurrences = 0;
+	std::uint64_t brs_calls = 0;
+	std::uint64_t brs_rows = 0;
+	std::uint64_t brs_open = 0;
+	std::uint64_t brs_satisfied = 0;
+	std::uint64_t brs_active = 0;
+	std::uint64_t brs_scans = 0;
+	std::uint64_t brs_reused = 0;
+	std::uint64_t brs_equality_rows = 0;
+	std::uint64_t brs_proposals = 0;
+	std::uint64_t brs_removed_rows = 0;
+	std::uint64_t brs_commits = 0;
 	std::uint64_t bicp_calls = 0;
 	std::uint64_t bicp_candidates = 0;
 	std::uint64_t bicp_probes = 0;
@@ -96,6 +126,7 @@ struct SimpStats {
 	std::uint64_t sblp_calls = 0;
 	std::uint64_t sblp_rows = 0;
 	std::uint64_t sblp_variables = 0;
+	std::uint64_t sblp_targets = 0;
 	std::uint64_t sblp_mip_calls = 0;
 	std::uint64_t sblp_candidates = 0;
 	std::uint64_t sblp_exact_checks = 0;
@@ -107,9 +138,13 @@ struct SimpStats {
 	std::uint64_t sblp_work = 0;
 	std::uint64_t sblp_budgets = 0;
 	double sblp_seconds = 0.0;
+	double sblp_glpk_seconds = 0.0;
+	double sblp_check_seconds = 0.0;
+	double sblp_check_solve_seconds = 0.0;
 	std::uint64_t sclp_calls = 0;
 	std::uint64_t sclp_rows = 0;
 	std::uint64_t sclp_terms = 0;
+	std::uint64_t sclp_targets = 0;
 	std::uint64_t sclp_mip_calls = 0;
 	std::uint64_t sclp_candidates = 0;
 	std::uint64_t sclp_exact_checks = 0;
@@ -124,6 +159,9 @@ struct SimpStats {
 	std::uint64_t sclp_work = 0;
 	std::uint64_t sclp_budgets = 0;
 	double sclp_seconds = 0.0;
+	double sclp_glpk_seconds = 0.0;
+	double sclp_check_seconds = 0.0;
+	double sclp_check_solve_seconds = 0.0;
 	std::uint64_t rirlp_calls = 0;
 	std::uint64_t rirlp_rows = 0;
 	std::uint64_t rirlp_equality_rows = 0;
@@ -141,19 +179,25 @@ struct SimpStats {
 	std::uint64_t rirlp_work = 0;
 	std::uint64_t rirlp_budgets = 0;
 	double rirlp_seconds = 0.0;
+	double rirlp_glpk_seconds = 0.0;
+	double rirlp_check_seconds = 0.0;
+	double rirlp_check_solve_seconds = 0.0;
 	std::uint64_t cs_calls = 0;
 	std::uint64_t cs_rows = 0;
+	std::uint64_t cs_skipped = 0;
 	std::uint64_t cs_equality_rows = 0;
 	std::uint64_t cs_changed_rows = 0;
 	std::uint64_t cs_coefficients = 0;
 	std::uint64_t cs_commits = 0;
 	std::uint64_t gcd_calls = 0;
 	std::uint64_t gcd_rows = 0;
+	std::uint64_t gcd_skipped = 0;
 	std::uint64_t gcd_equality_rows = 0;
 	std::uint64_t gcd_changed_rows = 0;
 	std::uint64_t gcd_commits = 0;
 	std::uint64_t card_calls = 0;
 	std::uint64_t card_rows = 0;
+	std::uint64_t card_skipped = 0;
 	std::uint64_t card_equality_rows = 0;
 	std::uint64_t card_changed_rows = 0;
 	std::uint64_t card_commits = 0;
@@ -170,16 +214,12 @@ struct SimpStats {
 	std::uint64_t sc_commits = 0;
 	std::uint64_t sc_work = 0;
 	std::uint64_t sc_budgets = 0;
-	std::uint64_t rir_calls = 0;
-	std::uint64_t rir_rows = 0;
-	std::uint64_t rir_equality_rows = 0;
-	std::uint64_t rir_proposals = 0;
-	std::uint64_t rir_removed_rows = 0;
-	std::uint64_t rir_commits = 0;
 	std::uint64_t rpr_calls = 0;
 	std::uint64_t rpr_rows = 0;
 	std::uint64_t rpr_equality_rows = 0;
 	std::uint64_t rpr_pairs = 0;
+	std::uint64_t rpr_opposite_pairs = 0;
+	std::uint64_t rpr_conflicts = 0;
 	std::uint64_t rpr_proposals = 0;
 	std::uint64_t rpr_revalidations = 0;
 	std::uint64_t rpr_removed_rows = 0;
@@ -209,6 +249,44 @@ struct SimpStats {
 	double seconds = 0.0;
 };
 
+// A search-node visit spans propagation/simplification repeats. Formula
+// revisions and implied literals do not grant a fresh optional-work allowance.
+class Component;
+
+struct SimpBudget {
+	const Component* component = nullptr;
+	std::vector<int> decisions;
+	SimpStats start;
+
+	void clear() { component = nullptr; decisions.clear(); }
+	bool begin(const Component* current, const std::vector<int>& prefix,
+			const SimpStats& stats) {
+		if (component == current && decisions == prefix) return false;
+		component = current;
+		decisions = prefix;
+		start = stats;
+		return true;
+	}
+	std::uint64_t left(const SimpStats& stats,
+			std::uint64_t SimpStats::*metric, std::uint64_t limit, bool full = false) const {
+		if (full) return std::numeric_limits<std::uint64_t>::max();
+		const std::uint64_t used = stats.*metric - start.*metric;
+		return used >= limit ? 0 : limit - used;
+	}
+};
+
+struct SimpDirty {
+	enum : unsigned { CS = 1, GCD = 2, CARD = 4, ALL = 7 };
+	struct Row {
+		std::uint64_t revision = 0;
+		unsigned pending = 0; // attached input already passed postProcess()
+	};
+	std::vector<Row> rows; // frozen ComponentManager ClID, not solver CRef
+	std::vector<int> trail;
+	std::uint64_t undos = 0;
+	void clear() { rows.clear(); trail.clear(); undos = 0; }
+};
+
 template <typename T_data>
 class PBcounter;
 
@@ -224,6 +302,9 @@ public:
 	static SimpResult run(PBcounter<T_data>& counter);
 
 private:
+	static void syncDirty(PBcounter<T_data>& counter);
+	static bool needs(PBcounter<T_data>& counter, const RowInfo& row, unsigned stage);
+	static void done(PBcounter<T_data>& counter, const RowInfo& row, unsigned stage);
 	static CurrentRow effective(
 			PBcounter<T_data>& counter, const RowInfo& row, bool overlay = true);
 	static CurrentRow current(
@@ -234,7 +315,7 @@ private:
 			PBcounter<T_data>& counter, EqualityGroupID group);
 	static void deactivate(PBcounter<T_data>& counter, const RowInfo& row);
 	static SimpResult imply(PBcounter<T_data>& counter, int literal);
-	static SimpResult basic(PBcounter<T_data>& counter);
+	static SimpResult brs(PBcounter<T_data>& counter);
 	static SimpResult bicp(PBcounter<T_data>& counter);
 	static SimpResult sblp(PBcounter<T_data>& counter);
 	static SimpResult cs(PBcounter<T_data>& counter);
@@ -242,7 +323,6 @@ private:
 	static SimpResult card(PBcounter<T_data>& counter);
 	static SimpResult sc(PBcounter<T_data>& counter);
 	static SimpResult sclp(PBcounter<T_data>& counter);
-	static SimpResult rir(PBcounter<T_data>& counter);
 	static SimpResult rpr(PBcounter<T_data>& counter);
 	static SimpResult rsr(PBcounter<T_data>& counter);
 	static SimpResult rup(PBcounter<T_data>& counter);

@@ -75,7 +75,8 @@ public:
 		const std::vector<rs::Lit> trail_before = trail;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				trail == trail_before && simp_stats.sblp_numeric_rejected == 1 &&
-				simp_stats.sblp_mip_calls == 0;
+				simp_stats.sblp_mip_calls == 0 && simp_stats.sblp_glpk_seconds == 0 &&
+				simp_stats.sblp_check_seconds == 0 && simp_stats.sblp_check_solve_seconds == 0;
 	}
 
 	bool budgetIsUnknown() {
@@ -83,6 +84,14 @@ public:
 				simp_stats.sblp_budgets == 1 &&
 				simp_stats.sblp_mip_calls == 32 &&
 				simp_stats.sblp_implied == 0;
+	}
+
+	bool fullScan() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.sblp_targets != 17 || simp_stats.sblp_mip_calls != 34 ||
+				simp_stats.sblp_budgets != 0 || !trail.empty()) return false;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sblp_targets == 34 && simp_stats.sblp_mip_calls == 68;
 	}
 
 	bool ablationSkipsSblp() {
@@ -95,13 +104,12 @@ GPMC::Configuration config(bool disabled = false) {
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -208,6 +216,37 @@ int main() {
 		SblpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kBackbone) || !counter.ablationSkipsSblp()) return 8;
+	}
+	{
+		auto options = config();
+		options.cntr.lp_full = true;
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(budgetFormula()) || !counter.fullScan()) return 9;
+	}
+	for (bool numeric : {false, true}) {
+		auto options = config();
+		options.cntr.lp_full = true;
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(numeric ? kInexact :
+				"* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n") ||
+				!(numeric ? counter.rejectsInexactDouble() : counter.rejectsUnprovedOverlay()))
+			return 10;
+	}
+	{
+		std::ostringstream formula;
+		const std::string backbone(kBackbone);
+		formula << "* #variable= 66 #constraint= 5\n"
+				<< backbone.substr(backbone.find('\n') + 1) << "+1 x2 ";
+		for (int variable = 4; variable <= 66; ++variable)
+			formula << "+1 x" << variable << ' ';
+		formula << ">= 1 ;\n";
+		auto options = config();
+		options.cntr.lp_full = true;
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(formula.str()) || !counter.rootBackbone()) return 11;
 	}
 	return 0;
 }

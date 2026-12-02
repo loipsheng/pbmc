@@ -5,6 +5,17 @@ set(CMAKE_CXX_STANDARD 17)
 option(PBMC_STATIC_BUILD "build pbmc as a static execution file" off)
 option(RS_LOWER_PREC "Int256 instead of mpz_int in parts of roundingsat" ON)
 option(PBMC_USE_GLPK "enable GLPK-backed LP simplification candidates" OFF)
+option(PBMC_USE_PATOH "enable PaToH-backed DHP, DHP-P and SHP branch heuristics" OFF)
+set(PBMC_PATOH_ROOT "" CACHE PATH "optional PaToH installation prefix")
+if(PBMC_USE_PATOH)
+  find_path(PBMC_PATOH_INCLUDE_DIR patoh.h HINTS
+    "${PBMC_PATOH_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/src")
+  find_library(PBMC_PATOH_LIBRARY NAMES patoh HINTS
+    "${PBMC_PATOH_ROOT}/lib" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/lib")
+  if(NOT PBMC_PATOH_INCLUDE_DIR OR NOT PBMC_PATOH_LIBRARY)
+    message(FATAL_ERROR "PBMC_USE_PATOH requires patoh.h and libpatoh; set PBMC_PATOH_ROOT or disable it")
+  endif()
+endif()
 set(PBMC_GLPK_ROOT "" CACHE PATH "optional local GLPK installation prefix")
 
 if(PBMC_USE_GLPK)
@@ -52,7 +63,7 @@ add_subdirectory(roundingsat)
 
 add_library(pbmc STATIC 
 	core/ComponentCache.cc core/ComponentManager.cc core/Counter.cc core/simplify.cc
-	core/Config.cc core/Instance.cc ddnnf/DecisionTree.cc
+	core/Config.cc core/Instance.cc core/heuristic.cc ddnnf/DecisionTree.cc
 	core/Solver.cc 
 	utils/Options.cc utils/System.cc
 	preprocessor/Preprocessor.cc preprocessor/TestSolver.cc 
@@ -63,6 +74,11 @@ target_compile_definitions(pbmc
   PRIVATE $<$<CONFIG:Debug>:DEBUG>
            __STDC_FORMAT_MACROS __STDC_LIMIT_MACROS
 )
+if(PBMC_USE_PATOH)
+  target_compile_definitions(pbmc PRIVATE PBMC_USE_PATOH=1)
+  target_include_directories(pbmc PRIVATE ${PBMC_PATOH_INCLUDE_DIR})
+  target_link_libraries(pbmc PUBLIC ${PBMC_PATOH_LIBRARY} m)
+endif()
 if(PBMC_USE_GLPK)
   target_compile_definitions(pbmc PRIVATE PBMC_USE_GLPK=1)
   target_include_directories(pbmc PRIVATE ${PBMC_GLPK_INCLUDE_DIR})
@@ -76,6 +92,9 @@ target_link_libraries(pbmc-bin pbmc roundingsat flowcutter z mpfr gmp gmpxx $<$<
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(heuristic-test tests/inprocessing/heuristic_test.cc)
+  target_link_libraries(heuristic-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME heuristic_unit COMMAND heuristic-test)
   add_executable(equality-metadata-test tests/inprocessing/equality_metadata_test.cc)
   target_link_libraries(equality-metadata-test gmp gmpxx)
   add_test(NAME gate_0e_equality_metadata COMMAND equality-metadata-test)
@@ -89,11 +108,31 @@ if(BUILD_TESTING)
   add_executable(simplify-result-test tests/inprocessing/simplify_result_test.cc)
   add_test(NAME gate_1_simplify_result COMMAND simplify-result-test)
 
-  add_executable(basic-test tests/inprocessing/basic_test.cc)
-  target_link_libraries(basic-test
+  add_executable(budget-test tests/inprocessing/budget_test.cc)
+  target_link_libraries(budget-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME revision_node_budget_unit COMMAND budget-test)
+
+  add_executable(root-input-test tests/inprocessing/root_input_test.cc)
+  target_link_libraries(root-input-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME revision_root_input_unit COMMAND root-input-test)
+
+  add_executable(root-k-test tests/inprocessing/root_k_test.cc)
+  target_link_libraries(root-k-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME revision_root_k_unit COMMAND root-k-test)
+
+  add_executable(dirty-test tests/inprocessing/dirty_test.cc)
+  target_link_libraries(dirty-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME revision_normalize_dirty_unit COMMAND dirty-test)
+
+  add_executable(conflict-test tests/inprocessing/conflict_test.cc)
+  target_link_libraries(conflict-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  add_test(NAME revision_simplify_conflict_unit COMMAND conflict-test)
+
+  add_executable(brs-audit-test tests/inprocessing/brs_audit_test.cc)
+  target_link_libraries(brs-audit-test
     pbmc roundingsat flowcutter z mpfr gmp gmpxx
   )
-  add_test(NAME gate_2a_basic_unit COMMAND basic-test)
+  add_test(NAME revision_brs_audit_unit COMMAND brs-audit-test)
 
   add_executable(bicp-test tests/inprocessing/bicp_test.cc)
   target_link_libraries(bicp-test
@@ -131,11 +170,11 @@ if(BUILD_TESTING)
   )
   add_test(NAME gate_3d_sc_committed_unit COMMAND sc-test)
 
-  add_executable(rir-test tests/inprocessing/rir_test.cc)
-  target_link_libraries(rir-test
+  add_executable(brs-test tests/inprocessing/brs_test.cc)
+  target_link_libraries(brs-test
     pbmc roundingsat flowcutter z mpfr gmp gmpxx
   )
-  add_test(NAME gate_4a_rir_unit COMMAND rir-test)
+  add_test(NAME revision_brs_scope_unit COMMAND brs-test)
 
   add_executable(rpr-test tests/inprocessing/rpr_test.cc)
   target_link_libraries(rpr-test
@@ -154,6 +193,10 @@ if(BUILD_TESTING)
     pbmc roundingsat flowcutter z mpfr gmp gmpxx
   )
   add_test(NAME gate_4d_rup_unit COMMAND rup-test)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME revision_rup_memory COMMAND rup-test --memory)
+    set_tests_properties(revision_rup_memory PROPERTIES TIMEOUT 30)
+  endif()
 
   if(PBMC_USE_GLPK)
     add_executable(sblp-test tests/inprocessing/sblp_test.cc)
@@ -183,6 +226,13 @@ if(BUILD_TESTING)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
+    set(PBMC_HEURISTIC_TEST_ARGS)
+    if(PBMC_USE_PATOH)
+      list(APPEND PBMC_HEURISTIC_TEST_ARGS --patoh)
+    endif()
+    add_test(NAME heuristic_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_heuristics.py
+        --solver $<TARGET_FILE:pbmc-bin> ${PBMC_HEURISTIC_TEST_ARGS})
     add_test(
       NAME gate_0b_exact_mc
       COMMAND ${PYTHON_EXECUTABLE}
@@ -202,7 +252,7 @@ if(BUILD_TESTING)
               --solver $<TARGET_FILE:pbmc-bin>
     )
     add_test(
-      NAME gate_2a_basic
+      NAME revision_brs_audit
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_2a.py
               --solver $<TARGET_FILE:pbmc-bin>
@@ -250,7 +300,7 @@ if(BUILD_TESTING)
               --solver $<TARGET_FILE:pbmc-bin>
     )
     add_test(
-      NAME gate_4a_rir
+      NAME revision_brs_scope
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4a.py
               --solver $<TARGET_FILE:pbmc-bin>
@@ -259,6 +309,42 @@ if(BUILD_TESTING)
       NAME gate_4b_rpr
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4b.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_rpr_opposite
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_rpr_opposite.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_native_conflict
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_native_conflict.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_root_input
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_root_input.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_root_k
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_root_k.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_lp_time
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_lp_time.py
+              --solver $<TARGET_FILE:pbmc-bin>
+    )
+    add_test(
+      NAME revision_lp_full
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_lp_full.py
               --solver $<TARGET_FILE:pbmc-bin>
     )
     add_test(

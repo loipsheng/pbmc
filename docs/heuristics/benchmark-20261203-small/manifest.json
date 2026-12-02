@@ -1,0 +1,62 @@
+{
+  "solver": "/home/experimenter/Desktop/lyc/PB/pbmc/build/pbmc",
+  "solver_sha256": "fdb234a87a148be965818464c98b7adc914f9e2d7573dd88f3d1c33bf8c0e5a4",
+  "runner_sha256": "f3b3c2de07842d851d6d819ab210112a2b827e35d548899cc9405ea6231a4fe9",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "profile": "plain",
+  "timeout": 2.0,
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "modes": [
+    "legacy",
+    "dhp",
+    "dhp-p",
+    "bc",
+    "bc-p",
+    "shp"
+  ],
+  "memory_mb": 4096,
+  "cache_mb": 128,
+  "selection": "explicit",
+  "variable_range": [
+    20,
+    300
+  ],
+  "instances": [
+    {
+      "index": 0,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-453-14-3-0.62.opb",
+      "sha256": "e922c72d21660fd74929cd5610b115643789421612d734364e3cdfa0ed99769f",
+      "variables": 14,
+      "rows": 3
+    },
+    {
+      "index": 1,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-302-23-2-0.56.opb",
+      "sha256": "8f1a58b311a58eec9bfe3b059e1b69c52f54fecb07081cefb140e9d7eb5363e9",
+      "variables": 23,
+      "rows": 2
+    },
+    {
+      "index": 2,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-967-15-5.opb",
+      "sha256": "d753ee8b883e37f2816d838df93226f0d89ac9ac7e84d0a870df4ff4b2c6fed4",
+      "variables": 15,
+      "rows": 5
+    },
+    {
+      "index": 3,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-264-22-12.opb",
+      "sha256": "99a692c765fe73a952a3d464cf08de5954eb31d8afc09aefe9b836c2781674cb",
+      "variables": 22,
+      "rows": 12
+    }
+  ]
+}

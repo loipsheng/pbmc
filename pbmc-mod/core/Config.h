@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <float.h>
 #include "utils/Options.h"
+#include "core/heuristic.h"
 
 namespace GPMC {
 
@@ -20,19 +21,18 @@ enum class CacheMode : std::uint8_t {
 };
 
 enum class SimpRule : std::uint8_t {
-	BASIC = 1,
+	BRS = 1,
 	BICP = 2,
 	CS = 3,
 	SC = 4,
 	GCD = 5,
 	CARD = 6,
-	RIR = 7,
-	RPR = 8,
-	RSR = 9,
-	RUP = 10,
-	SBLP = 11,
-	SCLP = 12,
-	RIRLP = 13
+	RPR = 7,
+	RSR = 8,
+	RUP = 9,
+	SBLP = 10,
+	SCLP = 11,
+	RIRLP = 12
 };
 
 struct ConfigCounter {
@@ -43,6 +43,7 @@ struct ConfigCounter {
 	bool backjump;
 	double bj_threshold;
 	bool inprocess;
+	bool lp_full = false;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
 	bool natw;
@@ -58,6 +59,9 @@ struct ConfigCounter {
 };
 
 struct ConfigComponentManager {
+	BranchHeuristic heuristic = BranchHeuristic::Legacy;
+	std::uint32_t heuristicSeed = 1;
+	bool heuristicFallbackDom = false;
 	bool weighted;
 	bool ddnnf;
 	int varSelectionHueristics;

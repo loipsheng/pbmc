@@ -139,7 +139,15 @@ public:
 	bool rejectsInexactDouble() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rirlp_numeric_rejected == 1 &&
-				simp_stats.rirlp_mip_calls == 0 && simp_rows_.size() == 0;
+				simp_stats.rirlp_mip_calls == 0 && simp_rows_.size() == 0 &&
+				simp_stats.rirlp_glpk_seconds == 0 && simp_stats.rirlp_check_seconds == 0 &&
+				simp_stats.rirlp_check_solve_seconds == 0;
+	}
+
+	bool fullScan() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 65 &&
+				simp_stats.rirlp_budgets == 0 && simp_rows_.size() == 0 && trail.empty();
 	}
 
 	bool budgetIsUnknown() {
@@ -167,13 +175,12 @@ GPMC::Configuration config(
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = mode;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -292,8 +299,9 @@ int main() {
 				"+1 ~x2 +1 ~x3 >= 1 ;\n") || !counter.infeasibleIsUnknown())
 			return 8;
 	}
-	{
+	for (bool full : {false, true}) {
 		GPMC::Configuration options = config();
+		options.cntr.lp_full = full;
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(
@@ -320,6 +328,22 @@ int main() {
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kFullSearch) || !counter.ablationSkipsRirlp()) return 12;
+	}
+	{
+		auto options = config();
+		options.cntr.lp_full = true;
+		RirlpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(budgetFormula()) || !counter.fullScan()) return 13;
+	}
+	{
+		auto options = config();
+		options.cntr.lp_full = true;
+		RirlpCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n") ||
+				!counter.rejectsUnprovedOverlay()) return 14;
 	}
 	return 0;
 }

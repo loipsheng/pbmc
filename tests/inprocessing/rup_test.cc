@@ -1,9 +1,15 @@
 #include "core/Counter.h"
 
 #include <gmpxx.h>
+#include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 class RupCounter final : public GPMC::PBcounter<mpz_class> {
 public:
@@ -47,6 +53,21 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rup_checks > 0 && simp_stats.rup_proofs == 0 &&
 				simp_stats.rup_commits == 0 && simp_rows_.size() == 0;
+	}
+
+	bool repeatProofs(unsigned iterations) {
+		const auto original_trail = trail;
+		const auto original_reasons = Reason;
+		const auto original_constraints = constraints;
+		const auto original_at = ca.at;
+		for (unsigned i = 0; i < iterations; ++i) {
+			// Start a new visit budget so this exercises real proofs each time.
+			simp_budget_.clear();
+			if (!noFalseDelete()) return false;
+		}
+		return simp_stats.rup_checks >= 2 * iterations &&
+				trail == original_trail && Reason == original_reasons &&
+				constraints == original_constraints && ca.at == original_at;
 	}
 
 	bool equalityDirection() {
@@ -192,13 +213,12 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
+	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	result.cntr.ablation.insert(GPMC::SimpRule::RIR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	if (disable_rup) result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -208,7 +228,49 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 	return result;
 }
 
-int main() {
+static int memoryRegression() {
+#ifdef __linux__
+	// A leaking 4+ MiB arena per proof hits this limit within a few dozen
+	// checks. The fixed path completes thousands of real proof attempts.
+	rlimit limit;
+	if (getrlimit(RLIMIT_AS, &limit) != 0) return 20;
+	const rlim_t target = 256ULL * 1024 * 1024;
+	if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > target)
+		limit.rlim_cur = target;
+	if (setrlimit(RLIMIT_AS, &limit) != 0) return 21;
+	auto virtualBytes = []() {
+		std::ifstream input("/proc/self/statm");
+		unsigned long long pages = 0;
+		if (!(input >> pages)) throw std::runtime_error("cannot read process memory");
+		return pages * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE));
+	};
+	unsigned long long checks = 0;
+	unsigned long long peak_growth = 0;
+	for (const char* formula : {kNoProof,
+			"* #variable= 5 #constraint= 2\n"
+			"+1000000000001 x1 +1000000000000 x2 +3 x3 >= 1000000000001 ;\n"
+			"+1000000000001 x1 +1000000000000 x4 +3 x5 >= 1000000000001 ;\n"}) {
+		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		RupCounter counter(options);
+		counter.init();
+		if (!counter.prepare(formula) || !counter.repeatProofs(10)) return 22;
+		const auto before = virtualBytes();
+		if (!counter.repeatProofs(2000)) return 23;
+		const auto after = virtualBytes();
+		const auto growth = after > before ? after - before : 0;
+		if (growth > 16ULL * 1024 * 1024) return 24;
+		peak_growth = std::max(peak_growth, growth);
+		checks += counter.simp_stats.rup_checks;
+	}
+	std::cout << "RUP memory regression: " << checks
+			<< " proof attempts, maximum post-warmup growth " << peak_growth
+			<< " bytes, address-space limit " << limit.rlim_cur << " bytes\n";
+#endif
+	return 0;
+}
+
+int main(int argc, char** argv) {
+	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
 	for (const char* formula : {kPositive, kNegative, kCoefficients}) {
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
 		RupCounter counter(options);

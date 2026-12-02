@@ -1,0 +1,11 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file /home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/ba-random-graph-189.mtx.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.02 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.02 s
+c o
+c o Counting starts ...

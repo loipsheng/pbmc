@@ -13,6 +13,8 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <vector>
 #include <algorithm>
 #include <limits>
+#include <chrono>
+#include <cinttypes>
 
 using namespace Glucose;
 using namespace GPMC;
@@ -437,6 +439,58 @@ unsat(false)
 // 	if (ret.back().empty()) ret.pop_back();
 // }
 
+void RootStats::print() const {
+	printf("c o [Root input]\n");
+	printf("c o Root declared vars     = %d\n", declared_vars);
+	printf("c o Root declared rows     = %d\n", declared_rows);
+	printf("c o Root parsed vars       = %"PRIu64"\n", vars);
+	printf("c o Root active vars       = %"PRIu64"\n", active_vars);
+	printf("c o Root parsed rows       = %"PRIu64"\n", rows);
+	printf("c o Root equalities        = %"PRIu64"\n", equalities);
+	printf("c o Root input terms       = %"PRIu64"\n", terms);
+	printf("c o Root nonzeros          = %"PRIu64"\n", nnz);
+	printf("c o Root empty supports    = %"PRIu64"\n", empty_rows);
+	printf("c o Root max support       = %"PRIu64"\n", max_support);
+	printf("c o Root max degree        = %"PRIu64"\n", max_degree);
+	printf("c o Root mean degree       = %.6f\n", meanDegree());
+	printf("c o Root density           = %.6f\n", density());
+	printf("c o Root feature seconds   = %.6f\n", seconds);
+	printf("c o Root feature bytes     = %zu\n", sizeof(RootStats));
+	printf("c o Root feature entries   = %"PRIu64"\n", peak_entries);
+}
+
+void RootStats::add(const PBconstraint& row,
+		std::unordered_map<Int, std::uint64_t>& degrees) {
+	const auto start = std::chrono::steady_clock::now();
+	std::unordered_map<Int, mpz_class> net;
+	for (size_t i = 0; i < row.lits.size(); ++i) {
+		const Int literal = row.lits[i];
+		const Int variable = std::abs(literal);
+		degrees.emplace(variable, 0);
+		// a*~x = a-a*x: polarity changes the affine coefficient, not support.
+		if (literal > 0) net[variable] += row.coeffs[i];
+		else net[variable] -= row.coeffs[i];
+	}
+	std::uint64_t support = 0;
+	for (const auto& term : net) {
+		if (term.second == 0) continue;
+		++support;
+		auto& degree = degrees.at(term.first);
+		if (degree++ == 0) ++active_vars;
+		max_degree = std::max(max_degree, degree);
+	}
+	vars = degrees.size();
+	++rows;
+	equalities += row.equals;
+	terms += row.lits.size();
+	nnz += support;
+	empty_rows += support == 0;
+	max_support = std::max(max_support, support);
+	peak_entries = std::max(peak_entries,
+			static_cast<std::uint64_t>(degrees.size() + net.size()));
+	seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
 template <class T_data>
 void PBInstance<T_data>::load(istream& in, bool weighted, bool projected, bool keepVarMap) {
 	this->weighted = weighted;
@@ -451,6 +505,8 @@ void PBInstance<T_data>::load(istream& in, bool weighted, bool projected, bool k
 	npvars = 0;
 	int ncls = 0;
 	SourceRowID source_row = 0;
+	root = {};
+	std::unordered_map<Int, std::uint64_t> root_degrees;
 	ispvars.clear();
 
 	// //debug print
@@ -475,6 +531,8 @@ void PBInstance<T_data>::load(istream& in, bool weighted, bool projected, bool k
 				assert(tokens[3] == "#constraint=");
 				vars = stoi(tokens[2]); // num var
 				ncls = stoi(tokens[4]); // num clause
+				root.declared_vars = vars;
+				root.declared_rows = ncls;
 				ispvars.resize(vars, false); // init all var to no projection set
 				if(weighted) {
 					lit_weights.resize(2*vars, 1);
@@ -603,6 +661,7 @@ void PBInstance<T_data>::load(istream& in, bool weighted, bool projected, bool k
 			}
 			if (currentConstraint.lits.size() != currentConstraint.coeffs.size())
 				throw std::invalid_argument("malformed PB row: coefficient without literal");
+			root.add(currentConstraint, root_degrees);
 
 			// Zero terms are semantically irrelevant and cannot enter the positive
 			// coefficient normalizer (which deliberately requires nonzero terms).

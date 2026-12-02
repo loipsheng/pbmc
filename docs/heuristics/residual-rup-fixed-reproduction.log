@@ -1,0 +1,243 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file benchmarks/opb/auction/auction-bench-123-53-3-0.27.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o
+c o *** INTERRUPTED by signal 15 ***
+c o Elapsed time 2.63 s
+c o
+c o *** INTERRUPTED by signal 15 ***
+c o Elapsed time 2.63 s
+c o [Root input]
+c o Root declared vars     = 53
+c o Root declared rows     = 3
+c o Root parsed vars       = 53
+c o Root active vars       = 53
+c o Root parsed rows       = 3
+c o Root equalities        = 0
+c o Root input terms       = 75
+c o Root nonzeros          = 75
+c o Root empty supports    = 0
+c o Root max support       = 27
+c o Root max degree        = 3
+c o Root mean degree       = 1.415094
+c o Root density           = 0.471698
+c o Root feature seconds   = 0.000017
+c o Root feature bytes     = 96
+c o Root feature entries   = 80
+c o [Root K diagnostics]
+c o Root K state           = complete
+c o Root K policy          = unchanged
+c o Root K n0              = 53
+c o Root K m0              = 3
+c o Root K all pairs       = 3
+c o Root K overlap pairs   = 3
+c o Root K work            = 329
+c o Root K entries         = 208
+c o Root K seconds         = 0.000000000
+c o Root K Jreg            = 1591/10032
+c o Root K value           = 45
+c o [Statistics]
+c o equality groups        = 0 (attached dirs 0, root-true dirs 0)
+c o simplification ablation = none (all enabled)
+c o simplification calls    = 47071      
+c o simplification changed  = 19876      
+c o simplification conflict = 0          
+c o simplification budget   = 20         
+c o simplification nodes    = 27195      
+c o optional budget skips   = 8          
+c o Normalize row wakes     = 38821      
+c o Normalize occurrences   = 64025      
+c o simplification time     = 0.812856 s
+c o LP scan                 = budget
+c o LP backend              = disabled at build time
+c o BRS calls             = 47071      
+c o BRS rows              = 47107      
+c o BRS open              = 30561      
+c o BRS satisfied         = 16546      
+c o BRS active rows         = 38834      
+c o BRS row scans           = 38572      
+c o BRS reused checks       = 262        
+c o BRS equality rows       = 0          
+c o BRS proposals           = 8273       
+c o BRS removed rows        = 8273       
+c o BRS commits             = 8273       
+c o BICP calls              = 38798      
+c o BICP candidates         = 212343     
+c o BICP probes             = 424686     
+c o BICP complete           = 424686     
+c o BICP conflicts          = 0          
+c o BICP unknown            = 0          
+c o BICP failed             = 0          
+c o BICP common             = 0          
+c o BICP unsat              = 0          
+c o BICP implied            = 0          
+c o BICP work               = 3063053    
+c o SB-LP calls             = 0          
+c o SB-LP rows              = 0          
+c o SB-LP variables         = 0          
+c o SB-LP targets           = 0          
+c o SB-LP MIP calls         = 0          
+c o SB-LP candidates        = 0          
+c o SB-LP exact checks      = 0          
+c o SB-LP exact passed      = 0          
+c o SB-LP exact rejected    = 0          
+c o SB-LP numeric rejected  = 0          
+c o SB-LP unknown           = 0          
+c o SB-LP implied           = 0          
+c o SB-LP work              = 0          
+c o SB-LP budgets           = 0          
+c o SB-LP time              = 0.000000 s
+c o SB-LP GLPK time = 0.000000000 s
+c o SB-LP exact time = 0.000000000 s
+c o SB-LP exact solve time = 0.000000000 s
+c o SB-LP exact overhead time = 0.000000000 s
+c o SB-LP other time = 0.000000000 s
+c o SC-LP calls             = 0          
+c o SC-LP rows              = 0          
+c o SC-LP target terms      = 0          
+c o SC-LP targets           = 0          
+c o SC-LP MIP calls         = 0          
+c o SC-LP candidates        = 0          
+c o SC-LP exact checks      = 0          
+c o SC-LP exact passed      = 0          
+c o SC-LP exact rejected    = 0          
+c o SC-LP numeric rejected  = 0          
+c o SC-LP unknown           = 0          
+c o SC-LP coefficients      = 0          
+c o SC-LP redundant         = 0          
+c o SC-LP removed rows      = 0          
+c o SC-LP commits           = 0          
+c o SC-LP work              = 0          
+c o SC-LP budgets           = 0          
+c o SC-LP time              = 0.000000 s
+c o SC-LP GLPK time = 0.000000000 s
+c o SC-LP exact time = 0.000000000 s
+c o SC-LP exact solve time = 0.000000000 s
+c o SC-LP exact overhead time = 0.000000000 s
+c o SC-LP other time = 0.000000000 s
+c o RIR-LP calls            = 0          
+c o RIR-LP rows             = 0          
+c o RIR-LP equality rows    = 0          
+c o RIR-LP targets          = 0          
+c o RIR-LP MIP calls        = 0          
+c o RIR-LP candidates       = 0          
+c o RIR-LP exact checks     = 0          
+c o RIR-LP exact passed     = 0          
+c o RIR-LP exact rejected   = 0          
+c o RIR-LP numeric rejected = 0          
+c o RIR-LP unknown          = 0          
+c o RIR-LP revalidations    = 0          
+c o RIR-LP removed rows     = 0          
+c o RIR-LP commits          = 0          
+c o RIR-LP work             = 0          
+c o RIR-LP budgets          = 0          
+c o RIR-LP time             = 0.000000 s
+c o RIR-LP GLPK time = 0.000000000 s
+c o RIR-LP exact time = 0.000000000 s
+c o RIR-LP exact solve time = 0.000000000 s
+c o RIR-LP exact overhead time = 0.000000000 s
+c o RIR-LP other time = 0.000000000 s
+c o CS calls                = 38798      
+c o CS rows                 = 30546      
+c o CS clean skips          = 3          
+c o CS equality rows        = 0          
+c o CS changed rows         = 9329       
+c o CS coefficients         = 18923      
+c o CS commits              = 9329       
+c o GCD calls               = 29469      
+c o GCD rows                = 21217      
+c o GCD clean skips         = 3          
+c o GCD equality rows       = 0          
+c o GCD changed rows        = 2273       
+c o GCD commits             = 2273       
+c o Cardinality calls       = 27196      
+c o Cardinality rows        = 18944      
+c o Cardinality clean skips = 3          
+c o Cardinality equality rows = 0          
+c o Cardinality changed rows = 1          
+c o Cardinality commits     = 1          
+c o SC calls                = 27195      
+c o SC rows                 = 18946      
+c o SC pairs                = 38         
+c o SC occurrence visits    = 116264     
+c o SC candidate helpers    = 38         
+c o SC lambdas              = 2479       
+c o SC proposals            = 0          
+c o SC coefficients         = 0          
+c o SC revalidations        = 0          
+c o SC changed rows         = 0          
+c o SC commits              = 0          
+c o SC work                 = 857066     
+c o SC budgets              = 0          
+c o RPR calls               = 27195      
+c o RPR rows                = 18946      
+c o RPR equality rows       = 0          
+c o RPR pairs               = 0          
+c o RPR opposite pairs      = 0          
+c o RPR conflicts           = 0          
+c o RPR proposals           = 0          
+c o RPR revalidations       = 0          
+c o RPR removed rows        = 0          
+c o RPR commits             = 0          
+c o RSR calls               = 27195      
+c o RSR rows                = 18946      
+c o RSR equality rows       = 0          
+c o RSR pairs               = 26         
+c o RSR checks              = 42         
+c o RSR proposals           = 0          
+c o RSR revalidations       = 0          
+c o RSR removed rows        = 0          
+c o RSR commits             = 0          
+c o RSR work                = 1752       
+c o RSR budgets             = 0          
+c o RUP calls               = 27195      
+c o RUP rows                = 18946      
+c o RUP equality rows       = 0          
+c o RUP targets             = 18946      
+c o RUP checks              = 18946      
+c o RUP proofs              = 0          
+c o RUP revalidations       = 0          
+c o RUP removed rows        = 0          
+c o RUP commits             = 0          
+c o RUP work                = 520206     
+c o RUP budgets             = 0          
+c o Overlay rows            = 0
+c o Overlay undo depth      = 0
+c o Overlay changes         = 19876      
+c o Overlay undos           = 19876      
+c o Overlay next revision   = 19877      
+c o Overlay next transaction = 1          
+c o conflicts             = 0           (count 0, sat 0)
+c o decisions             = 13603       (count 13603, sat 0)
+c o Components            = 13604
+c o Split                 = 13597
+c o Cache mode            = residual
+c o Cache lookup          = 18930
+c o Cache hit             = 5327
+c o Cache insert          = 13584
+c o Cache reduce          = 0
+c o Template request      = 32521
+c o Template reuse        = 197
+c o Template wake         = 0
+c o Template reclaim      = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o backjumps             = 0           (with-lit 0, without-lit 0, fallback 0)
+c o chronological backs   = 13598
+c o analysis fallbacks     = 0          
+c o
+c o [Result]
+s UNKNOWN
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 2.63 s
+c o Real time   = 3.00 s

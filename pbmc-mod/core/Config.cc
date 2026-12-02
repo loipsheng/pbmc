@@ -18,11 +18,15 @@ static const char* omain = "PBMC -- MAIN";
 static IntOption		opt_mode		(omain, "mode", "Counting mode (0=mc, 1=wmc, 2=pmc, 3=wpmc).", 0, IntRange(0, 3));
 static IntOption		opt_precision	(omain, "prec", "Precision of output of weighted model counting", 15, IntRange(15,INT32_MAX));
 static IntOption		opt_vs			(omain, "vs", "Variable Selection Heuristics", 1, IntRange(0,1));
+static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", "legacy");
+static IntOption opt_heuristic_seed(omain, "heuristic-seed", "Branch heuristic random seed", 1, IntRange(0, INT32_MAX));
+static StringOption opt_heuristic_fallback(omain, "heuristic-fallback", "Branch heuristic fallback: legacy or dom", "legacy");
 static IntOption		opt_cachesize	(omain, "cs", "Maximum component cache size (MB) (not strict)", 4000, IntRange(1, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static BoolOption		opt_inprocess	(omain, "inprocess", "Enable recursive PB simplification (exact MC only)", false);
-static StringOption	opt_ablation	(omain, "ablation", "Disabled simplification IDs separated by ':' (1=Basic, 2=BICP, 3=CS, 4=SC, 5=GCD, 6=Cardinality, 7=RIR, 8=RPR, 9=RSR, 10=RUP)", "");
+static BoolOption		opt_lpfull	(omain, "lp-full", "Experimental untruncated LP scan; retains per-solve deadlines and exact checks", false);
+static StringOption	opt_ablation	(omain, "ablation", "Disabled simplification IDs separated by ':' (1=BRS, 2=BICP, 3=CS, 4=SC, 5=GCD, 6=Cardinality, 7=RPR, 8=RSR, 9=RUP, 10=SB-LP, 11=SC-LP, 12=RIR-LP)", "");
 static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache used by recursive simplification (legacy, bypass, or residual)", "legacy");
 static DoubleOption	opt_coef		(omain, "coef", "TDscore coefficient", 100, DoubleRange(0, true, 10000000, true));
 static BoolOption		opt_natw		(omain, "natw", "Natural number weight. If off, real number weight ([0, 1])", false);
@@ -93,49 +97,11 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 		}
 		if (parsed != token.size())
 			throw std::invalid_argument("invalid -ablation rule ID: " + token);
-		switch(id) {
-		case static_cast<int>(SimpRule::BASIC):
-			result.insert(SimpRule::BASIC);
-			break;
-		case static_cast<int>(SimpRule::BICP):
-			result.insert(SimpRule::BICP);
-			break;
-		case static_cast<int>(SimpRule::CS):
-			result.insert(SimpRule::CS);
-			break;
-		case static_cast<int>(SimpRule::SC):
-			result.insert(SimpRule::SC);
-			break;
-		case static_cast<int>(SimpRule::GCD):
-			result.insert(SimpRule::GCD);
-			break;
-		case static_cast<int>(SimpRule::CARD):
-			result.insert(SimpRule::CARD);
-			break;
-		case static_cast<int>(SimpRule::RIR):
-			result.insert(SimpRule::RIR);
-			break;
-		case static_cast<int>(SimpRule::RPR):
-			result.insert(SimpRule::RPR);
-			break;
-		case static_cast<int>(SimpRule::RSR):
-			result.insert(SimpRule::RSR);
-			break;
-		case static_cast<int>(SimpRule::RUP):
-			result.insert(SimpRule::RUP);
-			break;
-		case static_cast<int>(SimpRule::SBLP):
-			result.insert(SimpRule::SBLP);
-			break;
-		case static_cast<int>(SimpRule::SCLP):
-			result.insert(SimpRule::SCLP);
-			break;
-		case static_cast<int>(SimpRule::RIRLP):
-			result.insert(SimpRule::RIRLP);
-			break;
-		default:
+		// Rule IDs are consecutive; keep this range in sync with SimpRule.
+		if (id < static_cast<int>(SimpRule::BRS) ||
+				id > static_cast<int>(SimpRule::RIRLP))
 			throw std::invalid_argument("unknown -ablation rule ID: " + token);
-		}
+		result.insert(static_cast<SimpRule>(id));
 
 		if (end == std::string::npos) break;
 		begin = end + 1;
@@ -159,6 +125,14 @@ Configuration::Configuration() {
 	cntr.backjump = opt_bj;
 	cntr.bj_threshold = opt_bj_thd;
 	cntr.inprocess = opt_inprocess;
+	cntr.lp_full = opt_lpfull;
+	if (cntr.lp_full) {
+		if (!cntr.inprocess || cntr.mode != MC || cntr.ddnnf)
+			throw std::invalid_argument("-lp-full requires -inprocess, exact MC, and -no-ddnnf");
+#ifndef PBMC_USE_GLPK
+		throw std::invalid_argument("-lp-full requires a GLPK-enabled build");
+#endif
+	}
 	cntr.ablation = parseAblation(opt_ablation);
 	cntr.natw = opt_natw;
 	cntr.pp_outfile = opt_ppout;
@@ -175,6 +149,17 @@ Configuration::Configuration() {
 	cm.weighted = (opt_mode == WMC || opt_mode == WPMC);
 	cm.ddnnf = opt_ddnnf;
 	cm.varSelectionHueristics = opt_vs;
+	cm.heuristic = parseBranchHeuristic(static_cast<const char*>(opt_heuristic));
+	if (cm.heuristic != BranchHeuristic::Legacy && (cntr.mode != MC || cntr.ddnnf))
+		throw std::invalid_argument("migrated heuristics currently require exact MC and -no-ddnnf");
+	cm.heuristicSeed = opt_heuristic_seed;
+	const std::string heuristic_fallback = static_cast<const char*>(opt_heuristic_fallback);
+	if (heuristic_fallback != "legacy" && heuristic_fallback != "dom")
+		throw std::invalid_argument("-heuristic-fallback must be legacy or dom");
+	cm.heuristicFallbackDom = heuristic_fallback == "dom";
+	if (requiresPatoh(cm.heuristic) && !patohAvailable())
+		throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(cm.heuristic) +
+				" requires PBMC_USE_PATOH=ON");
 	cm.cachesize = opt_cachesize;
 	cm.cacheMode = parseCacheMode(opt_simpcache);
 	if (cm.cacheMode != CacheMode::LEGACY &&

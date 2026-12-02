@@ -1,0 +1,124 @@
+{
+  "solver": "/home/experimenter/Desktop/lyc/PB/pbmc/build/pbmc",
+  "solver_sha256": "a55c2fb9d6b5c5a426c581a2096d35b964fcb8e21d633727e1f8d140330e7512",
+  "runner_sha256": "f3b3c2de07842d851d6d819ab210112a2b827e35d548899cc9405ea6231a4fe9",
+  "platform": "Linux-6.8.0-138-generic-x86_64-with-glibc2.35",
+  "profile": "residual",
+  "timeout": 1.0,
+  "seeds": [
+    1
+  ],
+  "modes": [
+    "legacy",
+    "dhp",
+    "dhp-p",
+    "bc",
+    "bc-p",
+    "shp"
+  ],
+  "memory_mb": 4096,
+  "cache_mb": 128,
+  "selection": "declared-variable quantiles",
+  "variable_range": [
+    20,
+    300
+  ],
+  "instances": [
+    {
+      "index": 0,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-123-53-3-0.27.opb",
+      "sha256": "739c243fb72f0c34a9de876b1370a15f37ddfcef710a1c917befda48afdabb4c",
+      "variables": 53,
+      "rows": 3
+    },
+    {
+      "index": 1,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-144-93-7-0.62.opb",
+      "sha256": "c032def6135fe62f018bea6d4c5b9f44ab2a3a63be250cd3f97eb2a1c0fb0f15",
+      "variables": 93,
+      "rows": 7
+    },
+    {
+      "index": 2,
+      "family": "auction",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/auction/auction-bench-771-153-15-0.58.opb",
+      "sha256": "db81acecb7532a1f7c36bd33cabd48c8d78c84e814609ecd7fe4012863fe34a8",
+      "variables": 153,
+      "rows": 15
+    },
+    {
+      "index": 3,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-53-70-8.opb",
+      "sha256": "109ced7ff9d1a45f03966311718620e5f33aee90422aece5df68d426b369e5d9",
+      "variables": 70,
+      "rows": 8
+    },
+    {
+      "index": 4,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-315-167-14.opb",
+      "sha256": "17b61c219166507b12bb58462138aaf389117549555b770a66f4a6fcb17153b9",
+      "variables": 167,
+      "rows": 14
+    },
+    {
+      "index": 5,
+      "family": "knapsack",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/knapsack/k-dim-knapsack-bench-843-259-10.opb",
+      "sha256": "010e20a176cb8ec960d22e270db173454f77e721e986afd2fce9024b913d74e5",
+      "variables": 259,
+      "rows": 10
+    },
+    {
+      "index": 6,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/random-expected-degree-graph-spec1-87.mtx.opb",
+      "sha256": "970c0c740246a5dffdc48eb0cf57f6daa4f0a26e8b5353bc6dd63abaadc840fd",
+      "variables": 25,
+      "rows": 284
+    },
+    {
+      "index": 7,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/random-small-world-graph-250.mtx.opb",
+      "sha256": "d8b0c8ea7601cab39ca335238a42ae23decdcbb73435acb697708fbc6f450556",
+      "variables": 90,
+      "rows": 1431
+    },
+    {
+      "index": 8,
+      "family": "graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/ba-random-graph-185.mtx.opb",
+      "sha256": "db8dc9580c04eb7ae1e2b1a8f0261da0100148f3cdb2c1ca08fe9e151c4c9f3a",
+      "variables": 227,
+      "rows": 25879
+    },
+    {
+      "index": 9,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-random-expected-degree-graph-spec1-87.mtx.opb",
+      "sha256": "24fb7c344364d7affa94e32cd96022933798833ff281fef73904aebf66048075",
+      "variables": 25,
+      "rows": 284
+    },
+    {
+      "index": 10,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-random-small-world-graph-250.mtx.opb",
+      "sha256": "79a693d1cfbd2d57e87bf6c7d38637379c692460b3cc7d530deb8c55291ec8f9",
+      "variables": 90,
+      "rows": 1431
+    },
+    {
+      "index": 11,
+      "family": "cost-graph",
+      "path": "/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-ba-random-graph-185.mtx.opb",
+      "sha256": "cc0ba34bb0c21bdcd0cfe4d3e8e1610ae9ee57369b310894bdf3c0c1f031b966",
+      "variables": 227,
+      "rows": 25879
+    }
+  ]
+}

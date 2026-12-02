@@ -1,0 +1,59 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file /home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/cost-graph/cost-random-expected-degree-graph-spec2-172.mtx.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Root input]
+c o Root declared vars     = 25
+c o Root declared rows     = 297
+c o Root parsed vars       = 25
+c o Root active vars       = 25
+c o Root parsed rows       = 297
+c o Root equalities        = 0
+c o Root input terms       = 3056
+c o Root nonzeros          = 3056
+c o Root empty supports    = 0
+c o Root max support       = 25
+c o Root max degree        = 162
+c o Root mean degree       = 122.240000
+c o Root density           = 0.411582
+c o Root feature seconds   = 0.000184
+c o Root feature bytes     = 96
+c o Root feature entries   = 50
+c o [Statistics]
+c o equality groups        = 0 (attached dirs 0, root-true dirs 0)
+c o conflicts             = 794         (count 794, sat 0)
+c o decisions             = 887         (count 887, sat 0)
+c o Components            = 888
+c o Split                 = 887
+c o Cache mode            = legacy
+c o Cache lookup          = 891
+c o Cache hit             = 4
+c o Cache insert          = 887
+c o Cache reduce          = 0
+c o Template request      = 0
+c o Template reuse        = 0
+c o Template wake         = 0
+c o Template reclaim      = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o backjumps             = 0           (with-lit 0, without-lit 0, fallback 0)
+c o chronological backs   = 888
+c o analysis fallbacks     = 0          
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 121
+c s log10-estimate 2.08278537031645
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.35 s
+c o Real time   = 0.36 s

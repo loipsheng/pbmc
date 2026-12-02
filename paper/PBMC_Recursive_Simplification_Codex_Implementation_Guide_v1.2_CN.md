@@ -1,6 +1,6 @@
 # PBMC 递归简化模块：Codex 分阶段编码、验收与缓存迁移实施指南（v1.2，持续更新）
 
-> **2026-12-01 修订入口**：本 v1.2 合并用户 v3.1 草稿与实际实现审查。第 17 节为当前增量合同，若与前文历史设计/记录冲突，以第 17 节为准。cache 已迁移；当前完成 SC incidence/Top-Q 模块，下一步为节点身份与共享可选预算，之后再接 Adaptive K。
+> **2026-12-02 修订入口**：本 v1.2 合并用户 v3.1 草稿与实际实现审查。第 17 节为当前增量合同，若与前文历史设计/记录冲突，以第 17 节为准。cache 已迁移；SC incidence/Top-Q、节点预算、normalization dirty 已完成。BasicCheck 与 RIR 已正式合并为一个 `brs()`、一个消融编号，见 17.10；17.8 是合并前的历史记录。消融随技术合并调整，不保留旧编号兼容层；本轮以前的数字命令须按 17.10 迁移。组件局部简化冲突入口及反向 RPR 已接入，见 17.11/17.12；原生重启/附着缺陷见 17.13 的修复。根输入特征采集见 17.14，LP 分项 CPU 计时见 17.15，LP 参考模式/配对测量及 SC-LP 提前停止修复见 17.16；根 Jaccard/K 诊断见 17.17，阶段自动选路尚未启用。默认候选/LP 限额仍保留，它们只是待实验的工程截断，不是最终技术定义或已证明的最优配置。第 18 节持续记录用户关注点与待决策事项，供后续整理回顾。
 
 > **用途**：本文件既是源码审计后的可执行开发计划，也是后续唯一的持续进度记录。每次开始工作前先重新查看本指南；每完成一个简化技术或基础设施模块，立即在本文件记录真实接口、实现范围、测试结果、限制和下一停止点。后续不再创建独立伪代码文档，也不设置“先写伪代码、等待审批”的 P 关。
 >
@@ -18,7 +18,7 @@
 
 1. **当前停止点以上方持续状态为准**。正文中的早期 Gate 结论只保留为历史设计背景；继续开发时先核对真实代码和本文件顶部状态，不按已经过期的 P/I 停止点回退。
 2. **不修改旧 PBInstance 根预处理算法**。保留硬编码的 `simplifyRenumberedConstraint()`、输入解析和现有 `postProcess()` 行为；发现的根层问题先建基线测试、单独排期，不混入递归简化规则。
-3. **统一文件，规则可独立开关**。所有简化规则的声明、结果类型和最小共享状态放在 `core/simplify.h`，实现放在 `core/simplify.cc`；规则以 `Simplifier` 的短方法区分并独立消融，不再建立 `Basic.h`、`SC.h`、`Rir.h` 等规则文件，也不为每个概念建立抽象类、adapter 或重复容器。优先复用 `CeSuper/ConstrExp`、trail、Component/Decision、现有 occurrence 和精确整数类型。
+3. **统一文件，规则可独立开关**。所有简化规则的声明、结果类型和最小共享状态放在 `core/simplify.h`，实现放在 `core/simplify.cc`；规则以 `Simplifier` 的短方法区分并独立消融，不再建立 `Basic.h`、`SC.h`、`Rir.h` 等规则文件，也不为每个概念建立抽象类、adapter 或重复容器。每个技术的实现定义前和 `run()` 对应调用处均保留短标签（如 `// BICP`、`// SC-LP`），公共辅助函数不标成独立技术。优先复用 `CeSuper/ConstrExp`、trail、Component/Decision、现有 occurrence 和精确整数类型。
 4. **一次只做一个可验收版本**。单项变更包含规则、短开关、最小测试、计数差分和必要统计；失败时只修该项。完成后把接口、测试、限制和下一步同步回本指南，不再另写伪代码文档。
 5. **所有新功能默认关闭**。PBMC 的 CLI 采用单横线 MiniSat 风格，因此预定总开关写作 `-inprocess`/`-no-inprocess`，不是 `--inprocess`；最终名称在增加配置的同一关确定。
 6. **当前先不实现 K 自适应**。保持三个阶段的固定先后顺序；非 LP/LP 增强分别通过明确开关与固定预算测量。后续独立阶段才引入 K 选择，不改变数学规则。
@@ -74,7 +74,7 @@ docs/inprocessing/
 ### 1.1 本轮做什么
 
 - 以 **PBMC 普通无权精确 MC 搜索中的节点简化**为唯一计数目标，集成到实际 `count_main()` 状态机，而不是只在根部运行。
-- 三个功能阶段：**I 变量简化**（UP/逻辑 RV/BasicCheck、BICP、LP 增强 SB-LP）；**II 系数简化**（CS、GCD、RoundingSat Cardinality normalization、两行 Multi-row SC、LP 增强 SC-LP）；**III 约束简化**（RIR、RPR、Generalized RSR、RUP、LP 增强 RIR-LP，以及保持未实现的独立 Equality-specific 方向）。这里 **CS** 专指单行 `a_i=min(a_i,gap)` 系数饱和；**SC** 保留给依赖其他约束的 Multi-row SC/SC-LP，避免两个概念重名。
+- 三个功能阶段：**I 变量与基础简化**（原生 UP、逻辑 RV、BRS、BICP、LP 增强 SB-LP）；**II 系数简化**（CS、GCD、RoundingSat Cardinality normalization、两行 Multi-row SC、LP 增强 SC-LP）；**III 约束简化**（RPR、Generalized RSR、RUP、LP 增强 RIR-LP，以及保持未实现的独立 Equality-specific 方向）。BRS 已吸收原 BasicCheck 与满足行 RIR，不再在第三阶段重复调用 RIR。这里 **CS** 专指单行 `a_i=min(a_i,gap)` 系数饱和；**SC** 保留给依赖其他约束的 Multi-row SC/SC-LP，避免两个概念重名。
 - 只在规则真正需要时增加 dirty-row、revision、undo、预算和统计；首版不预建通用框架层。
 - 分层实现：先只读或 assignment-only；然后安全的约束失活；最后实际的系数/结构重写。**单项算法数学正确 ≠ 它已被安全接入求解器。**
 - 变量阶段完成后，先实现并验证**整次运行固定的 Cache Bypass**，再参考 EDPLLSim 的真实 `cache.h/.cc` 完成 residual-aware component cache；只有整个 cache 关通过后才开始 CS。当前源码没有安全 cache-off，不得把 `-cs=0/1` 当作已经关闭。
@@ -256,15 +256,15 @@ RoundingSat native propagation 到不动点
   │              → 在恢复后的节点重新开始 native propagation
   └─ 无冲突
        ↓
-     residual RV → BasicCheck
+     I. Variable/basic: residual RV → BRS（审计 + scoped 满足行失活）
        ↓
-     I. Variable: BICP（双向探测一次，共享 failed-literal 与公共蕴含结果）
+     BICP（双向探测一次，共享 failed-literal 与公共蕴含结果）→ SB-LP（可选）
        ↓
      II. Coefficient: CS → GCD → RoundingSat Cardinality normalization → Multi-row SC
          [late optional: SC-LP]
        ↓
-     III. Constraint: RIR → RPR → RSR → RUP
-         [late optional: Equality-specific]
+     III. Constraint: RPR → RSR → RUP → RIR-LP（可选）
+         [尚未实现: Equality-specific]
        ↓
      IMPLIED / ROW_CHANGED / ROW_REMOVED
        → 合法提交、同步 undo/revision 后回到 native propagation
@@ -280,7 +280,7 @@ syncAssign → component decomposition → cache lookup → branch/count
 
 `CONFLICT` 必须区分来源：当前真实节点上有可供 PBMC 使用的合法冲突证明时，才能交给原冲突分析；若已严格证明当前节点无模型但暂时无法构造可解释冲突，只能令**当前分支**贡献 0 并安全顺序回溯，不能伪造 reason 或越过计数分支。BICP/RUP 内部临时假设下的冲突只是该证明过程的证据，不是当前真实节点冲突，不得直接学习、回跳或把真实节点计数置 0。
 
-`BasicCheck` 可提前检查恒真/冲突，Stage III 的 RIR 负责正式管理失活或删行，避免重复提交。预算耗尽只停止可选高级规则；已经产生的新赋值仍必须完成必要传播。重复规范化只处理受影响行。
+`brs()` 统一完成原生传播不动点审计、逻辑 residual 状态判断和当前作用域满足行失活；原生 UP 仍是传播和真实冲突的所有者。BRS 提交后立即回到主循环，不再保留 Stage III 的 `rir()` 调用。预算耗尽只停止可选高级规则；已经产生的新赋值仍必须完成必要传播。重复规范化只处理受影响行。
 
 ### 3.4 版本 A：NormalizeA 的定义
 
@@ -364,7 +364,9 @@ EDPLLSim 的 `coefficientStrengtheningSingle()` 面向一般整数域 `Ax<=b`，
 
 ## 5. 关卡 2：变量简化——逐个实现
 
-### 5.1 关卡 2A：Basic（`Simplifier::basic()`）
+### 5.1 关卡 2A：原 Basic 审计（历史接口已并入 `Simplifier::brs()`）
+
+以下记录原审计关的边界；当前 BRS 在这些检查后还可提交满足行失活，见 7.1、17.10。`basic()` 已删除，测试入口现为 `brs-audit-test`，不是独立技术或独立开关。
 
 - 真实源码确认 RoundingSat `Counting/Watched/Cardinality/Clause` 已按 `a_i>slack` 调用 `propagate(lit,CRef)`，并为非根赋值保存正式 Reason。Basic 不再建立第二套 enqueue；UP 的唯一所有者仍是 RoundingSat。
 - Basic 读取当前组件基础 RowVersion 和 live `Level/Pos`，用 `BigVal/BigCoef` 构造瞬时 residual：`gap=d-true_sum`、`U=unknown_sum`、`slack=U-gap`。`gap<=0` 为 satisfied，正常未满足行为 open。
@@ -647,16 +649,16 @@ $$
 
 ## 7. 关卡 4：约束简化——逐个实现
 
-### 7.1 关卡 4A：RIR（`Simplifier::rir()`）
+### 7.1 BRS：合并 BasicCheck 与满足行 RIR（`Simplifier::brs()`）
 
-- 将 BasicCheck 提供的 `gap<=0` 恒真状态转成**当前作用域可撤销的结果**。`gap>U` 是当前真实节点冲突，必须已由 RoundingSat 原生传播发现；RIR 不建立第二条冲突分析路径，也不把内部检查异常伪装成普通删除。
-- **Basic 与 RIR 不等价**：Basic 是传播不动点后的只读审计，检查是否仍有漏掉的冲突或强制赋值，并把行分类为 open/satisfied；它不写 overlay。RIR 只消费其中“当前 trail 已满足”的状态并正式发布可回跳 inactive mask，使后续约束规则、分量与 cache 读取统一 active 状态；它不重复实现传播或冲突学习。两者目前会重复读取满足条件，等约束阶段冻结后才允许评估合并扫描，不能提前混合职责。
-- 已满足行本来就被 `searchComponent()` 忽略，因此先验证本规则是否仅做已有功能的增量维护；不必为了“技术数”制造重复扫描。
-- 禁止永久删除一个只在当前分支已满足的约束；undo 后必须恢复。
+- 两项职责在同一基础函数内完成：先审计整个当前组件的 attached 原行，确认原生 UP 没有遗漏冲突或蕴含；再将当前有效行 `gap<=0` 的结论转成可回溯 inactive mask。审计异常 fail-closed，不伪装成数学规则命中或新的冲突学习路径。
+- 无 overlay 时复用刚算出的满足状态；有 overlay 时必须读取真实当前 residual，不能用原行的状态替代。无需 `RowCheck` 中间容器或第二次 RIR 调度。
+- 一次最多提交一条 standalone 行或一个 EqualityGroup；等式方向同一事务发布，Reason、attached 行及 solver 分配不变。不能永久删除只在当前分支满足的行；undo 后恢复。
+- 只有一个消融开关：`-ablation=1` 关闭 BRS；RIR-LP 保留为独立的跨行冗余证明技术，不属于这次合并。完整当前编号见 17.10。
 
-**验收**：满足约束不再连接分量、回跳后恢复；BasicCheck 和 RIR 不重复计算收益或因子。
+**验收**：满足行不连接分量，回跳后恢复；不重复计算已有 split、自由变量因子或计数收益。BRS 在阶段 I、BICP 之前运行；后续规则提交后立即返回，下一轮重新执行 BRS。
 
-#### 2026-11-26 Gate 4A scoped active mask（PASS）
+#### 2026-11-26 Gate 4A scoped active mask（历史 PASS，接口/编号已由 17.10 替代）
 
 - 对规范 Boolean PB residual `sum(a_i*l_i)>=gap`，未赋值文字的独立区间最小贡献为 0，因此 EDPLLSim 的 interval RIR 在这里精确退化为 `gap<=0`：当前 trail 已经单独满足该行。`Simplifier::rir()` 只消费这一状态；`gap>available` 仍属于原生传播/冲突分析，不由 RIR 返回新的 `CONFLICT`。
 - 新增短共享读取 `effective()`：它返回未按 trail 消元的最新 overlay/母版内容与 active 状态；原 `current()` 在其上构造当前 residual。RIR 用 `current()` 证明已满足，用 `effective()` 原样 staging 内容，因此提交只改变 active-mask，不夹带系数、gap 或文字改写。
@@ -768,7 +770,11 @@ Equality-specific 首次实现前必须在本指南中回答“相比分别处�
 
 ### 7.6 SB-LP、SC-LP、RIR-LP 已按独立关完成
 
-三个 LP/MIP 增强已在结构简化与 residual cache 之后按 Gate 5-LP-1/2/3 分别完成，代码仍统一放在 `simplify.cc/.h`，共享同一组 GLPK 建模、状态、整数 representability guard 与隔离 exact checker。普通构建继续默认关闭 `PBMC_USE_GLPK`；启用后分别由同一个 `-ablation` 的 ID 11/12/13 控制。不能据此预设它们优于 BICP、Multi-row SC、RIR 或 RUP，实际收益留给后续实验与 Adaptive K。
+**代码阅读与数值安全**：`#ifndef PBMC_USE_GLPK` 是编译期选择：没有启用 GLPK 时该方法 no-change；`#ifndef PBMC_SIMPLIFY_H` 是头文件防重复包含；`#ifndef NDEBUG` 是调试不变量检查，三者都不是 GLPK 返回后的数学验证。真正的 LP 复核是 `exactCheck()`，GLPK 启用后的 Release 同样执行，不受 NDEBUG 关闭。PBMC 先以精确整数处理负文字常数、合并项、RHS 和绝对系数和，保守要求转为 double 的模型/目标量处于连续整数精确范围 `|z|<=2^53`；不满足则跳过该 LP 机会，不改变原始 PB 数值。GLPK 的近整数目标只是候选，必须由隔离 RoundingSat 的反向假设检查通过才提交；SC-LP/RIR-LP 的证明排除目标，不能循环自证。GLPK infeasible、超时、UNKNOWN 或未通过精确检查均不能直接固定变量、删行或令主分支计数为 0。这里修的是数值可信边界，不是用增加 EPS 代替证明。
+
+**维护复核（2026-12-01）**：12 项技术的实现定义前均补齐短标签，统一 `run()` 入口亦有框架标签，调用处原标记保留；公共 helper 不冒充独立技术。该次仅增加注释/阅读说明、不改算法或额度，普通 Release 37/37、GLPK Release 43/43 通过，源码镜像同步。日志 `/tmp/pbmc-labels-{default,lp}-tests.log`。
+
+三个 LP/MIP 增强已在结构简化与 residual cache 之后按 Gate 5-LP-1/2/3 分别完成，代码仍统一放在 `simplify.cc/.h`，共享同一组 GLPK 建模、状态、整数 representability guard 与隔离 exact checker。普通构建继续默认关闭 `PBMC_USE_GLPK`；启用后分别由同一个 `-ablation` 的当前 ID 10/11/12 控制（历史编号已随 BRS 合并迁移）。不能据此预设它们优于 BICP、Multi-row SC、BRS 或 RUP，实际收益留给后续实验与 Adaptive K。
 
 ---
 
@@ -1144,9 +1150,9 @@ SB-LP、SC-LP 与 RIR-LP 分别报告 GLPK 调用数、candidate 数、exact che
 
 | 阶段 | 不可关闭的基础 | 原始 Non-LP 增强 | LP 增强（证明合格时） |
 |---|---|---|---|
-| I 变量 | native UP、RV、BasicCheck | BICP | SB-LP |
+| I 变量/基础 | native UP、RV、BRS | BICP | SB-LP |
 | II 系数 | CS→GCD→RoundingSat cardinality normalization | Multi-row SC（首版一条 helper） | SC-LP（全部活动 helper 候选 + exact checker） |
-| III 约束 | RIR→RPR→Generalized RSR | RUP；独立 Equality-specific（若证明有新增效果） | RIR-LP |
+| III 约束 | RPR→Generalized RSR | RUP；独立 Equality-specific（若证明有新增效果） | RIR-LP |
 
 仅高级增强技术根据根节点计算一次的 $K^*$ 和当前阶段剩余变量数 `N` 选择路径；根输入自适应 K 公式来自 EDPLLSim 的历史方案，但**必须独立标定 PBMC**，不能机械复制 Jaccard-to-K 的常数与假设。原生 UP 不因 `N>K` 被 LP 取代；预算仍分别控制高成本规则；所有配置可记录可消融。
 
@@ -1261,7 +1267,10 @@ resource: wall_time, cpu_time, peak_RSS, ASan/UBSan status
 | 模块 | 当前状态 | 真实实现与限制 | 最近验证 |
 |---|---|---|---|
 | 0B/0E/1 基础设施 | PASS | exact MC 模式限制、三种 comparator、EqualityGroup/RowVersion、传播后分解前入口 | Release 与 sanitizer |
-| Basic | PASS | 只读检查 RoundingSat UP 不动点，不建立第二套传播 | Gate 2A |
+| BRS（原 Basic + RIR） | PASS（合并） | `brs()` 统一原生 UP 审计与 scoped 满足行失活；一开关、一入口；Reason/undo/equality 保持 | 17.10；BRS audit/scope + 三模式 exact MC |
+| 简化冲突计数协议 | PASS（RPR 已接入） | `closeBranch()` 仅消费精确组件局部 CONFLICT，顺序回退并复用既有求和/乘积/undo/cache 清理 | 17.11/17.12；根/兄弟分支/嵌套组件/Reason/cache 专项 |
+| 原生冲突恢复 | PASS（已知两项缺陷修复） | 分析失败只顺序关闭当前冲突分支；断言层低于 limlevel 时不强行附着；实际恢复状态规范化 | 17.13；默认回跳/SAT+UNSAT/组件/cache/oracle |
+| 根输入特征 | 已实现，验收见 17.14 | 原输入解析边界采集 n/m/nnz/度/等式数；只读元数据，不计算 K、不改搜索 | root input unit + 独立特征/MC oracle |
 | BICP | PASS（当前范围） | 双向 probe、failed literal、公共蕴含、正式 guarded Reason；有固定预算 | Gate 2B |
 | Cache Bypass | PASS | 整次运行不 lookup/store，作为后续结构改写计数 oracle | Gate 2D |
 | Residual cache | PASS（动态读取与快照 ownership） | `effectiveRow()` 统一读取 overlay；entry key 为不可变入口快照；pending→compact 一次转换；lookup 不持模板引用，store/erase 成对 acquire/release；legacy 遇 overlay fail-closed | Gate 2E + snapshot test |
@@ -1269,14 +1278,13 @@ resource: wall_time, cpu_time, peak_RSS, ASan/UBSan status
 | GCD | PASS（residual-view commit） | 复用统一 current residual row 与 RoundingSat `divideByGCD()`；只处理 saturated row；EqualityGroup 原子发布；attached row/Reason 不变 | Gate 3B + Reason/rollback + exact MC oracle |
 | Cardinality normalization | PASS（residual-view commit） | 短 wrapper 复用 `simplifyToCardinality(true)`；只发布等价 residual 内容，不创建物理 Cardinality propagator；EqualityGroup/Reason/GC 安全 | Gate 3C + postProcess parity + exact MC oracle |
 | Pairwise Multi-row SC | PASS（residual-view commit） | 最新 residual target + frozen attached 母版 helper；提交前重验证、一次一系数；EqualityGroup 原子 overlay；attached row/Reason 不变 | Gate 3D + full model-set/batch/Reason/rollback oracle |
-| RIR | PASS（scoped active-mask commit） | 仅失活当前 trail 已满足方向；一次一行/EqualityGroup 原子事务；原生分解/key 已动态跳过同一行，故不宣称新增 split | Gate 4A + Reason/rollback/cache-key/exact MC oracle |
-| RPR | PASS（parallel-row active-mask commit） | primitive LHS 精确 GCD/ceil 归一；support hash 后完整系数重验；逐次保留强阈值；EqualityGroup 原子事务；相同 support 故不宣称新增 split | Gate 4B + collision/equality/rollback/cache/exact MC oracle |
+| RPR | PASS（同向删除 + 反向区间冲突） | oriented primitive literal/系数签名；精确上下界；hash 后完整判等及重验；同向保留强界，反向 L>U 进入安全计数回退；Reason/等式事务保持 | Gate 4B + 17.12；模型集/三模式/主循环冲突；原生缺陷另见 17.12 |
 | Generalized RSR | PASS（exact difference-bound commit） | `min(L_target-L_helper)` 精确充分条件；仅无 overlay 母版 helper；逐次重验删除；可删不同 support bridge 并新增 split | Gate 4C + false-delete/Reason/equality/dependency/split/cache/exact MC oracle |
 | RUP | PASS（isolated-UP active-mask commit） | 独立 RoundingSat proof context；当前 trail + 无 overlay 母版 helper；排除 target/learned；精确否定冲突后复验；主 solver 状态不变 | Gate 4D + proof/no-proof/dependency/Reason/equality/deep-undo/budget/cache/exact MC oracle |
 | Equality-specific | NOT IMPLEMENTED（无独立增益） | 联合传播、逐方向规范化、整组冗余已分别由现有两方向 + setGroup/RUP 覆盖；剩余新增能力均落入被禁止的变量消元或后续 SC-LP | Gate 4E 数学/源码审计 + 双方向外部蕴含小实例 |
-| SB-LP | PASS（GLPK candidate + isolated exact checker） | `sblp()`；signed-literal `GLP_LO` 0/1 MIP；`>2^53` no-change；反向 assumption 仅 `INCONSISTENT` 提交；guarded Reason；构建默认关闭、消融 ID 11 | Gate 5-LP-1 + 三种 cache + brute-force MC + sanitizer |
-| SC-LP | PASS（joint MIP candidate + exact lower-bound checker） | `sclp()`；目标行同时从 MIP/proof 排除；母版 exact proof 防 overlay 循环；一次一系数/一行；EqualityGroup 原子 overlay；构建默认关闭、消融 ID 12 | Gate 5-LP-2 + 三种 cache + full model-set/brute-force MC + sanitizer |
-| RIR-LP | PASS（MIP candidate + exact redundancy checker） | `rirlp()`；目标行同时从 MIP/proof 排除；活动母版 proof 防 overlay/删除循环；一次一方向；EqualityGroup 原子 active-mask；Reason/attached row 不变；构建默认关闭、消融 ID 13 | Gate 5-LP-3 + 三种 cache + full model-set/brute-force MC + sanitizer |
+| SB-LP | PASS（GLPK candidate + isolated exact checker） | `sblp()`；signed-literal `GLP_LO` 0/1 MIP；`>2^53` no-change；反向 assumption 仅 `INCONSISTENT` 提交；guarded Reason；构建默认关闭、当前消融 ID 10 | Gate 5-LP-1 + 三种 cache + brute-force MC + sanitizer |
+| SC-LP | PASS（joint MIP candidate + exact lower-bound checker） | `sclp()`；目标行同时从 MIP/proof 排除；母版 exact proof 防 overlay 循环；一次一系数/一行；EqualityGroup 原子 overlay；构建默认关闭、当前消融 ID 11 | Gate 5-LP-2 + 三种 cache + full model-set/brute-force MC + sanitizer |
+| RIR-LP | PASS（MIP candidate + exact redundancy checker） | `rirlp()`；目标行同时从 MIP/proof 排除；活动母版 proof 防 overlay/删除循环；一次一方向；EqualityGroup 原子 active-mask；Reason/attached row 不变；构建默认关闭、当前消融 ID 12 | Gate 5-LP-3 + 三种 cache + full model-set/brute-force MC + sanitizer |
 | Residual overlay | PASS（存储/撤销/读取层） | 单行 revision；EqualityGroup 两方向共享 transaction 并原子回跳；ComponentManager 使用 frozen occurrence 超集并过滤 inactive/removed term | overlay unit + ReferenceKey/split test |
 
 **历史继续位置（已由第 17 节调整）**：Gate 6 Adaptive K。继续前重新查看第 8.4、11.6、12、13.5 节和全部已实现规则的预算/统计；K 只能选择已经验收的高成本增强路径，不能关闭 native UP、Basic 或改变任何规则的数学语义。第一步应先审计真实调用频率、预算命中和现有 `SimpStats`，定义固定配置 oracle 与 K 的状态输入/决策输出；本关不得顺带删除 PMC/WMC/WPMC 旧代码或重写 cache/启发式。
@@ -1388,21 +1396,21 @@ v1.0 所列四份缺失文档不再作为依据。
 
 ## 17. 2026-12-01 v3.1 补丁对齐审查与后续执行合同（v1.2）
 
-本节按当前工作树核对，HEAD 为 `55cf812`，另有尚未提交的先前实现。v3.1 是用户提供的设计草稿，内含执行提示、类名、伪代码、历史代码推断；这些不是当前 API，也不自动覆盖用户“统一 simplify.cc/.h、短命名、单一 ablation、不要新增伪代码文档”的要求。本节解决冲突；前文带日期的 PASS 是历史验收记录，不能替代本轮测试。
+本节按当前工作树核对，HEAD 为 `734ebfc`，另有尚未提交的先前实现。v3.1 是用户提供的设计草稿，内含执行提示、类名、伪代码、历史代码推断；这些不是当前 API，也不自动覆盖用户“统一 simplify.cc/.h、短命名、单一 ablation、不要新增伪代码文档”的要求。本节解决冲突；前文带日期的 PASS 是历史验收记录，不能替代本轮测试。
 
 ### 17.1 差异矩阵与实施取舍
 
 | 补丁项 | 当前代码证据 | 审查结论 / 决定 |
 |---|---|---|
-| D01 BRS 合并 | `Counter.cc::count_main/runPropagationWithoutLearnt/simplifyNode`；`simplify.cc::basic/rir` | 原生 UP 唯一；Basic 是传播不动点审计，RIR 是 scoped 满足行失活，两者确有重复读取。BRS 作为基础层称呼即可；后续共享一次行状态计算，保留 ablation 1/7 兼容，不为改名另建模块。 |
+| D01 BRS 合并 | `Counter.cc::count_main/runPropagationWithoutLearnt/simplifyNode`；`simplify.cc::brs` | 17.10 已物理合并：一个 `brs()`、一个 ablation 1。先审计当前组件原生行，再按真实 residual/overlay 提交满足行失活；Stage III 不再调用 RIR。删除旧 RIR=7，其后编号前移。 |
 | D02 逻辑 RV | `Simplifier::current/effective`，`ComponentManager::effectiveRow` | 已有；trail 代入 residual，未物理删除 solver 列。沿用。 |
 | D03 在线 RoundingSat | `count_main` 的 UP、`analyzePBMC2/ResolveWithoutLit/bjResolve` | 已有；无冲突传播后才简化，提交赋值/结构变化后 continue；`syncAssign` 在最终分解前执行。无需按草稿提前复制同步调用。 |
 | D04 根规范化 | `Counter::addRows`、`roundingsat/ConstrExp.hpp::postProcess`；`cs/gcd/card` | 根/新建学习行与动态 residual 是不同对象；继续复用 RoundingSat，不重新实现公式。 |
 | D05 Equality-GCD | `Instance.cc::load`、RowInfo/EqGroup、`setGroup` | 两方向与原子事务已有。拆分前 GCD 整除检查是可选新优化，尚未作为独立模块实现；不为 K 重写根预处理。 |
-| D06 dirty normalization | `cs/gcd/card` 仍逐次遍历当前分量的行 | 尚未实现 dirty 队列/按内容跳过；这是性能缺口，不能宣称已增量调度。先建立可回溯状态身份，覆盖 helper 改变、撤销与组件切换。 |
-| D07 RPR | `rpr` 的 gcd/ceil、排序 literal/coefficient 向量、support hash 后完整 terms 比较 | 同向/正比例删除已有且 hash 碰撞不会直接删行；反向 signed-affine 上下界尚未实现。当前 hash 只混 support，碰撞可能较多，可独立优化；不把反向逻辑冲突直接塞给现有入口。 |
+| D06 dirty normalization | `syncDirty/needs/done` 及 `cs/gcd/card` | 17.9 已实现 occurrence 赋值事件、overlay revision 与各阶段独立 dirty 位；跳过未变行的 residual 构造/规范化。仍遍历行 metadata，不宣称全流程工作队列化；跨行 SC/RUP 的候选搜索未改为 dirty 缓存。 |
+| D07 RPR | `rpr` 的 gcd/ceil、按变量 ID 定向的 primitive literal/coefficient 向量、上下界及完整 terms 比较 | 17.12 已扩展反向区间：L>U 精确冲突接 17.11；L<=U 不判 SAT、不合并等式。hash 现在混入系数，减少原同 support 假候选；删除 helper 依赖限制保留。 |
 | D08 SC 候选 | 原 `sc` 全行对遍历、逐项乘积检查重叠；本轮改为 `rowOccurrences` + Top-Q | 本轮单独完成的代码模块，见 17.4；精确有理下界、一次一系数、提交前重验证沿用。 |
-| D09 事件协议 | `SimpResult/SimpStatus`；每次提交后立即返回 | 小 enum 足以表达当前单项提交。保留；不照搬草稿的多 delta/vector/TerminalStatus。满足行暂仍用已有 ROW_REMOVED，统计由 rir 区分；SOLVED/自由因子交原计数栈。 |
+| D09 事件协议 | `SimpResult/SimpStatus`；每次提交后立即返回 | 小 enum 足以表达当前单项提交。保留；不照搬草稿的多 delta/vector/TerminalStatus。满足行仍用已有 ROW_REMOVED，统计由 BRS 区分；SOLVED/自由因子交原计数栈。 |
 | D10 RUP/LP 自证 | `rup/sclp/rirlp` 各自隔离 proof、排除 target；`exactCheck` | 已有测试；不导入任意主 solver learned 行充当目标删除证明。GLPK 是 0/1 MIP 候选器，不能称其浮点 optimal 为证明。 |
 | D11 Adaptive K | 尚无 PBMC `adaptiveK()`；EDPLLSim `adaptive_k.cc` 已查阅 | 设计纳入 17.5；先完成增量基础与预算身份，再分根结构采集、K 计算、阶段选择三个可验收模块。 |
 | D12 MC | `Config` 和 `simplifyNode` 的 mode/DDNNF 检查 | 已有；保留拒绝门。旧加权/投影代码删除是另一任务。 |
@@ -1415,11 +1423,11 @@ v1.0 所列四份缺失文档不再作为依据。
 - CS 的 `min(a,gap)`、不等式 GCD 的 ceil、Cardinality 的两端子集和判据，以及 SC 的有理仿射最小界，与现有实现方向一致。等式只能逐方向处理并成组发布；直接饱和未拆等式会改变模型集合。
 - SC、RSR、RUP 的证明不是“support 相似即蕴含”。Jaccard、hash 和超图邻接都只筛候选；仍须保留精确下界/冲突证明。SC 一次一系数是必要条件，不改为批量提交。
 - 当前加强后的 active overlay 至少蕴含对应母版；结合各次严格全系统等价提交，可继续在其余有效母版中作保守证明。新检查必须排除 inactive helper、目标母版和未经检验的 learned 推导，不能依赖缓存命中替代证明。
-- `count_main` 目前只接收 UNCHANGED/BUDGET 和导致 continue 的 IMPLIED/ROW_CHANGED/ROW_REMOVED；裸 CONFLICT 会进入未处理状态错误。目前各规则保守避免输出该状态。要加入反向 RPR 冲突或 equality-GCD 搜索期冲突，必须先单独实现并验收合法 PB conflict 或安全分支零计数协议，禁止只增加一个 return CONFLICT。
-- 预算常量当前主要是**每次规则调用**的上限，提交后外层 continue 会重新初始化局部工作量。前文“每节点累计”是目标而非已实现的全节点账本。下一模块须定义组件、决策前缀和反复简化间共享的预算身份，回跳/兄弟组件不得混用。必要 UP 不受可选预算停止。
+- 初次审查时 `count_main` 尚不接收 CONFLICT。17.11 已接入组件局部精确冲突的安全顺序回退；只有生产规则已经严格证明当前组件在真实 trail 下无解时，才可输出此状态。缺少证明、临时 probe 冲突、UNKNOWN/BUDGET 和依赖其他未求解组件的全公式冲突均不能冒充该证书。原生冲突对象继续走原分析/选择性学习路径，不人为构造 Reason。
+- 初次审查发现预算常量主要是**每次规则调用**的上限，提交后外层 continue 会重新初始化局部工作量。该问题已在 17.7 中修复：按组件/决策前缀识别一次节点访问，共享各规则的累计额度。真实回跳和分解开启新访问，必要 UP 不受可选预算停止。
 - `current()` 先构造 residual 再由部分规则计费，输入读取和大整数位运算并未全部硬限；50ms checker 是局部时间限制，亦非完整实例上限。这是资源控制边界，不能把现有预算统计宣称为严格 CPU 上界。
 - 已知 `ComponentManager::gaps_` 仍为 int；cache 的 exact gap 序列化已经是大整数，但不代表整条分解路径支持任意大 gap。现有超 INT_MAX 限制必须继续公开，未来独立修复。
-- Basic/RIR 合并、CS/GCD/CD 的 dirty 去重、RPR signed-affine 扩展均是独立后续模块；本轮不以大规模重写公共结构解决这些不同问题。
+- Basic/RIR 合并与 CS/GCD/CD dirty 去重已分别完成（17.10、17.9）。RPR signed-affine 扩展仍是后续独立模块；不以大规模重写公共结构解决这些不同问题。
 
 ### 17.3 已迁移 cache 的真实合同
 
@@ -1449,7 +1457,7 @@ v1.0 所列四份缺失文档不再作为依据。
 
 RoundingSat 的 watch 列表服务传播，通常仅覆盖被 watch 的文字，不能当完整变量—行 incidence。ComponentManager 已有全量基础关联，且与计数组件身份对齐，因此优先复用它。DHP-P 真正接入时再确定 PaToH 依赖、许可、分割参数、预算和 cutset 到分支变量的映射；本轮未引入 partitioner，也不修改现有 VCIS/TD。若未来规则新增变量/非零项，冻结 incidence 不再是超集，必须另行更新接口合同。
 
-### 17.5 PB 数据规模下的 Adaptive K 设计（待实现/待标定）
+### 17.5 PB 数据规模下的 Adaptive K 设计（根诊断见 17.17，选路待实现/待标定）
 
 根一次的参照公式保持：
 `P=m0(m0-1)/2`，`Jreg=sum(Jij)/(P+1)`，
@@ -1469,22 +1477,433 @@ snapshot 应在根推理/行删除之前采集。实际接入点需在 `PBInstan
 
 后续分步验收：
 
-1. **根特征采集**：一次记录 declared/parsed n,m、nnz、support size、平均/最大变量度、密度和原 equality 数；单独测采集时间/内存。n/m 相同的不同系数/稀疏结构不能被视作同一成本。
-2. **有预算的根 K**：小实例精确全 pair 作 oracle；大实例优先研究 incidence 枚举有交集行对（无交集项为零，但 P 仍是全部原行对），只在 pair/work/内存预算允许时继续。高频变量仍可能产生平方 pair，必须提前停止；预算不足先显式 fallback 到固定策略，不能偷偷返回不完整和。
+1. **根特征采集（已实现，见 17.14）**：一次记录 declared/parsed n,m、nnz、support size、平均/最大变量度、密度和原 equality 数；记录采集主体时间、固定元数据大小和临时 map 条目数，后两项不冒充总内存/RSS。n/m 相同的不同系数/稀疏结构不能被视作同一成本。
+2. **有预算的根 K（统计已实现，见 17.17）**：小实例精确全 pair 作 oracle；大实例使用 incidence 枚举有交集行对（无交集项为零，但 P 仍是全部原行对），只在 work/临时条目/有理数位数预算允许时继续。高频变量仍可能产生平方 pair，必须提前停止；预算不足保持原选路并明确报告 K 不可用，不能偷偷返回不完整和。
 3. **采样研究独立标记**：若采用固定 seed 的均匀行对采样，必须报告样本数、均值、方差/置信范围、计算成本及这是 estimated Jreg；不得把只采重叠行对的有偏均值代入全 pair 公式。大 P 时 P/(P+1) 接近 1，也不代表样本置信度。
 4. **阶段选择**：同一根 K 搜索期不重算；每阶段读取当前组件**未赋值变量**数（topComponent.nVars 是存储范围，不能直接代替当前数量）。基础 UP/BRS、dirty CS/GCD/CD、基础约束维护保留；可选 BICP/SC/RUP 与 SB-LP/SC-LP/RIR-LP 的路径按 n<=K / n>K 选择。LP 未编译/变量或输入预算超限时明确 fallback，不能等价于“LP 运行成功”。
 5. **PB 标定**：同时看 m、nnz、密度、高度变量、系数 bitwidth、平均行长、候选/证明成功率和 LP 调用成本。已有 LP 路径超过 64 个局部变量即预算退出，与本地 n 可到 300 的事实必须一起考虑；K 选择 LP 仍需资源可行性门。先保持上述公式作为可复现实验参照，再单独研究预算映射或新 K，不能无实验宣称 EDPLLSim 参数适用 PB。
 6. **消融**：固定现有全开基线、Always NonLP、Always verified LP、固定 K、root adaptive K、显式采样 K 分别记录；所有 count 与独立 oracle 一致，最后比较速度/内存/分解/cache 收益。
 
-不为 K 新增独立源码或复杂 Policy 类：算法继续用 `simplify.cc/.h` 中短方法，必要的原始输入特征在现有 Instance 层采集；运行配置沿用统一 ablation 约定，具体参数在接入关冻结。本轮 K 与 DHP-P 均只完成设计审查，尚未编码。
+不为 K 新增独立源码或复杂 Policy 类：算法继续集中在 `simplify.cc/.h`，原始输入特征在现有 Instance 层采集（17.14）。17.17 已加入 Jaccard/K 根诊断，不启用 K 调度；DHP-P 仍未编码。策略与消融的具体接入参数留待独立阶段冻结。
 
 ### 17.6 修订后的执行顺序与本轮验收
 
-优先顺序：**SC incidence/Top-Q（本轮） → 节点身份/共享可选预算 → Basic/RIR 共享检查及 normalization dirty 调度 → 反向 RPR 的安全冲突协议与 signed 签名（独立增强） → 根特征/K 计算 → 三阶段 K 选择与 PB 标定 → DHP-P 独立接入**。反向 RPR 可延期，不阻塞只调度已验收规则的 K；安全预算与正确恢复不能省略。
+优先顺序：**SC incidence/Top-Q（完成） → 节点身份/共享可选预算（完成） → BRS 物理合并及 normalization dirty（完成，17.10/17.9） → 简化冲突安全计数协议（完成，17.11） → signed-affine RPR（完成，17.12） → 原生冲突恢复修复（完成，17.13） → 根特征/K 计算 → 三阶段 K 选择与 PB 标定 → DHP-P 独立接入**。安全预算与正确恢复不能省略；K 不得掩盖原生搜索错误。
 
 本轮默认非 GLPK Release 30/30（4.39 秒）、GLPK Release 36/36（4.78 秒）、GLPK Debug + ASan/UBSan 36/36（51.30 秒）均通过，含新增三个 SC 索引用例。sanitizer 使用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，LeakSanitizer 未纳入声明。`core/{Component.h,Counter.cc,simplify.h,simplify.cc}` 已与 `pbmc-mod/core` 逐字节同步，`git diff --check` 通过；没有创建提交或覆盖既有未提交工作。
 
 复现：`ctest --test-dir build --output-on-failure`、`ctest --test-dir build-lp --output-on-failure`；本轮 sanitizer 构建位于 `/tmp/pbmc-v12-asan`，采用 Debug、`-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer`，启用本地 GLPK。日志为 `/tmp/pbmc-v12-{default-tests,tests,asan-tests}.log`。这些耗时仅是本机小回归耗时，不是性能提升证据。
 
-没有执行大规模性能、DHP-P 或 K 实验。下一模块为节点身份与共享可选预算；旧 v1.1 与用户 v3.1 草稿保留作来源，之后统一更新本 v1.2，不继续维护第二份“当前状态”。
+上述为 SC 模块验收，未执行大规模性能、DHP-P 或 K 实验。节点身份与共享可选预算的后续实现见 17.7；旧 v1.1 与用户 v3.1 草稿保留作来源，之后统一更新本 v1.2。
+
+### 17.7 节点身份与共享可选预算（2026-12-01）
+
+**实现范围**：本关只完善可选规则的资源控制和调度，继续使用 `SimpResult`、既有 `SimpStats` 与 `simplify.cc/.h`。没有新增算法开关、规则文件、cache manager 或数学推导。
+
+- `SimpBudget` 保存当前 `Component*`、正式决策文字前缀，以及节点进入时的统计快照。`left()` 通过现有单调累计计数减去快照取得剩余额度，不维护第二套重复计数器。组件 cache ID 可复用，故不以它单独充当节点身份。
+- 同一次组件访问中，正式蕴含后的必要传播、CS/GCD/SC 等价改写及失活引起的 `continue` 继续使用同一预算；overlay revision、trail 长度增长不自动补满额度。不同决策前缀或组件进入新访问；真实回跳、分解结束和新一轮计数显式清除旧预算身份，防止组件地址/决策层号复用。
+- `simplifyNode()` 用函数局部作用域标记当前简化执行。BICP 临时 decide/backjump 发生在该作用域中，恢复假设后保留节点预算；作用域退出/异常自动清除执行标记。主搜索真实回跳仍恢复 overlay 并清除访问身份。这里定义的是**一次节点访问额度**，不是跨子树保存父节点额度的全搜索账本；返回父节点重新访问可以获得新额度。
+- BICP、SC、RSR、RUP、SB-LP、SC-LP、RIR-LP 分别在自己的额度内跨重复调用累计。规则之间不争用一个没有单位区分的总池；“共享”指同一节点内的各次规则调用共享该规则额度。必要 UP、BRS、CS/GCD/Cardinality 和现有 RPR 不被这些可选额度关闭。
+- 调度入口统一处理状态：实际 `IMPLIED/ROW_CHANGED/ROW_REMOVED` 提交后立即返回，保证原联合循环；`BUDGET` 只记录可选工作停止并继续后续规则。若后续提交有数学进展，返回该进展；若全部无进展且任一规则耗尽额度，最终返回 BUDGET。修复了 SC/RSR/RUP 的预算结果可能提前跳过后续 RIR/LP 的旧行为。
+- 修复 RSR 复验工作量从 0 重新起算的问题；初始两个方向检查和最终复验现在共用剩余额度，复验不能在额度不足时提交。SB-LP 也把输入文字工作量纳入累计；三种 LP 即使因大输入提前拒绝，已经收集的输入工作仍记账，避免每次 `continue` 免费重扫。
+
+本关累计限额如下，数字仍为之前固定配置，含义从每次调用改为每次节点访问：
+
+| 规则 | 累计候选/调用额度 | 累计 work 额度 |
+|---|---|---:|
+| BICP | 32 个候选变量（两方向共享候选） | 200000 deterministic probe work；单方向仍为 50000 |
+| Pairwise SC | 128 pair，每目标 Top-8、每 pair 最多 4 ratio | 200000，含候选 incidence/文字比较/复验 |
+| RSR | 4096 无序 pair，两个蕴含方向分别检查 | 200000，含复验 |
+| RUP | 32 个目标 | 200000 输入 proof 工作，含复验 |
+| SB-LP | 16 个目标变量、32 次 MIP | 200000 输入 + exact proof work |
+| SC-LP | 8 个目标行、32 个目标项、32 次 MIP | 200000 输入 + exact proof work |
+| RIR-LP | 8 个目标行、8 次 MIP | 200000 输入 + exact proof work |
+
+**边界**：这些仍是可选操作的启动/计费额度，不是严格墙钟上限。原生 UP 必须完成；单次 probe/exact checker 完成后才知道实际工作，最后一项操作可能超过预估，之后不再启动该规则。LP 单次 simplex/intopt 各 50ms、exact checker 0.05 秒和 50000 输入门槛继续保留；初始 residual 收集、大整数位运算、排序分配等尚未全部纳入硬中断。本关不声称解决整个实例的资源上限、dirty 去重或超 INT_MAX gap 边界。
+
+**测试**：新增 `budget-test` / CTest `revision_node_budget_unit`。覆盖节点内等价改写后累计额度、正式蕴含后保持额度、BICP 临时回滚不重置、真实回跳/组件切换/同层另一分支重新建额、可选预算耗尽不跳过后续基础规范化、RSR 复验剩余额度不足不提交，以及三种 LP 的累计 MIP 达限不再调用。BRS 合并后相应测试改为 BICP 耗尽后 GCD 仍可提交，不再假设后段存在 RIR。靠近额度边界的用例直接注入累计统计值，独立验证资源门；其余完整计数由既有 oracle/三模式/回跳回归验证。
+
+**本关验收（PASS）**：基线 HEAD 为 `734ebfc`。默认非 GLPK Release **31/31**（4.73 秒）、GLPK Release **37/37**（6.34 秒）、GLPK Debug + ASan/UBSan **37/37**（51.15 秒）均通过。sanitizer 仍使用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，未启用 LeakSanitizer。日志为 `/tmp/pbmc-budget-{default-tests,tests,asan-tests}.log`，sanitizer 构建目录沿用 `/tmp/pbmc-v12-asan`。这些是小规模正确性回归耗时，不是大数据性能结论。
+
+`core/{Counter.h,Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 对应文件逐字节一致，`git diff --check` 通过。新单测初次将 RSR 两方向检查误算为单方向的费用，已修正边界预期并在三种构建中重新通过；没有改动数学证明以迎合测试。
+
+预算模块后的 Basic/RIR 共享检查曾见 17.8，随后已统一成 BRS（17.10）；normalization dirty 调度见 17.9，继续不混入 Adaptive K 或反向 RPR。
+
+### 17.8 Basic/RIR 共享行检查（2026-12-01，历史，已由 17.10 替代）
+
+本节记录物理合并之前的中间版本；`RowCheck`、两个入口和编号 1/7 均已删除，不作为当前接口或兼容要求。
+
+**数学边界**：Basic 检查 RoundingSat 的 attached 原行，RIR 使用当前 residual/overlay。只有没有 overlay 的行，二者在相同 trail 下才可直接共享 gap 的已满足/开放结论。不能因为原行满足就忽略强化后的 overlay，也不能因 overlay 满足而篡改原生传播审计。
+
+- `Simplifier::run()` 持有本次调用局部的 `vector<RowCheck>`；每项只保存 scope、已满足状态及是否可复用三个布尔量，按现有 `rows_` 的存储位置索引，不用 CRef、cache ID 或新全局状态表。仅当 Basic 与 RIR 同时启用时分配它。
+- Basic 在原有附着行扫描中填入结果；RIR 复用同一个组件范围和无 overlay 行的结论，省去第二次构造 scope 哈希及该行的 residual 文字扫描/临时 PB 表达式。Basic 关闭时 RIR 继续独立收集 scope 并执行原检查；RIR 关闭时 Basic 不分配共享结果。两个消融编号仍为 1/7。
+- 有 overlay 的方向明确标记为不可复用；RIR 按原 `current()` 读取真实内容，保留 Legacy fail-closed、active 与 equality identity 校验。等式仍检查两个方向并由一次 `setGroup()` 原子发布满足方向的 active 状态，attached row、Reason、allocator、watch、cache 入口 key 均不改变。
+- Basic 的漏传播检查由“保存全部未赋值系数后逐个比较 slack”改为同时累计最大未赋值系数。`exists(a>slack)` 与 `max(a)>slack` 等价；无需那一份临时系数数组，恒真/冲突及漏传播异常语义不变。
+- 规则顺序不变：Basic 仍在 BICP 前，RIR 仍在系数阶段之后。中间任何正式赋值、变行或失活提交都会立即返回并进入下一次调用，局部结果随之销毁；BICP 的临时探测必须完整恢复状态，UNKNOWN/BUDGET 不得留下真实赋值或结构变化。没有创建跨调用的状态缓存，因此回跳、兄弟分支、GC 和后续 dirty 调度不需额外撤销本结果。
+- `RIR reused checks` 统计复用的检查次数，`RIR row scans` 统计重新读取 residual 的次数；等式事务可能重复读取同一方向，因此二者不是唯一行数。原 Basic/RIR calls、rows、proposal、commit 统计保留原含义。该优化仍遍历行 metadata，不声称整个简化循环已实现 dirty 调度。
+
+**专项验证**：扩展现有 `rir-test`，没有创建新规则源码或独立伪代码文档。覆盖 Basic 开/关、Legacy/Bypass/Residual、等式原子事务、live Reason、回跳、无 overlay 时 `rir_scans=0`、有 overlay 时禁止复用、BICP 正式蕴含后重新检查以及兄弟分支从开放转满足时重新检查。overlay 两个反向活动界用例是明确标记的故障注入，用于校验数据源选择，不把注入本身声称为合法数学简化。原 Basic 的漏传播故障与 GC 回归继续执行。
+
+**验收（PASS）**：默认非 GLPK Release **31/31**（4.89 秒）、GLPK Release **37/37**（5.93 秒）、GLPK Debug + ASan/UBSan **37/37**（51.57 秒）均通过。sanitizer 使用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，LeakSanitizer 未纳入声明。日志为 `/tmp/pbmc-brs-{default-tests,tests,asan-tests}.log`，sanitizer 继续使用 `/tmp/pbmc-v12-asan`。这些时间是小回归验证耗时，不代表大规模数据性能收益。
+
+仅 Basic+RIR 的 `tests/inprocessing/cases/or_ge.opb` 检查得到：Basic rows=5，RIR rows=3、row scans=0、reused checks=3、commits=2，exact MC=3。运行参数为 `-no-td -mode=0 -inprocess -simp-cache=residual -ablation=2:3:4:5:6:8:9:10:11:12:13 -vs=0`；它证明本例省去了 RIR 的额外文字扫描，不声称所有规则或所有节点均零扫描。
+
+`core/{Counter.h,Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 对应文件逐字节一致，`git diff --check` 通过。沿用已有未提交的节点预算改动，没有建立新提交或清理用户工作树。
+
+后续 CS/GCD/Cardinality dirty 模块见 17.9；这里的 Basic/RIR 仍是共享计算、保留两个调度入口，没有把两个函数物理合并。若未来统一为单个 BRS 函数，应另行明确 RIR 移到 Stage I 的执行时点变化，而不是用包装函数冒充减少了工作。
+
+### 17.9 CS/GCD/Cardinality dirty 调度（2026-12-01）
+
+**数据与调度**：在统一 `simplify.h/.cc` 中增加短接口 `syncDirty/needs/done`，Counter 仅持有一个 `SimpDirty`。每条行按既有 ComponentManager ClID 保存 overlay revision 与 CS/GCD/CARD 三个独立 pending 位，复用原 occurrence，不复制第二套变量—行图；不保存 solver CRef，也不缓存完整 residual 内容。
+
+- `syncDirty()` 在 BICP/SB-LP 无正式蕴含、准备进入规范化阶段时执行。比较上次与当前 trail 的共同前缀，对新增和撤销文字分别沿 occurrence 唤醒相关行。冻结 occurrence 是保守超集，允许多唤醒；范围外行的 pending 位保留，不能由当前组件提前清除。
+- 比较现有 overlay revision，变行/失活时唤醒该方向的三阶段；等式 `setGroup()` 为两个方向发布 revision，因此两边均正确唤醒。没有改写的 attached 根行已经经过 RoundingSat `postProcess()`，初始为 clean；后续根传播赋值仍通过 trail 事件唤醒相关行。
+- 额外观察 `SimpRows::undos()`：发生 overlay 撤销后保守唤醒全部 attached 行。原因是“提交后未再同步就回溯”时，恢复 revision 可能恰好与上次观察相同，仅比较 revision/当前 trail 新尾部可能漏掉被撤销的处理。首版接受回跳时多检查，后续有性能证据再研究逐行 undo 事件。
+- 各规则只在 `needs()` 为真时构造 residual 和调用原 RoundingSat 规范化；完成后 `done()` 只清本阶段的位。禁用规则不消费其 pending 位，保持单项消融和以后切换启用状态的正确性。CS 改写引起的新 revision 在下一轮唤醒 GCD/Cardinality，SC/SC-LP 真实改写亦走同一路径。
+- 等式任一方向需要处理时，另一方向保留其当前 effective 内容并由原 `setGroup()` 原子发布；未处理的干净方向不会被空内容覆盖。原始 solver 行、watch、Reason、cache 快照和计数控制流不变。GC 不改变数学状态，故不会仅因 CRef 搬迁重新规范化。
+- `count_main()` 新搜索实例清除 dirty 状态；普通组件切换不清掉尚未处理的全局 pending 位。BICP 临时分支不调用 dirty 同步，恢复后的 trail 相同就不会误唤醒。
+
+**统计与边界**：新增 `Normalize row wakes/occurrences` 和各规则的 `clean skips`；原 `CS/GCD/Cardinality rows` 现在反映实际读取的活动 dirty 行，而非未变化行的重复扫描。仍需扫描行 metadata、核对 overlay revision、比较/复制 trail，当前不是完整 FIFO dirty 队列；撤销时仍全局保守失效，也未把 SC/helper、RPR/RUP 的搜索结果做增量缓存。不可据此宣称整个 solver 线性化或获得数据集加速。
+
+**验证**：新增 `dirty-test` / CTest `revision_normalize_dirty_unit`，覆盖根规范化不重跑、重复稳定调用零新增规范化扫描、无关自由变量不唤醒、CS/GCD/Cardinality 独立完成位、纯等价 overlay 改写、SC 改写唤醒 Cardinality、等式事务、GC 不重扫、撤销恢复、未同步新 revision 即撤销的时序，以及 Legacy proposal-only 状态不重复扫描；Residual/Bypass 及已有 oracle 三模式回归继续执行。
+
+原 `cs-test::equalityDirections()` 只更新资源预期：无新赋值/overlay 时根两方向 `cs_rows=0, cs_skipped=2`，不再要求无收益扫描两次；Reason、allocator、等式方向与零 commit 检查保留。初轮回归仅该旧扫描计数预期失败，修订后完整回归通过。
+
+**验收（PASS）**：默认非 GLPK Release **32/32**（4.73 秒）、GLPK Release **38/38**（5.03 秒）、GLPK Debug + ASan/UBSan **38/38**（51.83 秒）均通过。sanitizer 沿用 `/tmp/pbmc-v12-asan`，设置 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，未声明 LeakSanitizer 验收。日志为 `/tmp/pbmc-dirty-{default-tests,tests,asan-tests}.log`；`git diff --check` 通过，`core/{Counter.h,Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 对应文件逐字节同步。
+
+仅三项规范化开启的 `or_ge.opb`（`-ablation=1:2:4:7:8:9:10:11:12:13`、residual）得到 exact MC=3；三个规则分别实际检查 2 次、跳过 1 次，Normalize row wakes=2、occurrences=4。此记录仅说明本例的调度行为，不是大规模数据加速结论。
+
+本关完成时尚未物理合并 Basic/RIR；随后按用户决定已在 17.10 统一为 BRS。overlay 仍是同一源约束在当前分支的残余版本，dirty 事件协议不因入口合并而另建一套。
+
+下一模块按 17.6 为反向 RPR 的前置冲突协议审计/安全分支回退，随后才扩展 signed-affine 签名；若延期该可选增强，则单独做根结构/K 采集，不能把裸 CONFLICT 塞入现有主循环。
+
+### 17.10 BRS 正式合并与消融调整（2026-12-01）
+
+**用户决定**：技术框架允许合并、删改，消融跟随真实技术，不反过来限制设计。BasicCheck 与满足行 RIR 正式合并为 BRS，一方法、一入口、一开关；17.8 的共享中间版本不再是当前设计。
+
+- `Simplifier::brs()` 替代 `basic()` 与 `rir()`；删除 `RowCheck` 类型与 run 中的共享结果容器，不以外层包装保留两次扫描。所有规则仍集中在 `simplify.cc/.h`，未新建规则层、namespace 或通用状态框架。
+- BRS 在原生 UP 不动点、BICP 前执行。先完整审计当前组件的 attached 原行，再选择一个满足行/等式事务提交，避免第一行满足就返回、漏查组件后面的原生传播异常。冲突/漏蕴含异常仍 fail-closed，不作为 `CONFLICT` 新路径。
+- 没有 overlay 的方向直接复用本次原行 gap 检查；有 overlay 的方向按 `current()` 验证并读取最新 residual，不能拿原行“满足/开放”状态替换它。等式必须同时考虑 scope 中的两个方向，`setGroup()` 一次发布；ROOT_TRUE sibling、尚未满足方向及原内容保持不变。
+- 提交仅修改当前 scope 的 active-mask，不销毁或原地改写 attached `Constr`。Reason、watch、allocator、原 solver ID 不变，回跳使用原有 undo 恢复。Legacy 只记 proposal；Bypass/Residual 发布 overlay 并返回 `ROW_REMOVED`，由主循环重新传播。组件/key 已动态过滤的满足行不重复算作新增 split 或计数收益。
+- 当前运行顺序：**native UP → BRS → BICP → SB-LP → dirty CS/GCD/Cardinality → SC → SC-LP → RPR → RSR → RUP → RIR-LP → 分解 → cache → 分支**。任何正式提交立即返回主循环，故这是联合不动点顺序，不是把已失活状态一次性穿过所有规则。第三阶段没有独立 RIR 调用。
+- 统计统一为 `BRS calls/rows/open/satisfied/active rows/row scans/reused checks/equality rows/proposals/removed rows/commits`。rows/open/satisfied 是 attached 原行审计；active/scans/reused 是当前有效视图处理，二者不混作唯一行数。RIR-LP 是独立的跨行冗余证明，名称与算法保留，不因这次合并删除。
+
+#### 当前唯一 ablation 编号表（替代所有历史数字命令）
+
+`-ablation` 后填写要**关闭**的编号，以 `:` 分隔；缺省为空即不关闭任何已编译规则。`-ablation=1` 同时关闭 BRS 的审计与 scoped 满足行失活，但不关闭 RoundingSat native UP。
+
+| ID | 技术 | ID | 技术 |
+|---|---|---|---|
+| 1 | BRS | 7 | RPR |
+| 2 | BICP | 8 | RSR |
+| 3 | CS | 9 | RUP |
+| 4 | SC | 10 | SB-LP |
+| 5 | GCD | 11 | SC-LP |
+| 6 | Cardinality normalization | 12 | RIR-LP |
+
+旧 Basic=1 现在代表整个 BRS；旧 RIR=7 已删除，原 8–13 前移为 7–12。旧“关 Basic、开 RIR”或相反的组合已没有独立含义，必须按实验目的重新选择 BRS，不能机械替换；旧列表含 13 现在报错，旧列表不含 13 也可能有新含义，因此均需重配。本表不是稳定对外 ABI，后续技术再次合并时允许同步调整。
+
+仅 BRS：`-inprocess -simp-cache=residual -ablation=2:3:4:5:6:7:8:9:10:11:12`；全关：`-ablation=1:2:3:4:5:6:7:8:9:10:11:12`。配置 help、统计名称和所有执行中的测试命令已迁移，`Config.cc` 对连续编号区间做统一校验并自动去重，不保留十余个重复 switch 分支。
+
+**专项测试**：原 Basic/RIR 单测分别改名为 `brs-audit-test` / `brs-test`，CTest 为 `revision_brs_audit[_unit]` / `revision_brs_scope[_unit]`，测试文件改为 `brs_audit_test.cc` / `brs_test.cc`。覆盖合法原生 Reason/GC、漏传播故障、完整审计先于提交、单开关完全关闭、正负文字、等式双向原子事务、无 overlay 复用、有 overlay 禁止误复用、Legacy/Bypass/Residual、BICP 正式蕴含后的重新检查、兄弟分支与 undo/cache key。dirty 与可选预算协议沿用；原“SC 耗尽后运行 RIR”测试改为“BICP 耗尽后仍运行 GCD”。空 overlay cache 测试明确关闭 BRS，不把现在允许的满足行提交误判为 cache 状态污染；结构改写的 cache 正确性仍由 scope/CS/SC/LP 三模式 oracle 检查。
+
+**本轮验收**：普通 Release **32/32**、本地静态 GLPK Release **38/38**、GLPK Debug + ASan/UBSan **38/38** 均通过。BRS scope 集成另覆盖“全关 / 仅 BRS / 全部规则开启”三组与独立穷举比较，不要求所有高阶简化的搜索拓扑一致；固定满足行例在三种 cache 模式检查。sanitizer 使用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不宣称 LeakSanitizer 覆盖。构建目录仍为 `build`、`build-lp`、`/tmp/pbmc-v12-asan`；本轮日志 `/tmp/pbmc-brs-{default,lp,asan}-tests.log`。生产源码与 `pbmc-mod/core` 同步，`git diff --check` 通过；测试源文件是重命名、保留并扩展原验证，不是删除覆盖。未做大数据集性能结论，未创建 git 提交。
+
+**本关结束时的下一步（已在 17.11 接续）**：先单独完成简化发现真实节点冲突时的安全计数协议，随后扩展反向 signed-affine RPR，最后独立推进根特征/Adaptive K 与 DHP-P。BRS 关没有同时改写 `count_main` 或 cache 内核。
+
+### 17.11 简化冲突的安全计数协议（2026-12-01）
+
+**范围**：本关只接通 `SimpStatus::CONFLICT` 的计数控制流，不实现反向 RPR，也不新增简化规则、消融编号、proof variant 或冲突学习系统。`SimpResult` 仍只有状态；沿用现有 Decision、Component、backtrack、SimpRows undo 和 cache ownership。
+
+- `count_main()` 在 native UP 无冲突后调用简化。`IMPLIED/ROW_CHANGED/ROW_REMOVED` 仍立即 continue；`UNCHANGED/BUDGET` 仍分解；`CONFLICT` 改为调用短方法 `closeBranch()`，其返回的 EXIT/RESOLVED/GO_TO_NEXT_COMP 复用主循环原有分支。原生 `confl`、`analyzePBMC2`、选择性学习、`ResolveWithoutLit` 与非顺序回跳路径不改动。
+- `closeBranch()` 只接受 MC、inprocess 开启、非 DDNNF、已完成真实传播、未处于简化/probe 执行中、当前 Decision 无待处理 split child 的状态；异常先拒绝，不修改计数。状态检查只保护调度前提，不充当数学证明器。
+- 生产规则返回 CONFLICT 的前提是：已经用精确规则证明**当前组件**在真实 trail 下无模型，且所有残余/依赖有效。临时假设的单次冲突、浮点 infeasible、预算停止、未验证候选都不是证书。尤其不能用依赖其他未求解组件的全公式无解结论给本组件缓存 0；后续反向 RPR 必须以当前组件内的有效行对作证。证明正确性仍是规则生产者的责任，不因 dispatcher 接受 enum 而自动成立。
+- 没有 native conflict 对象时，不伪造 asserting literal、Reason 或跨层回跳。只调用当前 `Decision::increaseModels(0,false)`，清理它本轮产生的 cache descendants，再复用 `backtrack()`：第一分支转到第二分支；第二分支求和后按原组件栈传播乘积，必要时处理下一个组件；根层终止为 0。不得将组件最终值提前写成当前单分支的 0。
+- overlay 的撤销仍由 `cancelCurDL/backjumpTo` 完成；父层版本保留，EqualityGroup 两方向原子恢复。attached 原行与仍有效的原生 Reason 不变。必要的 cache descendant 清理沿用 `removeCachePollutions()`，不重写模板池，也不删除独立的已完成 sibling component。
+- `simplifyNode()` 仍负责 `simp_stats.conflicts`，`closeBranch()` 计入总 conflicts；不会人为增加 native RoundingSat 冲突/学习统计。可选预算与 dirty 恢复按原协议，不产生新的数学缓存身份。
+
+**保守边界**：现有 BICP 双方向探测冲突时的 guarded implication/native conflict 处理暂不改变；其探测使用主 solver，不能未经组件局部证明就改成 count-only CONFLICT。RUP/LP 的隔离 base-UNSAT、UNKNOWN 和内部假设冲突也继续保持原保守语义。17.11 结束时尚无新增 CONFLICT 输出者；随后 17.12 已接入反向 RPR，并增加真实 `count_main → closeBranch` 的端到端触发与 oracle 测试。
+
+**测试**：新增 `conflict-test` / CTest `revision_simplify_conflict_unit`，使用小实例原输入方向与真实 trail 的独立穷举检查组件局部 UNSAT 后调用同一个生产 `closeBranch()`，不在产品中添加测试开关、回调或虚函数。覆盖：
+
+- native UP 未检测出的根 UNSAT，根层已累积局部因子时仍归零；
+- 失败分支在前或在后，保留另一分支的 4 个模型；两分支均无解时求和为 0；
+- 已完成独立组件的 3 个模型与当前组件的 4 相乘为 12，已完成 sibling cache entry 保留；
+- 二层决策/组件分解：内层冲突恢复父 equality overlay，外层第一分支 12、第二分支 32，最终 44，与独立穷举一致；
+- 等式原生传播 Reason 的对象/allocator 不变、两个 overlay 同时撤销；真实 `bjResolve(0)` 后重新访问不继承旧状态；
+- 模拟一个严格无解 descendant 已完成并存 cache，再关闭其父冲突分支；检查 descendant 删除、模板引用释放及父入口最终缓存为 4 而不是中间值 0；
+- Legacy/Bypass/Residual，probe 运行中、传播未完成、非 MC/禁用 inprocess/DDNNF 和未处理 split children 的拒绝门。
+
+**验收（PASS）**：普通非 GLPK Release **33/33**（2.63 秒）、本地静态 GLPK Release **39/39**（2.91 秒）、GLPK Debug + ASan/UBSan **39/39**（27.66 秒）均通过，含新增 conflict 专项与原三模式 exact MC/回跳/预算/dirty/LP 回归。sanitizer 仍在 `/tmp/pbmc-v12-asan`，使用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`；LeakSanitizer 未启用。日志为 `/tmp/pbmc-conflict-{default,lp,asan}-tests.log`。`core/{Counter.h,Counter.cc,simplify.h}` 与 `pbmc-mod/core` 同步，`git diff --check` 通过；没有新增消融或 git 提交。这些是小回归结果，不是大规模性能或新冲突规则完整性证明。
+
+**本关结束时的下一步（已由 17.12 接续）**：独立实现反向 signed-affine RPR；先重验候选与作用域，再接实际主循环冲突入口，不把上下界相遇误判无解或直接合成等式。
+
+### 17.12 反向 RPR 与真实主循环冲突接入（2026-12-01）
+
+**实现**：继续使用 `Simplifier::rpr()` 与同一个消融编号 **7**；没有新的规则文件、namespace、签名管理器或持久索引。原同向删除与跨行 helper 依赖保护保持，新增规范方向、精确区间检查及两项统计。
+
+#### 精确签名与上下界
+
+对当前 active/open residual `sum(a_i*l_i)>=d`，计算 `g=gcd(a_i)`，按变量 ID 排列 primitive `(literal,a_i/g)`。若最小变量对应负文字，则将全部文字互补，使签名中第一个变量为正，并标记 upper 方向。只对 detached 签名排序，绝不重排 solver 约束/ClID。
+
+令 `F` 为这个统一方向的 primitive 正系数文字和，`A=sum(a_i/g)`：
+
+- 未翻转：`F >= ceil(d/g)`；
+- 全互补：`F <= A - ceil(d/g)`。
+
+这与 v3.1 的有符号变量仿射签名等价：统一签名中的负文字贡献固定常数，`F=C+B`，同组上下界同时减去同一个 C 即得到该草稿的 B 区间。沿用现有 PB literal 表示即可，无需另存一套稀疏有符号矩阵。系数和、界值及差比较用 `rs::BigVal`；BigVal 上界避免原 `Int` 在总系数超过 64 位时溢出。
+
+hash 现在混入完整 primitive literal 和系数，减少“同 support、不同系数”的假候选；hash 后仍比较完整 `terms`。本次调用结束即销毁索引，下次按最新 active/trail/overlay 重建，回溯后不继承旧候选。hash 不是证明，也不进入 cache identity。
+
+#### 提交与证明边界
+
+- 同方向保留更强界：lower 取大、upper 取小；相等时保留原有 RowVersion tie-break。仍只允许无 overlay 的 immutable 母版 helper 证明删除；等式同组不能互作删除 helper，一次只失活一个方向、由 setGroup 原子发布。
+- 相反方向只有 `lower > upper` 才产生冲突候选。重新读取并确认两个不同 RowVersion 均在当前组件、仍 active/open、完整签名一致、方向相反、精确严格不等式仍成立后，才返回 CONFLICT；主循环调用 17.11 的 `closeBranch()`。
+- 冲突不删除任一前提，因此可使用两个当前活动 overlay（不解除原删除规则的 helper 依赖限制），也可检查同一个 EqualityGroup 的两个方向。例如 `2*sum(l_i)=5` 的两方向规范化可给出 `sum(l_i)>=3` 和 `sum(l_i)<=2`，这是合法的组件局部无解证明，而不是逐方向系数改写。
+- `lower==upper` 不合并等式；`lower<upper` 也不判 SAT。布尔 subset-sum 可能在非空区间内没有可达值，RPR 仍只能报告 UNCHANGED，不能把相容实数区间当布尔可满足证明。
+- 冲突路径只返回状态，不改变 trail、attached 行、Reason、allocator、active-mask、group transaction 或 cache key。Legacy 的结构删除仍 proposal-only，但精确冲突没有结构变更，因此三种 cache 模式均可以安全关闭当前分支；不能再要求含真实冲突的新 Legacy 用例搜索统计与全关完全相同。
+- 统计增加 `RPR opposite pairs` / `RPR conflicts`；proposals、revalidations 现在同时包括删除和冲突候选，commits/removed rows 仍只计删行。未增加预算开关；重建与桶内比较仍可能出现较高开销，本关不宣称所有大数据成本线性化。
+
+#### 验证范围
+
+扩展 `rpr-test`：保留原同向链、负文字/正比例、helper overlay 阻断、live Reason、rollback、EqualityGroup 和 ablation。原“同 support 不同系数”的用例现在应分到不同 hash，不再故意制造同桶；仍验证不错误判等。新增：两种行顺序、混合极性、相容区间、两界相遇、单等式奇数/GCD 冲突、双方等价 overlay（含非整除 RHS）、inactive 过滤、非根原生等式 Reason、父/兄弟状态恢复、总系数超过 Int64 的例子，以及 `4x1+4~x2+4x3+7x4+7~x5=9` 的 subset-sum 空洞反例。后者实际无模型，但界相遇不能由本规则直接判冲突。
+
+新增 `run_rpr_opposite.py` / CTest `revision_rpr_opposite`，复用现有独立 OPB 穷举 oracle。固定用例覆盖三种 cache、仅 RPR/全部规则、根冲突直接终止（无决策、无 overlay 改写）、非根冲突仍保留 32 个模型、独立组件乘积 96、显式 score-file 控制的嵌套决策与组件恢复（352）；32 个固定 seed 的可满足一般系数/负系数/正负文字/比例/行重排区间另比较全关、仅 RPR、全开计数。真实主流程的 `RPR conflicts == simplification conflict > 0` 是必要断言，不以手工调用 closeBranch 替代集成触发。
+
+#### 当轮发现的原生搜索缺陷（历史，已由 17.13 修复）
+
+以下为 17.12 当轮的发现与临时测试边界，保留用于追溯；当前状态、默认回跳回归与解除避让见 17.13。
+
+1. `tests/inprocessing/cases/rpr_opposite_root.opb` 是 5 变量的 UNSAT 例子。Release 下 `build-lp/pbmc -no-td -mode=0 -vs=0 -no-inprocess <该文件>` 在 5 秒诊断期限内未结束；同例仅 RPR + residual 立即返回 exact MC=0，RPR conflicts=1。源码 `analyzePBMC2` 失败后 `count_main` 调用 `bjResolve(0)`，却不附着任何排除该搜索的约束，存在重复根重启路径。
+2. `tests/inprocessing/cases/rpr_opposite_guarded.opb` 实际有 32 个模型。Debug + sanitizer、`-no-td -mode=0 -vs=0 -no-inprocess` 默认回跳配置触发 `roundingsat/Solver.cpp:477` 的 `!constraint->hasNegativeSlack(getLevel())` 附着断言；同例增加 `-no-bj` 得 32，仅 RPR 保持默认回跳配置也得 32 且实际触发新冲突入口。该失败在关闭 RPR 时仍复现，不是 sanitizer 检测出新 RPR 越界。
+
+本轮没有关闭断言或改写这些原生分析/选择性学习/附着路径。测试不接受超时作为 PASS，也没有让错误基线充当计数 oracle：可满足实例的全关对照显式采用 **`-no-bj`**，仅 RPR/全开仍使用默认回跳；固定 UNSAT 直接以独立穷举为 oracle，验证仅 RPR/全开，而不运行已知会重复重启的全关搜索。随机区间明确仅选可满足样本。此处是公开的覆盖边界，不得据本关的 PASS 声称默认原生 UNSAT/回跳已修复。
+
+**限定范围验收（PASS）**：普通非 GLPK Release **34/34**（3.89 秒）、本地静态 GLPK Release **40/40**（4.37 秒）、GLPK Debug + ASan/UBSan **40/40**（43.78 秒）。上述含本节明确的原生对照配置与样本边界；两个原生缺陷仍 OPEN。sanitizer 沿用 `/tmp/pbmc-v12-asan` 及 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不包含 LeakSanitizer。日志 `/tmp/pbmc-opposite-{default,lp,asan}-tests.log`；`core/{Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 逐字节一致，`git diff --check` 通过。没有新增消融、修改 cache/原生回跳协议或创建 git 提交，也未宣称大数据性能提升。
+
+**建议下一关**：先独立审计和修复这两个原生冲突处理问题，再做根特征/Adaptive K。核实 `analyzePBMC2` 失败的确切语义、Sim_Level/Pos 与真实恢复层的关系、`limlevel`/已有分支计数保护，以及附着前冲突/断言状态；以以上固定 repro 和独立 oracle 验收，不简单把所有失败都当根 UNSAT 或无证明地给任意组件写 0。本轮仍未实现 K/DHP-P，也未清理旧加权/投影代码。
+
+### 17.13 原生冲突重启与学习约束附着修复（2026-12-01）
+
+**范围**：修复 17.12 的两个默认搜索故障，不新增简化规则、消融编号、CDCL 框架或 cache 协议；RoundingSat 库与断言保持不变。改动集中在 `Counter.cc/.h` 的现有原生冲突控制流，继续使用原 `Decision/backtrack/bjResolve/limlevel`。
+
+#### 根因与修复
+
+1. **分析失败后的无进展重启**：`analyzePBMC2()` 返回 false 表示没有生成可供当前选择性学习路径附着的约束，不能将这个 bool 当作重新搜索同一状态的进展。原代码直接 `bjResolve(0)` 却不记录阻塞约束，UNSAT 例会反复访问。现在依据已经实际发生的 native conflict，仅将当前分支贡献置为 0 并调用原 `backtrack()`；不把整个根公式或其他组件无证明地判 0。EXIT/RESOLVED/GO_TO_NEXT_COMP 仍由主循环原有尾部处理，保留另一分支和组件乘积。
+2. **断言层与计数保护层冲突**：学习约束计算出的 `bk_level` 可能小于 `limlevel`。原代码实际跳到 `max(bk_level,limlevel)`，该较高层仍可能使学习约束冲突，无法调用 RoundingSat `attachConstraint()`。`ResolveWithoutLit()` 现在要求 `bk_level>=limlevel` 才考虑原选择性回跳；不满足则复用原有顺序回溯分支，保留已完成的兄弟分支计数。这是保守拒绝一次不安全的学习/回跳机会，不是全局关闭回跳，也不跳过计数保护层。
+3. **实际状态规范化**：移除 `count_main()` 中针对模拟 `Sim_Level/sim_Pos` 的学习行 weakening/postProcess；在合法真实回跳完成后，沿用 RoundingSat `processLearnedStack()` 的次序，用实际 `Level/Pos` 做 weakening/postProcess 再附着。附着前若真实状态仍有负 slack，Release 也显式抛出错误，不让关闭断言后的构建静默接受非法约束；tautology 按原生模式跳过附着。
+4. **统计**：新增 `analysis fallbacks` / `nanalysis_fallbacks`，专门统计分析失败后的顺序回退。它不再计入实际 backjumps；原有 with-lit/without-lit/SAT fallback 回跳计数与普通 chronological backs 保留。没有改动简化预算或 cache 数学 key。
+
+**计数/恢复合同**：成功且不违反 limlevel 的选择性学习继续工作；原 `backjump_without_lit.opb` 的真实 without-lit 回跳覆盖仍须通过。失败或被保护层阻止的机会仅退回已有的 native 顺序求和路径，不伪造 asserting literal/Reason，不附着冲突中的行。overlay、EqualityGroup、Reason 生命周期、cache pollution 与模板引用仍由原恢复代码维护。本关并不保证消除分析失败，失败时可能需要更多顺序搜索；只修复无进展循环和非法附着，不宣称性能提升。
+
+#### 验证与撤销避让
+
+- 扩展 `conflict-test`：先完成守卫的可满足分支并获得 32，再在另一个分支实际触发原生冲突分析；核实学到全局单位 `~x1`、断言层为 0、计数保护层为 1、当前层为 3。验证 `ResolveWithoutLit()` 不跳到仍冲突的层 1、不附着该约束，而是保留搜索栈并转到当前层另一分支。不是用人为约束代替真实分析结果。
+- 新增 `run_native_conflict.py` / CTest `revision_native_conflict`。固定包含两个原 repro、原真实回跳例、独立组件、等式、乘积 96、嵌套 352、有已完成组件/自由因子的 3–7 变量 UNSAT 族及 subset-sum 空洞。逐例比较独立穷举，默认不使用 RPR 来代替原生路径；根 repro 要求实际命中 `analysis fallbacks` 且真实 backjumps=0。
+- 每例比较原生默认回跳、原生 no-bj、原生阈值 0.99、三种 cache 的简化全关，以及 residual 全开默认/no-bj。64 个固定 seed 的一般系数/负文字/`>=/<=/=` 随机例不筛除 UNSAT 或平凡例，并分别记录 SAT/UNSAT 数量。调用有独立超时，超时/异常/计数不符均失败。
+- `run_rpr_opposite.py` 已撤销 17.12 的全部临时避让：固定 UNSAT 也运行全关基线；全关基线恢复默认回跳，不再自动追加 `-no-bj`；随机区间不再筛掉 UNSAT。仅 RPR、全关、全开以及三种 cache 均与独立 oracle 比较。未新增启动开关或修改默认回跳配置。
+
+**验收（PASS）**：普通非 GLPK Release **35/35**（5.45 秒）、本地静态 GLPK Release **41/41**（6.05 秒）、GLPK Debug + ASan/UBSan **41/41**（68.40 秒）。native 随机集为 **SAT=20 / UNSAT=44**；原两个 repro 在默认原生配置下分别得到 **0 / 32**，不再超时或触发附着断言。真实断言层/保护层的专项单测在三种构建中另行重编译复验；原 without-lit 真回跳覆盖仍通过。sanitizer 使用 `/tmp/pbmc-v12-asan` 与 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不含 LeakSanitizer。日志 `/tmp/pbmc-native-{default,lp,asan}-tests.log`，详细 native 统计见 `/tmp/pbmc-native-focused-tests.log`。`core/{Counter.cc,Counter.h}` 与 `pbmc-mod/core` 同步，`git diff --check` 通过；没有修改 RoundingSat 库/默认回跳选项、引入新消融或创建 git 提交。上述关闭的是两个已复现缺陷，不代表对任意输入的形式化正确性或大数据性能证明。
+
+**本关结束时的下一步（已由 17.14 接续）**：根输入特征采集；本关修复没有混入 K、DHP-P 或旧计数模式删除。
+
+### 17.14 根输入特征采集（2026-12-01）
+
+**范围**：只完成 17.5 第一步，不计算 Jaccard/K、不改变任何简化路径或预算，不调整精确 MC 的自由变量归属。新增短结构 `RootStats` 归于现有 `Instance.h/.cc`，`PBInstance::root` 持有快照；不是独立简化技术，不增加消融或新的简化源码文件。
+
+#### 采集位置与定义
+
+`PBInstance::load()` 在一条原始行完成语法解析后、删显式零项/转换 <=/编号/根推理/等式展开之前调用 `root.add()`。所以已经成为常量、被前端删去的行也计入原始 m；原等式只计一条。等式两个附着方向、learned row、递归 overlay 都不进入此快照。
+
+- declared vars/rows：头部声明的 n/m，单独保存，不用头部 m 代替实际行数；不因此改变模型计数。
+- parsed vars：在原语法项中出现过的不同变量 ID，包含仅显式零项或随后净抵消的变量。
+- active vars：至少在一条原行的仿射展开中具有非零净系数的变量数；这是输入支持统计，不是搜索中的未赋值变量数。
+- input terms：原始项数，含重复变量与显式零系数项。nonzeros/nnz：各原行精确净支持大小之和；同一变量一行只计一次。
+- 对 `a*~x=a-a*x` 按有符号变量系数合并，GMP 精确相加，净零项不计支持；只做临时统计，不重写解析行。系数中间和超 Int64 但最终抵消的情况也不会使统计溢出，这不等价于放宽求解器原有整数范围合同。
+- empty supports：净支持为空的源行数，不代表恒真；仍可能是无解常量行。
+- max support：最大原行净支持大小。变量度按“该变量出现在几条原行的非零净支持中”计，max degree 为最大值。
+- mean degree=`nnz/parsed_vars`，density=`nnz/(parsed_vars*parsed_rows)`；空分母取 0。这里分母明确使用实际语法变量，不是声明变量或 active vars；不能拿这两个统计直接替代 K 的最终 n0 口径。
+
+#### 成本与生命周期
+
+采集只增加一个固定大小的元数据对象；跨行 degree map 只在解析期存在，每行一个临时净系数 map，没有复制 m×n 矩阵或完整支持表。采集工作量随原始项数增长，临时额外空间按不同输入变量与最大行不同变量数增长（另有 GMP/哈希容器分配开销）。
+
+原 `PBInstance::clauses` 保留未根推理的源行，后续构造有预算的 Jaccard 数据可读取该已有数据与 source ID；零项被移除的空行可能不在 clauses 中，未来重建须按 `root.rows` 和 source ID 保留其空支持位置，不能把保留下来的 clauses.size() 当原始 m。原 metadata 数值不随 renumber、根 UP、CS/SC、删除或回跳重算。
+
+MC 输出增加独立 `[Root input]` 块，预处理已经解出的实例也能输出，不要求 ComponentManager 先初始化。`feature seconds` 是逐行采集主体的 wall-clock 累计，不是总解析时间或严格附加开销测量；`feature bytes` 是 `sizeof(RootStats)`，不含临时容器/GMP/allocator/RSS；`feature entries` 是临时 degree map 与该行净系数 map 的同时条目数峰值，不是字节数。当前典型构建固定对象为 96 字节。未把这些指标冒充全实例内存或性能收益。
+
+#### 测试
+
+- `root-input-test` / `revision_root_input_unit`：声明 m 与实际 m 不一致、重复/正负文字抵消、显式零项、等式单计、常量真假行、空分母、Int64 以上的中间系数和抵消、根预处理后快照不变，以及原解析行未被统计过程修改。
+- 45000 行、5 变量、225000 项的合成输入验证大 m 下统计精确，临时 map 同时条目峰值仍为 10；不是构造全部行对。一次本机 Release 专项测得采集主体约 0.0135 秒、整个单测约 0.08 秒；这是合成输入单次记录，不是 PB 数据集标定。
+- 新增 `run_root_input.py` / `revision_root_input`，用独立 Python OPB 解析与任意精度整数合并生成特征 oracle，逐字段核对输出，并同时比较独立穷举 MC。覆盖 >=/<=/=、原等式与两方向、实际原生/RPR 冲突、头部冗余变量和声明行数误差、零约束/零变量、前端已解、三种 cache 与关闭简化。快照与结果必须在不同运行模式间一致。
+
+**验收（PASS）**：普通非 GLPK Release **37/37**（4.81 秒）、本地静态 GLPK Release **43/43**（5.62 秒）、GLPK Debug + ASan/UBSan **43/43**（57.62 秒）。含 root 原输入单测/独立字段与计数 oracle，以及此前原生冲突、三种 cache、预算/dirty、SC/RPR 与 LP 回归。sanitizer 使用 `/tmp/pbmc-v12-asan`，`ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，未启用 LeakSanitizer。日志 `/tmp/pbmc-root-{default,lp,asan}-tests.log`，合成输入指标见 `/tmp/pbmc-root-focused.log`。`core/{Instance.h,Instance.cc,Counter.cc}` 与 `pbmc-mod/core` 同步，`git diff --check` 通过；未创建 git 提交。没有计算 Jaccard/K、调整技术额度或宣称数据集性能收益。
+
+#### 本轮对候选额度的再确认
+
+用户询问后重新对比了 EDPLLSim `linear_constraint.cc::boundStrengtheningLP/redundancyDetectionLP`：前者遍历全部变量，后者遍历全部目标行；未设置 PBMC 现有的 16/8 个目标、64 个局部变量等显式截断。PBMC 的这些值是工程策略，不是迁移自 EDPLLSim 的数学规则或精确计数安全要求，尚未证明其对目标 PB 数据集的总耗时有利。
+
+- BICP 当前按组件顺序处理未赋值候选，一次访问最多累计 32 次候选处理，不是已经筛出最有价值的 32 个不同变量；产生正式蕴含会提前返回，额度不足可少于 32。没有跨调用遍历游标，重入时可能再次处理并计费同一变量，因此不能保证同一节点最终覆盖所有变量；不得把预算执行称为整组件完整探测。
+- SC 的 Top-8 是每个目标行最多保留 8 个 helper 候选，每次证明仍是目标+单 helper；128 是一次访问中实际目标/helper 配对的累计次数，不是目标行数。Jaccard 只是筛选，不保证最相关候选一定能缩系数，也可能漏掉第 9 条有用行。
+- LP 的“目标数”限制不等于模型只含这些约束：当前模型/精确证明仍按各规则合同收集其余适用行。遍历目标的截断可以漏推导/漏冗余；64 变量门槛会使大组件直接退出，尤其需在正式 K 调度前与“大组件尝试 LP”的设计对齐。
+- work 是算法定义的操作记账，不是统一时间：BICP 取 RoundingSat deterministic 统计差；SC/RSR 用候选/系数扫描等；RUP 主要计输入/复验，尚未覆盖整个传播成本。数值相同的 200000 不能跨技术当作同样的 CPU 成本。
+- 后续应保留不截断目标遍历的参考配置，与预算配置比较规则收益、总时间和缓存/分解效果；二者都必须保留精确检查、数值安全、Reason/undo 和 UNKNOWN 处理。暂不据此新增一批开关，也不在本轮根特征验收中改限额或实现 K。
+
+**本关结束时的下一步**：先统一不截断参考路径与预算版的实验口径，再接 17.5 的有预算根 Jaccard/K；现有固定额度仍待标定，不能因功能验收通过就当作最终性能方案。用户随后特别关注精确复核的额外成本，因此先由 17.15 补齐测量，不先删除复核或调整额度。
+
+### 17.15 LP 求解与精确复核的分项 CPU 计时（2026-12-02）
+
+**范围**：只补测量，不修改 SB-LP/SC-LP/RIR-LP 的数学规则、数值安全、候选选择、预算或提交条件。共享短计时器 `SimpClock` 替换三处重复的局部计时器，同时在现有 `optimize()`、`exactCheck()` 中累加分项；没有增加命名空间、独立计时框架、简化技术或消融编号。字段沿用 `SimpStats`，生产源码同步到 `pbmc-mod/core`。
+
+对每种 LP，保留原有 `time` 总时间，并输出以下 CPU 秒数：
+
+| 输出后缀（前缀为 SB-LP / SC-LP / RIR-LP） | 统计范围 |
+| --- | --- |
+| `GLPK time` | `optimize()` 内 simplex、intopt 和状态处理；不含外部矩阵构建 |
+| `exact time` | 整次 `exactCheck()`，含隔离求解器构建、输入加载、内部求解、销毁及全局状态恢复 |
+| `exact solve time` | `exactCheck()` 内各次 `proof.solve()` 的累计调用时间，是 `exact time` 的子集 |
+| `exact overhead time` | `exact time - exact solve time`，包括输入加载时的根传播等，不等于纯构造时间 |
+| `other time` | 总时间减去 GLPK 和 exact；包括残余收集、GLPK 建模、外部证明查询准备、复验/提交及清理等 |
+
+因此总时间约为 `GLPK + exact + other`，而 `exact ≈ solve + overhead`；不能把这五项全部相加。差值输出对极小的舍入误差截为 0。原总时间仍保留 6 位小数以兼容既有输出，新增项为 9 位；CPU 时钟分辨率可能使极短项为 0，9 位打印不代表纳秒测量精度。这不是墙钟时间、硬截止期限或“零开销”监控；已有配额门之前的少量检查仍不纳入原技术总计时。异常退出也由析构计时，不因 proof 超时漏计已执行工作。
+
+**测试**：新增 `run_lp_time.py` / CTest `revision_lp_time`，三种 LP 各自单开，在 legacy/bypass/residual 模式验证独立穷举 MC、实际 MIP/精确复核/成功证明路径及嵌套时间关系；另覆盖全部消融关闭和未编译 GLPK 时分项为 0。扩展三个 LP C++ 数值拒绝测试，确认超出 double 安全整数范围时不启动 GLPK 或 exact checker，分项保持 0；总时间允许包含前置的数值检查工作。测试不强求微小耗时大于 0，不把有限小例当作性能标定。
+
+**验收（PASS）**：普通非 GLPK Release **38/38**（8.33 秒）、本地静态 GLPK Release **44/44**（11.15 秒）、GLPK Debug + ASan/UBSan **44/44**（109.50 秒）。包含新增分项计时检查及既有 Reason/等式/overlay/三种 cache/冲突回跳/独立 MC oracle 回归。这些是并行构建与测试环境下的小回归耗时，不能据此比较算法快慢或宣称性能提升。sanitizer 沿用 `/tmp/pbmc-v12-asan`，环境为 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不包含 LeakSanitizer。日志 `/tmp/pbmc-lp-time-{default,lp,asan}-tests.log`；`core/{simplify.h,simplify.cc,Counter.cc}` 与 `pbmc-mod/core` 逐字节一致，`git diff --check` 通过。算法规则、精确检查与原预算均保持不变，没有创建 git 提交。
+
+**下一步**：用这些计时在代表性 PB 实例上区分 GLPK 求解、精确求解、重复建模/加载的成本，再确定是否值得复用 checker 或改进证明方式；同时落实不截断目标遍历参考配置与预算配置的公平对比。没有证据前，不用单纯增加 EPS 替代精确安全，也不声称 32/8/64 等额度最优。完成实验口径后再接 17.5 的根 Jaccard/K，不直接跳到 DHP-P。
+
+### 17.16 LP 完整目标遍历参考模式与配对测量（2026-12-02）
+
+**范围**：先只比较三种 LP，不调整 BICP、SC、RSR、RUP 的额度或 Adaptive K。新增一个默认关闭的实验参数 `-lp-full`，共享用于 SB-LP/SC-LP/RIR-LP；不是新的简化技术，各技术仍由唯一的 `-ablation` 机制控制。省略该参数或使用 `-no-lp-full` 继续走原预算配置；启用要求 GLPK 构建、`-inprocess`、普通精确 MC、关闭 d-DNNF，不符合时显式报错，不能静默忽略。
+
+#### 参考模式合同
+
+- 不再以 16/8 个目标、32/8 次 MIP、SC-LP 32 个目标项、50000 输入、200000 累计 work 或 64 局部变量截断这三种 LP。沿用 `SimpBudget::left(..., full)` 返回参考额度，不复制另一套规则。其余规则调用仍使用原默认预算。
+- 每次 GLPK simplex/intopt 的 50 ms、隔离 checker 的 0.05 秒、原有实例限制和 UNKNOWN 处理均保留；收集/建模/销毁不受这些调用内时限严格包住。参考运行可能很昂贵，批量实验另设进程墙钟超时。
+- 数值范围与近整数检查、精确反向查询、排除目标避免自证、有效前提复验、Reason、等式双向事务、overlay/undo/cache 协议不放宽。新增 GLPK 4.65 模型维度预检（行/列各不超过 100000000、nnz 不超过 500000000），不符合时安全跳过 LP，不触发其 `xerror()` 或窄整数转换。这是外部库接口边界，不是可调的目标预算。
+- 成功推导或结构提交仍立即返回主循环，重新传播/收集，不批量提交。单次超时/未证明、Legacy proposal-only、缺少合法 helper 等仍可能使参考路径未完成所有机会；不得把 full 宣称为无时限 Full Backbone、完整 SC 证明空间或理论不动点。没有数学提交的 UNKNOWN 不能变成分支计数 0。
+- 输出 `LP scan = budget/full`；根预处理已完成计数时可能没有递归统计块，这不代表执行过 LP。现有分项计时及所有计数器保留。
+
+#### 修复发现的 SC-LP 提前停止
+
+原 `sclp()` 把 `rows.size()>max_targets` 记入同一个 `budget`，然后在每行末尾 `if(budget) break`；目标超过 8 条时，即使尚有工作额度也只能扫描第一条。现在用 `truncated` 仅记录尾部有未遍历目标，实际工作/证明停止另由 `budget` 处理，结束时合并报告 BUDGET。参考模式下某个 exact 查询 UNKNOWN 不再直接阻止随后目标的扫描，但仍记录受限结果。未改变数学候选或默认额度；这是纠正额度使用，不是宣布取消预算。
+
+#### 配对脚本与验收口径
+
+新增 `scripts/compare_lp.py`，显式传入实例，不自动挑选/筛除困难样本。每个实例、每次重复均运行“全关基线 + 各指定 LP 的预算/参考配置”；固定 MC、VS=0、关闭 TD、相同 cache，串行运行，奇偶重复反转配置顺序。可用 `--rules all` 比较完整框架下的 LP 配置；其中非 LP 预算仍相同。默认每次进程墙钟期限 5 秒、重复 3 次。
+
+JSON 记录二进制/输入 SHA256、完整命令、每次墙钟耗时、原始输出、原生/简化/cache/LP 分项统计、`ok/timeout/error`、完成计数（精确十进制字符串）及每组完成数/超时数/错误数。只对完成运行统计中位数，字段特意命名为 `median_completed_wall_seconds`；存在超时时不能用该中位数给全部样本排名。仅有超时的组没有计数，也不能填 0、报告通过或推断算法快慢。完成结果相互不符或进程错误时脚本返回失败，同时保留报告。大实例的相互一致只标记 `agreement-only`，不是独立正确性证明。输出报告必须使用新路径，避免覆盖输入、求解器或已有报告。
+
+示例（报告路径须尚不存在）：
+
+```sh
+python3 scripts/compare_lp.py --solver build-lp/pbmc --repeat 3 --timeout 5 \
+  --output /tmp/pbmc-lp-comparison-new.json \
+  benchmarks/opb/knapsack/k-dim-knapsack-bench-131-65-11.opb
+```
+
+测试扩展了三种 LP 的原有 C++ 单测：SB-LP 单次 17 目标/34 MIP 并验证同节点再次调用不被旧累计额度截断，另用 66 变量公式实际完成精确 checker 并提交原生蕴含；SC-LP/RIR-LP 的 66 变量、65 条非冗余星形行分别扫描 65 目标/130 MIP 和 65 目标/65 MIP；默认 SC-LP 的 9 行例明确要求扫描前 8 行、16 项、16 MIP。三种 LP 在参考模式仍拒绝不精确 double 输入及未证明的 overlay 候选。新增 `run_lp_full.py` / CTest `revision_lp_full`，覆盖仅启用各 LP、三种 cache、全开随机/等式的独立穷举、全关消融、非法模式与未编译 GLPK 的拒绝。报告语义另检查计数不一致、全超时，以及模拟“超时/非零退出但已打印计数”和“零退出未打印计数”，均不得作为完成结果。
+
+#### 修复后的数据试跑
+
+正式本轮报告为 `/tmp/pbmc-lp-compare-20261202-b.json`，摘要 `/tmp/pbmc-lp-compare-20261202-b.log`。在三个数据目录各选声明 n 最接近 15/65 的一个实例，同距离按声明 m 较小者优先，共 6 例；这是透明的分层小试跑，并非随机抽样或整个 PB 数据集的代表性证明。每组重复 2 次、每次进程墙钟期限 2 秒、residual cache、各 LP 单开，计时期间没有并行构建/回归进程。全关基线也同样计时。首次 `/tmp/pbmc-lp-compare-20261202-a.*` 使用修复前的 SC-LP 调度，只保留作问题追溯，不作最终比较。
+
+- 总计 **84 次运行：56 次完成、28 次超时、0 次错误**。4 个实例所有配置完成且计数一致；另 2 例（auction-950 的 65 变量例、random-er-graph-15 的 65 变量例）连全关基线也都在 2 秒内未完成，不能据此比较快慢或声明验证通过。
+- 三个 15 变量实例另用独立 `mc_oracle.py` 穷举，得到 auction-596=**21369**、knapsack-967=**7**、small-world-113=**16870**；各自 14 次完成结果均一致。65 变量 knapsack-131 的完成结果均为 **976**，这里仍只有配置相互一致的证据，不冒充独立穷举验收。
+
+以下为全部重复均完成的配置的**进程墙钟中位数（秒）**，包含启动/根预处理/整次计数，不是单个 LP 调用的时间：
+
+| 实例 | 单开技术 | 预算 | 完整目标遍历 |
+| --- | --- | ---: | ---: |
+| knapsack-131（65 变量，11 行） | SB-LP | 0.130 | 0.192 |
+| knapsack-131 | SC-LP | 0.087 | 0.665 |
+| knapsack-131 | RIR-LP | 0.039 | 0.036 |
+| small-world-113（15 变量，121 行） | SC-LP | 0.188 | 0.983 |
+
+在 knapsack-131 的第 0 次 SC-LP 完整扫描中，GLPK CPU 时间 **0.461857 秒**、整个 exact checker **0.012599 秒**（其中 solve **0.004695 秒**）；MIP=33453、提交=126，预算版 MIP=7977、提交=0。额外简化在这次实例上没有抵消扫描成本。small-world-113 的对应完整运行 GLPK **0.787405 秒**、exact **0.019676 秒**；全程提交 241 次，而预算版是 242 次，说明搜索轨迹变化后“完整扫描必然让整次运行的提交数更多”也不成立。SB-LP 的 knapsack-131 两配置均没有 exact 查询，扩大遍历后仍更慢。这里的 CPU 分项来自一次运行，与上表的墙钟中位数不能直接相加。
+
+**结论边界**：这些样本尚不支持把精确复核视为主要瓶颈或立即做 checker 重用；可见的主要额外成本在 GLPK/MIP 扫描，且毫秒级差异及两次重复不足以证明 RIR-LP 的微小差异。默认额度继续保留，不把它们宣布为最优；也不能把 2 秒试跑的超时当最终不可解结论。当前不调整 EPS、不删除 exact checker、不按此小样本自动选技术。
+
+#### 本轮验收（PASS）
+
+普通非 GLPK Release **39/39**（8.33 秒）、本地静态 GLPK Release **45/45**（11.54 秒）、GLPK Debug + ASan/UBSan **45/45**（112.20 秒）。末增补的 66 变量 SB-LP 精确推导用例和报告错误语义又在 Release/sanitizer 专项复验通过；原有 Reason/等式/回溯/三 cache 与独立计数覆盖保留。sanitizer 使用 `/tmp/pbmc-v12-asan`，`ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，未启用 LeakSanitizer。完整日志 `/tmp/pbmc-lp-full-{default,lp,asan}-tests.log`，66 变量补测日志 `/tmp/pbmc-lp-full-wide-asan-tests.log`。上述回归耗时不是性能基准；性能试跑与回归分开运行。`core/{Config.h,Config.cc,Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 同步，`git diff --check` 通过；没有创建 git 提交。
+
+**下一步**：当前证据不支持优先重写 checker，继续 17.5 的根 Jaccard/K，先做有明确输入口径与预算/完成标记的统计，不直接启用三阶段自动选路。保留后续 checker 重用/可靠便宜证书的独立优化方向，不能只因担心额外复核就移除安全条件。PB 数据上的额度与调度还需要更大样本和足够时限标定；非 LP 的参考扫描尚未实现，本关不是最终默认配置选择。
+
+### 17.17 根 Jaccard/K 的精确、有预算诊断（2026-12-02）
+
+**范围**：只计算统计，不按 K 选择 Non-LP/LP，不增加策略/技术开关或修改现有额度。`-inprocess` 的普通 MC、非 d-DNNF 输入在 `PBcounter::load()` 解析结束后、根预处理之前计算一次；关闭框架时不计算、不打印。`RootK` 是 `simplify.h` 中的短数据结构，`compute()/print()` 实现在 `simplify.cc`，结果由 `PBcounter::root_k` 持有。沿用现有 `SimpClock`，没有新建 Policy 类、namespace 或算法文件。
+
+#### 冻结口径与精确算术
+
+- `n0=root.vars`：实际在原输入语法中出现过的不同变量 ID 数，包含零项或抵消项中的变量；不是头部声明数，也不是净支持中的 active vars。声明变量、实际变量、活动变量继续分别输出。当前只冻结这个参照口径，并未据此验证最终阶段选路效果；不改变完整 MC 的自由变量记账。
+- `m0=root.rows`：实际解析的原行数，包括空行、恒真/冲突常量行，原等式只计一行；不用声明 m 或附着后的方向数。
+- 对 `PBInstance::clauses` 做一次受预算约束的临时仿射净系数合并，使用 GMP 整数处理 `a*~x=a-a*x` 与重复项，不重写原行。<= 的统一取负不改变支持；显式零项已被前端移除也不改变净支持。
+- 前端未存入 clauses 的空行无需实际占位，因为它们的全部 Jaccard 贡献均为 0；但仍通过 `root.rows` 进入总行对分母。已存储但净抵消为空的行也跳过临时索引。零并集约定 J=0，不把它算作两行完全相似。
+- `P=m0*(m0-1)/2`、每对交并比、总和与 `Jreg=sum/(P+1)` 全部使用 GMP 整数/有理数。每个比值显式 canonicalize，不拿 double 代替计算或半整数舍入；K 按精确 `floor(n0*(1-Jreg)+1/2)` 再 clip。n0=0 得 0，m0<=1 得 n0。
+- RootK 不读 learned、trail 或 overlay，也不进入缓存 key。任何 K 值都不是 SAT/UNSAT 证明；模型数与数学改写规则不受它影响。
+
+#### 稀疏计算与生命周期
+
+临时只保存非空净支持，以及 `variable → 非空行索引` 的 occurrence。按目标行，枚举每个变量所关联的较早行，用本行的临时交集计数 map 合并重复命中的同一个行对，再按交并比累加；每对只加一次。没有交集的行对贡献为 0，不逐对扫描，但仍计入 P。不是 m×n 稠密 bitset、全局 m² pair 表或抽样均值。
+
+此处不能直接复用 ComponentManager/SC 的 frozen occurrence：根原输入快照早于编号、根推理和等式展开，支持口径与搜索期索引不同。临时表只在这次 compute 中存在并释放，不持久复制 SC/DHP-P 的搜索图。root.max_degree<2、零 nnz 或原行数不足两条时可直接精确得 Jreg=0，不因 P 大就强制退回。
+
+#### 预算与输出合同
+
+默认工程预算为 **200000 work、200000 临时逻辑条目、累加有理数的分子/分母各 32768 bit**。当前不新增 CLI 调参；C++ 单测可传小额预算验证边界。这些值仍待 PB 实验，不是数学规则或最优参数。
+
+- work 计输入项处理、净系数 map 遍历、支持/关联处理、较早行的 incidence 访问和每个非零行对的有理数累加；不等于秒数，也不是按 bigint 位运算次数细计。
+- 解析快照已经给出原项数和最大变量度；原项数超过 work 或 `choose(max_degree,2)>work` 时，扫描前直接报告预算不足，避免高频变量先产生平方候选再退出。预检自身及已有根解析成本不计入 work，因此这种退出可以 work=0。
+- 临时条目统计净系数项、支持项/行、occurrence 的变量项/行关联和本行交集 map 项的同时存活数峰值；在插入前检查，净系数使用后清空再复用额度。不是字节上限，不含 bucket、vector capacity、allocator、GMP 临时空间或整个实例 RSS。
+- 有理数位数在每次累加后检查，最后一次操作可能越过阈值后才退出；它不把 GMP 调用变成可硬中断操作。计算成本也包含构建、精确加法和析构，因此这些不是严格墙钟/内存字节上限。
+- 状态为 `off/complete/budget`；重复调用同一个已经计算过的 RootK 会显式拒绝。BUDGET 不发布部分和或近似 K，打印 `Root K Jreg = unavailable`、`Root K value = unavailable`；内部零字段也不得被未来策略当成有效 K。无论状态如何，当前选路始终保持原行为，输出 `Root K policy = unchanged`。
+- 输出 n0/m0、精确 P、已完成非零行对数、work、条目峰值和 CPU 秒；预算中的行对数只是已处理数量，不是估计均值。Root K CPU 秒复用 `Glucose::cpuTime()`，与 Root input 的 feature wall 秒不是同一口径，时钟分辨率可能使短调用为 0。根预处理已经直接计数结束时也保留这份诊断。
+
+#### 验证与停止点
+
+新增 `root-k-test` / `revision_root_k_unit`：手算 4 变量三行 Jreg=1/4、K=3；相同支持和恰好半整数的 half-up；不交支持、n0=0、声明数/实际数不同、零项/净抵消、空原行和等式单计；中间系数和超 Int64 仍精确；非既约交并比；work/条目/有理数三类中途退出不发布部分 K；高频变量提前拒绝；70000 空行的 P 超 Int32；另以构造元数据验证 m=UINT64_MAX 时的任意精度 P 计算。最后一项是公式算术测试，不冒充实际加载了这么多行。
+
+新增 `run_root_k.py` / `revision_root_k`，用独立 OPB 解析 + Python Fraction 的全行对公式同时核对 n0/m0/P/Jreg/K；固定与随机 >=/<=/=、重复/互补文字、零项及大小声明差异，比较三种 cache、全关/全开与关闭框架的独立穷举 MC。预算例用 700 条重复行验证输出 unavailable 且计数仍为 3，不用大规模穷举代替预算退出。既有 Reason、overlay、回跳、LP 和缓存回归保持。
+
+`root-k-test <一个或多个 OPB 路径>` 可只加载原输入并输出真实统计/RootK，不运行搜索；此入口仅属于测试程序，不是新增计数模式，其结果不能宣称 MC 已验证。用于检查大 m 时的状态、成本与预算退回。
+
+#### 真实数据的统计检查
+
+在完整回归及补测结束后，单独执行 `build-lp/root-k-test` 检查上轮 6 例，并额外加入本地 graph 中原行数最大的 `ba-random-graph-30.mtx.opb`；没有并行构建/回归。日志 `/tmp/pbmc-root-k-inputs.log`。此处不运行模型计数、不声称数据集整体代表性。
+
+| 实例缩写 | 实际语法 n0 | 实际 m0 | 状态 / K | work |
+| --- | ---: | ---: | --- | ---: |
+| auction-596 | 15 | 1 | complete / 15 | 0 |
+| auction-950 | 65 | 3 | complete / 51 | 460 |
+| knapsack-967 | 15 | 5 | complete / 6 | 339 |
+| knapsack-131 | 65 | 11 | complete / 48 | 2128 |
+| small-world-113 | 15 | 121 | complete / 10 | 39778 |
+| random-er-graph-15 | 65 | 577 | budget / unavailable | 200000 |
+| ba-random-graph-30 | 298 | 44552 | budget / unavailable | 0 |
+
+5 个完成快照又用独立 Python Fraction 全行对公式核对 n0/m0/P/Jreg/K，全部一致；这只验证特征公式，不是 65 变量实例的独立 MC 验证。small-world-113 一次本机 Root K CPU 约 0.001579 秒、峰值逻辑条目 2128；577 行例约 0.009681 秒、条目 10328，在 work=200000 中途退出且不暴露部分和。单次短调用可能打印 0，不把该值当作零开销证明。
+
+最大行数例的总行对 **992418076**，实际原始项 **5103184**、最大度 **22111**；两项预检都超过当前 work 额度，因此不创建新的支持/关联表即退出，work/entries 均为 0。其 Root K CPU 一次约 0.000003 秒，仅是这次预检成本；绝不包含原输入解析和已有 RootStats 采集，更不是整实例总时间。头部声明变量与实际语法变量可不同，本例实际出现 298 个变量，不能用声明数偷偷替换 n0。该结果同时说明：不能要求每个 PB 实例都完成原公式 K，阶段策略必须接受明确的预算退回。
+
+#### 本轮验收（PASS）
+
+普通非 GLPK Release **41/41**（10.01 秒）、本地静态 GLPK Release **47/47**（12.21 秒）、GLPK Debug + ASan/UBSan **47/47**（122.17 秒）。测试程序末新增的 OPB 只读诊断入口在三种构建均重新编译，普通与 sanitizer 的根统计专项另复验通过；没有修改生产算法来迎合数据结果。sanitizer 沿用 `/tmp/pbmc-v12-asan`，环境 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不包含 LeakSanitizer。日志 `/tmp/pbmc-root-k-{default,lp,asan}-tests.log`，补测 `/tmp/pbmc-root-k-{default,asan}-focused.log`。回归耗时不是性能提升证据。`core/{Counter.h,Counter.cc,simplify.h,simplify.cc}` 与 `pbmc-mod/core` 逐字节同步，`git diff --check` 通过；未创建 git 提交。
+
+**下一步**：先审阅本关的 K 完成比例及 PB 数据成本，再独立接入阶段选择：读取当前组件未赋值 n、复用同一个根 K、基础 UP/BRS/必要规范化无条件保留；K 不可用或 LP 不可行时明确退回现有路径。采样估计、新公式或预算调参须独立标记，不把本轮诊断当作已经启用 Adaptive K。
+
+## 18. 用户关注点与待决策事项（持续维护）
+
+本节是项目内的持久记录。以后用户要求整理“我在意的地方”时，应结合这里与第 17 节的实际进度，区分已经实现、已确定要求与尚未决策的问题，不把讨论建议写成已完成结果。
+
+- **唯一目标与安全底线**：只做无权精确 MC；所有 `>=/<=/=` 保持完整模型集合。不能为加速丢失模型、用浮点猜测提交改写，或破坏仍被 trail 引用的原生 Reason。overlay、证明依赖、等式双方向、回溯和分量计数必须一起正确。
+- **代码风格**：参考 EDPLLSim 的集中、直接实现，短函数名，复用原公共代码/数据结构，尽量少抽象与重复。规则留在 `simplify.cc/.h`；不新建规则 namespace，现有 GPMC 是项目作用域而非一个函数。实现定义与调用处均标注 `// BICP` 等短标签，不堆砌解释性长注释。
+- **文档和消融**：不再写独立伪代码；每轮先看本指南，模块完成后同步真实范围、测试、限制及下一步。单一 `-ablation` 随技术合并更新，BRS 已替代 BasicCheck+RIR，一个方法一个开关。
+- **Cache 与超图**：以已迁移的 EDPLLSim 风格母版、残余身份、懒处理/唤醒、打包压缩及 PBMC gap 合同为现状，不从旧草稿重新造 cache。SC 已复用 occurrence；未来 DHP-P 按需导出共享 incidence，不先维护第二套重复超图。
+- **预算仍待实验**：BICP 的 32 是候选处理次数而非完整覆盖保证；SC 的 Top-8 是 helper 筛选，128 是累计配对；LP 的目标数/64 变量门槛并非 EDPLLSim 的完整遍历。work 是各技术的操作记账，不是统一秒数。LP 参考模式与配对脚本已接入（17.16），保留数值安全和 UNKNOWN 处理；非 LP 的不截断参考路径尚未实现。这些限额是否保留、扩大或取消，仍未定论。
+- **LP 转换不是重复数学规范化**：PB 正文字/负文字形式要转为 GLPK 的变量列与有符号 double 矩阵，例如 `3~x+2y>=4` 转为 `-3x+2y>=1`；原 PB 不被浮点覆盖。超出当前 `2^53` 安全范围则跳过该 LP 机会，继续精确搜索，不截断原系数。
+- **容差与复核成本**：`#ifndef` 等是编译条件，不是数学证明；具体区分见 7.6。当前 `integerObjective()` 先检查有限性/范围，再近整数 `round` 并要求偏差不超过 `1e-7`，最后才转整数，不是直接强转。EDPLLSim 的带 EPS 的 `ceil/floor` 可作候选转换参考，但 EPS 不是逻辑证明。当前 exact checker 是进程内 RoundingSat SAT 检查，不是调用外部计数程序；仍会有重建与搜索开销。17.15 已补分项计时，是否复用或换更便宜的可靠证明方式须看结果，不能默认新增复核必然划算。
+- **Adaptive K 的口径**：PB 数据集的 n/m 通常大于此前 EDPLLSim 实验；使用原始输入特征，等式按原行只计一次，并区分声明/实际/活动变量。根特征和精确预算化 Jaccard/K 诊断已实现（17.17，n0 使用实际语法变量数），阶段选路与 PB 标定仍未完成；不能拿固定额度、部分行对统计或诊断完成冒充已经验证的自适应策略。
 

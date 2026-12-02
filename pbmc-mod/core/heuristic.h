@@ -1,0 +1,103 @@
+#ifndef PBMC_HEURISTIC_H
+#define PBMC_HEURISTIC_H
+
+#include <cstdint>
+#include <memory>
+#include <random>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include <gmpxx.h>
+#include "core/SolverTypes.h"
+#include "core/pbconstraint.h"
+
+namespace GPMC {
+
+enum class BranchHeuristic : std::uint8_t {
+    Legacy, Dom, Random, BC, DHP, Wdeg, DomWdeg, BC_P, DHP_P, DomWdeg_P, SHP
+};
+
+BranchHeuristic parseBranchHeuristic(const std::string& name);
+const char* branchHeuristicName(BranchHeuristic kind);
+bool patohAvailable();
+bool isPersistentHeuristic(BranchHeuristic kind);
+bool requiresPatoh(BranchHeuristic kind);
+
+struct HeuristicRow {
+    RowVersionID version = NO_ROW_VERSION;
+    std::vector<Glucose::Var> support;
+    mpz_class failure_weight = 1;
+};
+
+// IDs are stable, zero-based PBMC variables, never local graph indices.
+struct HeuristicView {
+    std::vector<Glucose::Var> variables;
+    std::vector<Glucose::Var> eligible;
+    std::vector<HeuristicRow> rows;
+};
+
+enum class HeuristicStatus : std::uint8_t {
+    Selected, EmptyCandidates, EmptyCut, ZeroDegree, Budget, BackendFailure
+};
+
+// Only the immutable ordering is shared. Every search visit owns its cursor.
+struct HeuristicPathState {
+    std::shared_ptr<const std::vector<Glucose::Var>> pending;
+    std::size_t next = 0;
+    std::size_t shp_next = 0;
+};
+
+struct HeuristicChoice {
+    Glucose::Var variable = var_Undef;
+    HeuristicStatus status = HeuristicStatus::EmptyCandidates;
+    HeuristicPathState child_state;
+};
+
+struct HeuristicStats {
+    std::uint64_t selections = 0, fallbacks = 0, empty_cuts = 0;
+    std::uint64_t budgets = 0, backend_failures = 0, patoh_calls = 0, zero_degrees = 0;
+    std::uint64_t weight_updates = 0, unmapped_conflicts = 0;
+    std::uint64_t persistent_hits = 0, persistent_skips = 0, persistent_rebuilds = 0;
+    std::uint64_t shp_builds = 0, shp_fallback_leaves = 0, shp_skips = 0;
+    double view_seconds = 0, select_seconds = 0;
+    double shp_build_seconds = 0;
+};
+
+class HeuristicEngine {
+public:
+    void configure(BranchHeuristic kind, std::uint32_t seed);
+    void reset();
+    BranchHeuristic kind() const { return kind_; }
+    bool needsWeights() const;
+    mpz_class weight(RowVersionID row) const;
+    void bumpRows(const std::vector<RowVersionID>& rows);
+    void initializeRootOrder(const HeuristicView& root);
+    bool rootOrderInitialized() const { return root_order_initialized_; }
+    const std::vector<Glucose::Var>& rootOrder() const { return root_order_; }
+    HeuristicChoice select(const HeuristicView& view, const HeuristicPathState& inherited = {});
+    const HeuristicStats& stats() const { return stats_; }
+    void addViewSeconds(double seconds) { stats_.view_seconds += seconds; }
+    void noteFallback() { ++stats_.fallbacks; }
+    // Bounds both clique expansion and BC traversals; incomplete BC is discarded.
+    void setWorkLimit(std::uint64_t limit) { work_limit_ = limit; }
+
+private:
+    BranchHeuristic kind_ = BranchHeuristic::Legacy;
+    std::uint32_t seed_ = 1;
+    std::mt19937 random_{1};
+    std::uint64_t work_limit_ = 2000000;
+    std::unordered_map<RowVersionID, mpz_class> weights_;
+    HeuristicStats stats_;
+    bool root_order_initialized_ = false;
+    std::vector<Glucose::Var> root_order_;
+    HeuristicChoice centrality(const HeuristicView& view, std::vector<Glucose::Var>* ties = nullptr);
+    HeuristicChoice partition(const HeuristicView& view, std::vector<Glucose::Var>* cuts = nullptr,
+                              std::vector<int>* row_parts = nullptr);
+};
+
+// Testable independently of PaToH's randomized partition choice.
+std::vector<Glucose::Var> cutVariables(
+    const HeuristicView& view, const std::vector<int>& row_parts);
+
+}
+#endif

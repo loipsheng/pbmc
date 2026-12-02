@@ -32,6 +32,14 @@ Int checkedPBInt(const rs::BigCoef& value, const char* operation) {
 	return value.convert_to<Int>();
 }
 
+void printLpTime(const char* name, double total, double glpk, double check, double solve) {
+	printf("c o %s GLPK time = %.9f s\n", name, glpk);
+	printf("c o %s exact time = %.9f s\n", name, check);
+	printf("c o %s exact solve time = %.9f s\n", name, solve);
+	printf("c o %s exact overhead time = %.9f s\n", name, std::max(0.0, check - solve));
+	printf("c o %s other time = %.9f s\n", name, std::max(0.0, total - glpk - check));
+}
+
 } // namespace
 
 
@@ -99,6 +107,9 @@ void PBcounter<T_data>::load(std::istream& in)
 {
 	// ins.load(in, wc, !mc, config.keepVarMap);
 	pbins.load(in, wc, !mc, config.keepVarMap);
+	root_k = {};
+	if (config.inprocess && config.mode == MC && !config.ddnnf)
+		root_k.compute(pbins.root, pbins.clauses);
 
 	if(config.vs_infile != "NULL") {
 		std::ifstream vin(config.vs_infile);
@@ -168,6 +179,17 @@ SimpResult PBcounter<T_data>::simplifyNode()
 {
 	if(!config.inprocess || config.mode != MC || config.ddnnf)
 		throw std::logic_error("recursive simplification is available only for exact MC");
+
+	std::vector<int> prefix;
+	prefix.reserve(trail_lim.size());
+	for (int position : trail_lim) prefix.push_back(trail.at(position));
+	if (simp_budget_.begin(&cmpmgr.topComponent(), prefix, simp_stats))
+		simp_stats.nodes++;
+	struct Running {
+		bool& active;
+		explicit Running(bool& value) : active(value) { active = true; }
+		~Running() { active = false; }
+	} running(simp_active_);
 
 	simp_stats.calls++;
 	const double start = cpuTime();
@@ -629,6 +651,9 @@ rs::CeSuper PBcounter<T_data>::runPropagationWithoutLearnt(bool onlyUnitPropagat
 				rs::stats.NLPENCLEARNEDFARKAS += C.getOrigin() == rs::Origin::LEARNEDFARKAS;
 				rs::stats.NLPENCFARKAS += C.getOrigin() == rs::Origin::FARKAS;
 
+				// BICP calls this routine under temporary assumptions. Only real
+				// search failures contribute to persistent heuristic history.
+				if (!simp_active_) cmpmgr.bumpHeuristicConflict(C.id);
 				return C.toExpanded(cePools);
 			}
 		}
@@ -671,6 +696,8 @@ void PBcounter<T_data>::count_main()
 	btStateT bstate = RESOLVED;
 	limlevel = 0;
 	simp_rows_.clear();
+	simp_budget_.clear();
+	simp_dirty_.clear();
 	validateRows(false);
 	cmpmgr.init(nVars(), nPVars(), this->constraints, this->ca, rows_, &simp_rows_);
 	validateRows(true);
@@ -696,6 +723,19 @@ void PBcounter<T_data>::count_main()
 			}
 		}
 
+		SimpResult simplified;
+		if(!confl && config.inprocess) {
+			simplified = simplifyNode();
+			if(simplified.status == SimpStatus::IMPLIED ||
+					simplified.status == SimpStatus::ROW_CHANGED ||
+					simplified.status == SimpStatus::ROW_REMOVED)
+				continue;
+			if(simplified.status != SimpStatus::UNCHANGED &&
+					simplified.status != SimpStatus::BUDGET &&
+					simplified.status != SimpStatus::CONFLICT)
+				throw std::logic_error("simplification returned an unhandled search state");
+		}
+
 		if(confl){
 			// CONFLICT
 			if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
@@ -712,44 +752,32 @@ void PBcounter<T_data>::count_main()
 
 			bool suc = analyzePBMC2(confl, out_constraint_vec, backtrack_level, nblevels);
 			if(!suc) {
-				nbackjumps_sp++;
-				bjResolve(backtrack_level);
-				bstate = RESOLVED;
-				continue;
+				nanalysis_fallbacks++;
+				// Native conflict proves this branch impossible, but analysis did
+				// not produce an attachable constraint. Do not restart it unchanged.
+				cmpmgr.topDecision().increaseModels((T_data)0, false);
+				bstate = backtrack();
+			} else {
+				assert(out_constraint_vec.size() == 1);
+				rs::CeSuper learned = out_constraint_vec.back();
+				out_constraint_vec.pop_back();
+				bstate = ResolveWithoutLit(backtrack_level, learned);
+
+				vDecayActivity();
+				cDecayActivity();
 			}
-			rs::CRef cr = rs::CRef_Undef; // rs CRef_Undef same as Glucose CRef_Undef
-
-			assert(out_constraint_vec.size() == 1);
-			rs::CeSuper learned = out_constraint_vec.back();
-			out_constraint_vec.pop_back();
-
-			learned->heuristicWeakening(Sim_Level, sim_Pos, rs::stats);
-			learned->postProcess(Sim_Level, sim_Pos, false, rs::stats);
-			assert(learned->isSaturated());
-
-			int lim_backtrack_level = std::max(backtrack_level, limlevel);
-			bstate = ResolveWithoutLit(backtrack_level, learned);
-
-			vDecayActivity();
-			cDecayActivity();
+		} else if(simplified.status == SimpStatus::CONFLICT) {
+			cmpmgr.bumpHeuristicRows(simplified.conflict_rows);
+			// No native conflict object: do not invent a Reason or jump over counts.
+			bstate = closeBranch();
 		} else {
 			// NO CONFLICT
-			if(config.inprocess) {
-				const SimpResult result = simplifyNode();
-				if(result.status == SimpStatus::IMPLIED ||
-						result.status == SimpStatus::ROW_CHANGED ||
-						result.status == SimpStatus::ROW_REMOVED)
-					continue;
-				if(result.status != SimpStatus::UNCHANGED &&
-						result.status != SimpStatus::BUDGET)
-					throw std::logic_error(
-							"simplification returned an unhandled search state");
-			}
 			assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
 
 			// SPLIT THE CURRENT COMPONENT
 			syncAssign(); // syncing assign with current Pos and trail for splitComponent below
 			int nsplitcomps = cmpmgr.splitComponent(assigns, lit_weight); 
+			simp_budget_.clear(); // decomposition starts a new component visit
 			if(nsplitcomps == 0) {
 				// NO NEW COMPONENT (#MODELS of the current component is found)
 				cmpmgr.topDecision().increaseModels((T_data)1, true);
@@ -809,7 +837,8 @@ void PBcounter<T_data>::count_main()
 		}
 
 		// DECIDE A LITERAL FROM TOP COMPONENT
-		Var dec_var = cmpmgr.pickBranchVar(activity, exscore);
+		if (cmpmgr.heuristicEngine().kind() != BranchHeuristic::Legacy) syncAssign();
+		Var dec_var = cmpmgr.pickBranchVar(activity, exscore, assigns);
 		decisions++;
 
 		Lit dlit = mkLit(dec_var+1, (phase.at(dec_var +1) > 0) ); 
@@ -956,12 +985,20 @@ template <typename T_data>
 // this version of resolve does not have asserting lit but instead flags the situation so that propagation next round can handle the lit
 inline btStateT PBcounter<T_data>::ResolveWithoutLit(int bk_level, rs::CeSuper& constraint) {
 	int level = std::max(bk_level, limlevel);
-	bool canjump = on_bj && level+1 < decisionLevel() && (double)level/decisionLevel() < config.bj_threshold;
+	// limlevel protects counted branches. A higher, conflicting level cannot
+	// substitute for the learned constraint's assertion level.
+	bool canjump = on_bj && bk_level >= limlevel && level+1 < decisionLevel() &&
+			(double)level/decisionLevel() < config.bj_threshold;
 	if(canjump) {
 		nbackjumps++;
 		nbackjumps_without_lit++;
 		bjResolve(level);
-		// backjump done, so we can add constraint to ca
+		if(constraint->hasNegativeSlack(Level))
+			throw std::logic_error("learned PB constraint conflicts at the actual backjump level");
+		// Normalize against the restored real state, as RoundingSat does.
+		constraint->heuristicWeakening(Level, Pos, rs::stats);
+		constraint->postProcess(Level, Pos, false, rs::stats);
+		if(constraint->isTautology()) return RESOLVED;
 		rs::CRef cr = attachConstraint(constraint, false);
 		rs::Constr& C = ca[cr];
 		if (bk_level < rs::INF) {
@@ -981,6 +1018,21 @@ inline btStateT PBcounter<T_data>::ResolveWithoutLit(int bk_level, rs::CeSuper& 
 		if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
 		return backtrack();
 	}
+}
+
+template <typename T_data>
+btStateT PBcounter<T_data>::closeBranch() {
+	if(!config.inprocess || config.mode != MC || config.ddnnf || simp_active_ ||
+			qhead != static_cast<int>(trail.size()) ||
+			cmpmgr.topDecision().hasUnprocessedSplitComp())
+		throw std::logic_error("simplification conflict requires a real MC node at fixpoint");
+
+	// Proof premises must belong to this component under the real trail.
+	// A probe or a conflict depending on another component is not sufficient.
+	conflicts++;
+	cmpmgr.topDecision().increaseModels((T_data)0, false);
+	cmpmgr.removeCachePollutions();
+	return backtrack();
 }
 
 template <typename T_data>
@@ -1546,6 +1598,10 @@ template <typename T_data>
 void PBcounter<T_data>::printStats() const
 {
 	if(verbosity_c) {
+		if(config.mode == MC && progress != INIT) {
+			pbins.root.print();
+			root_k.print();
+		}
 		if(progress == COMPLETED || progress == FAILED) {
 			printf("c o [Statistics]\n");
 			size_t equality_attached = 0;
@@ -1559,7 +1615,7 @@ void PBcounter<T_data>::printStats() const
 					groups_.size(), equality_attached, equality_root_true);
 			if(config.inprocess) {
 				std::string ablation;
-				if(config.disabled(SimpRule::BASIC)) ablation = "Basic";
+				if(config.disabled(SimpRule::BRS)) ablation = "BRS";
 				if(config.disabled(SimpRule::BICP))
 					ablation += ablation.empty() ? "BICP" : ", BICP";
 				if(config.disabled(SimpRule::CS))
@@ -1570,8 +1626,6 @@ void PBcounter<T_data>::printStats() const
 					ablation += ablation.empty() ? "Cardinality" : ", Cardinality";
 				if(config.disabled(SimpRule::SC))
 					ablation += ablation.empty() ? "SC" : ", SC";
-				if(config.disabled(SimpRule::RIR))
-					ablation += ablation.empty() ? "RIR" : ", RIR";
 				if(config.disabled(SimpRule::RPR))
 					ablation += ablation.empty() ? "RPR" : ", RPR";
 				if(config.disabled(SimpRule::RSR))
@@ -1590,16 +1644,28 @@ void PBcounter<T_data>::printStats() const
 				printf("c o simplification changed  = %-11"PRIu64"\n", simp_stats.changed);
 				printf("c o simplification conflict = %-11"PRIu64"\n", simp_stats.conflicts);
 				printf("c o simplification budget   = %-11"PRIu64"\n", simp_stats.budgets);
+				printf("c o simplification nodes    = %-11"PRIu64"\n", simp_stats.nodes);
+				printf("c o optional budget skips   = %-11"PRIu64"\n", simp_stats.optional_skips);
+				printf("c o Normalize row wakes     = %-11"PRIu64"\n", simp_stats.norm_wakes);
+				printf("c o Normalize occurrences   = %-11"PRIu64"\n", simp_stats.norm_occurrences);
 				printf("c o simplification time     = %.6f s\n", simp_stats.seconds);
+				printf("c o LP scan                 = %s\n", config.lp_full ? "full" : "budget");
 #ifdef PBMC_USE_GLPK
 				printf("c o LP backend              = GLPK\n");
 #else
 				printf("c o LP backend              = disabled at build time\n");
 #endif
-				printf("c o Basic calls             = %-11"PRIu64"\n", simp_stats.basic_calls);
-				printf("c o Basic rows              = %-11"PRIu64"\n", simp_stats.basic_rows);
-				printf("c o Basic open              = %-11"PRIu64"\n", simp_stats.basic_open);
-				printf("c o Basic satisfied         = %-11"PRIu64"\n", simp_stats.basic_satisfied);
+				printf("c o BRS calls             = %-11"PRIu64"\n", simp_stats.brs_calls);
+				printf("c o BRS rows              = %-11"PRIu64"\n", simp_stats.brs_rows);
+				printf("c o BRS open              = %-11"PRIu64"\n", simp_stats.brs_open);
+				printf("c o BRS satisfied         = %-11"PRIu64"\n", simp_stats.brs_satisfied);
+				printf("c o BRS active rows         = %-11"PRIu64"\n", simp_stats.brs_active);
+				printf("c o BRS row scans           = %-11"PRIu64"\n", simp_stats.brs_scans);
+				printf("c o BRS reused checks       = %-11"PRIu64"\n", simp_stats.brs_reused);
+				printf("c o BRS equality rows       = %-11"PRIu64"\n", simp_stats.brs_equality_rows);
+				printf("c o BRS proposals           = %-11"PRIu64"\n", simp_stats.brs_proposals);
+				printf("c o BRS removed rows        = %-11"PRIu64"\n", simp_stats.brs_removed_rows);
+				printf("c o BRS commits             = %-11"PRIu64"\n", simp_stats.brs_commits);
 				printf("c o BICP calls              = %-11"PRIu64"\n", simp_stats.bicp_calls);
 				printf("c o BICP candidates         = %-11"PRIu64"\n", simp_stats.bicp_candidates);
 				printf("c o BICP probes             = %-11"PRIu64"\n", simp_stats.bicp_probes);
@@ -1614,6 +1680,7 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SB-LP calls             = %-11"PRIu64"\n", simp_stats.sblp_calls);
 				printf("c o SB-LP rows              = %-11"PRIu64"\n", simp_stats.sblp_rows);
 				printf("c o SB-LP variables         = %-11"PRIu64"\n", simp_stats.sblp_variables);
+				printf("c o SB-LP targets           = %-11"PRIu64"\n", simp_stats.sblp_targets);
 				printf("c o SB-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sblp_mip_calls);
 				printf("c o SB-LP candidates        = %-11"PRIu64"\n", simp_stats.sblp_candidates);
 				printf("c o SB-LP exact checks      = %-11"PRIu64"\n", simp_stats.sblp_exact_checks);
@@ -1625,9 +1692,12 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SB-LP work              = %-11"PRIu64"\n", simp_stats.sblp_work);
 				printf("c o SB-LP budgets           = %-11"PRIu64"\n", simp_stats.sblp_budgets);
 				printf("c o SB-LP time              = %.6f s\n", simp_stats.sblp_seconds);
+				printLpTime("SB-LP", simp_stats.sblp_seconds, simp_stats.sblp_glpk_seconds,
+						simp_stats.sblp_check_seconds, simp_stats.sblp_check_solve_seconds);
 				printf("c o SC-LP calls             = %-11"PRIu64"\n", simp_stats.sclp_calls);
 				printf("c o SC-LP rows              = %-11"PRIu64"\n", simp_stats.sclp_rows);
 				printf("c o SC-LP target terms      = %-11"PRIu64"\n", simp_stats.sclp_terms);
+				printf("c o SC-LP targets           = %-11"PRIu64"\n", simp_stats.sclp_targets);
 				printf("c o SC-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sclp_mip_calls);
 				printf("c o SC-LP candidates        = %-11"PRIu64"\n", simp_stats.sclp_candidates);
 				printf("c o SC-LP exact checks      = %-11"PRIu64"\n", simp_stats.sclp_exact_checks);
@@ -1642,6 +1712,8 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SC-LP work              = %-11"PRIu64"\n", simp_stats.sclp_work);
 				printf("c o SC-LP budgets           = %-11"PRIu64"\n", simp_stats.sclp_budgets);
 				printf("c o SC-LP time              = %.6f s\n", simp_stats.sclp_seconds);
+				printLpTime("SC-LP", simp_stats.sclp_seconds, simp_stats.sclp_glpk_seconds,
+						simp_stats.sclp_check_seconds, simp_stats.sclp_check_solve_seconds);
 				printf("c o RIR-LP calls            = %-11"PRIu64"\n", simp_stats.rirlp_calls);
 				printf("c o RIR-LP rows             = %-11"PRIu64"\n", simp_stats.rirlp_rows);
 				printf("c o RIR-LP equality rows    = %-11"PRIu64"\n", simp_stats.rirlp_equality_rows);
@@ -1659,19 +1731,24 @@ void PBcounter<T_data>::printStats() const
 				printf("c o RIR-LP work             = %-11"PRIu64"\n", simp_stats.rirlp_work);
 				printf("c o RIR-LP budgets          = %-11"PRIu64"\n", simp_stats.rirlp_budgets);
 				printf("c o RIR-LP time             = %.6f s\n", simp_stats.rirlp_seconds);
+				printLpTime("RIR-LP", simp_stats.rirlp_seconds, simp_stats.rirlp_glpk_seconds,
+						simp_stats.rirlp_check_seconds, simp_stats.rirlp_check_solve_seconds);
 				printf("c o CS calls                = %-11"PRIu64"\n", simp_stats.cs_calls);
 				printf("c o CS rows                 = %-11"PRIu64"\n", simp_stats.cs_rows);
+				printf("c o CS clean skips          = %-11"PRIu64"\n", simp_stats.cs_skipped);
 				printf("c o CS equality rows        = %-11"PRIu64"\n", simp_stats.cs_equality_rows);
 				printf("c o CS changed rows         = %-11"PRIu64"\n", simp_stats.cs_changed_rows);
 				printf("c o CS coefficients         = %-11"PRIu64"\n", simp_stats.cs_coefficients);
 				printf("c o CS commits              = %-11"PRIu64"\n", simp_stats.cs_commits);
 				printf("c o GCD calls               = %-11"PRIu64"\n", simp_stats.gcd_calls);
 				printf("c o GCD rows                = %-11"PRIu64"\n", simp_stats.gcd_rows);
+				printf("c o GCD clean skips         = %-11"PRIu64"\n", simp_stats.gcd_skipped);
 				printf("c o GCD equality rows       = %-11"PRIu64"\n", simp_stats.gcd_equality_rows);
 				printf("c o GCD changed rows        = %-11"PRIu64"\n", simp_stats.gcd_changed_rows);
 				printf("c o GCD commits             = %-11"PRIu64"\n", simp_stats.gcd_commits);
 				printf("c o Cardinality calls       = %-11"PRIu64"\n", simp_stats.card_calls);
 				printf("c o Cardinality rows        = %-11"PRIu64"\n", simp_stats.card_rows);
+				printf("c o Cardinality clean skips = %-11"PRIu64"\n", simp_stats.card_skipped);
 				printf("c o Cardinality equality rows = %-11"PRIu64"\n", simp_stats.card_equality_rows);
 				printf("c o Cardinality changed rows = %-11"PRIu64"\n", simp_stats.card_changed_rows);
 				printf("c o Cardinality commits     = %-11"PRIu64"\n", simp_stats.card_commits);
@@ -1688,16 +1765,12 @@ void PBcounter<T_data>::printStats() const
 				printf("c o SC commits              = %-11"PRIu64"\n", simp_stats.sc_commits);
 				printf("c o SC work                 = %-11"PRIu64"\n", simp_stats.sc_work);
 				printf("c o SC budgets              = %-11"PRIu64"\n", simp_stats.sc_budgets);
-				printf("c o RIR calls               = %-11"PRIu64"\n", simp_stats.rir_calls);
-				printf("c o RIR rows                = %-11"PRIu64"\n", simp_stats.rir_rows);
-				printf("c o RIR equality rows       = %-11"PRIu64"\n", simp_stats.rir_equality_rows);
-				printf("c o RIR proposals           = %-11"PRIu64"\n", simp_stats.rir_proposals);
-				printf("c o RIR removed rows        = %-11"PRIu64"\n", simp_stats.rir_removed_rows);
-				printf("c o RIR commits             = %-11"PRIu64"\n", simp_stats.rir_commits);
 				printf("c o RPR calls               = %-11"PRIu64"\n", simp_stats.rpr_calls);
 				printf("c o RPR rows                = %-11"PRIu64"\n", simp_stats.rpr_rows);
 				printf("c o RPR equality rows       = %-11"PRIu64"\n", simp_stats.rpr_equality_rows);
 				printf("c o RPR pairs               = %-11"PRIu64"\n", simp_stats.rpr_pairs);
+				printf("c o RPR opposite pairs      = %-11"PRIu64"\n", simp_stats.rpr_opposite_pairs);
+				printf("c o RPR conflicts           = %-11"PRIu64"\n", simp_stats.rpr_conflicts);
 				printf("c o RPR proposals           = %-11"PRIu64"\n", simp_stats.rpr_proposals);
 				printf("c o RPR revalidations       = %-11"PRIu64"\n", simp_stats.rpr_revalidations);
 				printf("c o RPR removed rows        = %-11"PRIu64"\n", simp_stats.rpr_removed_rows);
@@ -1747,6 +1820,7 @@ void PBcounter<T_data>::printStats() const
 					nbackjumps_without_lit, nbackjumps_sp);
 			printf("c o chronological backs   = %"PRIu64"\n",
 					nchronological_backtracks);
+			printf("c o analysis fallbacks     = %-11"PRIu64"\n", nanalysis_fallbacks);
 			printf("c o\n");
 		}
 		if(config.ddnnf) {

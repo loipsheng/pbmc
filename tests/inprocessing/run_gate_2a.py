@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 2A Basic residual-view and ablation integration tests."""
+"""Gate 2A BRS residual-view and ablation integration tests."""
 
 from __future__ import annotations
 
@@ -94,10 +94,10 @@ def main() -> int:
         instance = cases / filename
         off = run_solver(solver, instance, "-mode=0", "-no-inprocess", "-vs=0")
         ablated = run_solver(
-            solver, instance, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12:13", "-vs=0"
+            solver, instance, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-inprocess", "-ablation=2:3:4:5:6:7:8:9:10:11:12:13", "-vs=0"
+            solver, instance, "-mode=0", "-inprocess", "-ablation=2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
         )
         expected = count_models(instance)
         counts = (
@@ -110,32 +110,32 @@ def main() -> int:
 
         baseline = stable_stats(off.stdout, f"{filename} off")
         if stable_stats(ablated.stdout, f"{filename} ablated") != baseline:
-            raise AssertionError(f"{filename}: ablated Basic changed search statistics")
+            raise AssertionError(f"{filename}: ablated BRS changed search statistics")
         if stable_stats(enabled.stdout, f"{filename} enabled") != baseline:
-            raise AssertionError(f"{filename}: read-only Basic changed search statistics")
+            raise AssertionError(f"{filename}: read-only BRS changed search statistics")
 
-        if "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in ablated.stdout:
+        if "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in ablated.stdout:
             raise AssertionError(f"{filename}: empty framework ablation was not reported")
-        if stat(ablated.stdout, "Basic calls", f"{filename} ablated") != 0:
-            raise AssertionError(f"{filename}: ablated Basic was called")
-        calls = stat(enabled.stdout, "Basic calls", f"{filename} enabled")
-        rows = stat(enabled.stdout, "Basic rows", f"{filename} enabled")
-        opened = stat(enabled.stdout, "Basic open", f"{filename} enabled")
-        satisfied = stat(enabled.stdout, "Basic satisfied", f"{filename} enabled")
+        if stat(ablated.stdout, "BRS calls", f"{filename} ablated") != 0:
+            raise AssertionError(f"{filename}: ablated BRS was called")
+        calls = stat(enabled.stdout, "BRS calls", f"{filename} enabled")
+        rows = stat(enabled.stdout, "BRS rows", f"{filename} enabled")
+        opened = stat(enabled.stdout, "BRS open", f"{filename} enabled")
+        satisfied = stat(enabled.stdout, "BRS satisfied", f"{filename} enabled")
         if calls == 0 or rows != opened + satisfied:
             raise AssertionError(
-                f"{filename}: inconsistent Basic stats "
+                f"{filename}: inconsistent BRS stats "
                 f"calls={calls}, rows={rows}, open={opened}, satisfied={satisfied}"
             )
 
     base = cases / "or_ge.opb"
     require_failure(
-        run_solver(solver, base, "-mode=0", "-ablation=1:11:12:13"),
+        run_solver(solver, base, "-mode=0", "-ablation=10:11:12"),
         "-ablation requires -inprocess",
         "ablation without framework",
     )
     for value, message in (
-        ("14", "unknown -ablation rule ID"),
+        ("13", "unknown -ablation rule ID"),
         ("x", "invalid -ablation rule ID"),
         ("1:", "empty rule ID"),
         (":1", "empty rule ID"),
@@ -147,12 +147,12 @@ def main() -> int:
         )
 
     duplicate = run_solver(
-        solver, base, "-mode=0", "-inprocess", "-ablation=1:1:2:11:12:13", "-vs=0"
+        solver, base, "-mode=0", "-inprocess", "-ablation=1:1:2:10:11:12", "-vs=0"
     )
     if exact_count(duplicate, "duplicate ablation") != count_models(base):
         raise AssertionError("duplicate ablation ID changed the count")
 
-    print("Gate 2A Basic, native Reason/GC checks, and EDPLLSim-style ablation passed")
+    print("Gate 2A BRS, native Reason/GC checks, and EDPLLSim-style ablation passed")
     return 0
 
 

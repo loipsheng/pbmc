@@ -6,9 +6,9 @@
 #include <utility>
 #include <vector>
 
-class RirCounter final : public GPMC::PBcounter<mpz_class> {
+class BrsCounter final : public GPMC::PBcounter<mpz_class> {
 public:
-	explicit RirCounter(GPMC::Configuration& config) : PBcounter(config) {}
+	explicit BrsCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
@@ -55,10 +55,10 @@ public:
 		if (removed == nullptr || removed->active || removed->transaction != 0 ||
 				removed->level != decisionLevel() || key() != satisfied)
 			return false;
-		if (simp_stats.rir_calls != 1 || simp_stats.rir_rows != 1 ||
-				simp_stats.rir_equality_rows != 0 ||
-				simp_stats.rir_proposals != 1 ||
-				simp_stats.rir_removed_rows != 1 || simp_stats.rir_commits != 1)
+		if (simp_stats.brs_calls != 1 || simp_stats.brs_active != 1 ||
+				simp_stats.brs_equality_rows != 0 ||
+				simp_stats.brs_proposals != 1 ||
+				simp_stats.brs_removed_rows != 1 || simp_stats.brs_commits != 1)
 			return false;
 		if (Reason != reasons || ca.at != allocator || solverRef(version) != cref ||
 				ca[cref].id != id || ca[cref].degree() != degree ||
@@ -68,7 +68,7 @@ public:
 			if (ca[cref].lit(i) != terms[i].first || ca[cref].coef(i) != terms[i].second)
 				return false;
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
-				simp_stats.rir_commits != 1)
+				simp_stats.brs_commits != 1)
 			return false;
 
 		backjumpTo(0);
@@ -94,8 +94,8 @@ public:
 				lower->transaction == 0 || lower->transaction != upper->transaction ||
 				lower->level != decisionLevel() || upper->level != decisionLevel())
 			return false;
-		if (simp_stats.rir_equality_rows != 1 ||
-				simp_stats.rir_removed_rows != 2 || simp_stats.rir_commits != 1 ||
+		if (simp_stats.brs_equality_rows != 2 ||
+				simp_stats.brs_removed_rows != 2 || simp_stats.brs_commits != 1 ||
 				Reason != reasons || ca.at != allocator || ca[Reason[2]].id != reason_id)
 			return false;
 
@@ -108,24 +108,80 @@ public:
 		decide(literal);
 		if (runPropagationWithoutLearnt(true)) return false;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_rows_.size() == 0 && simp_stats.rir_calls == 1 &&
-				simp_stats.rir_proposals == 0 && simp_stats.rir_commits == 0;
+				simp_rows_.size() == 0 && simp_stats.brs_calls == 1 &&
+				simp_stats.brs_proposals == 0 && simp_stats.brs_commits == 0;
 	}
 
 	bool legacyProposal(rs::Lit literal) {
 		decide(literal);
 		if (runPropagationWithoutLearnt(true)) return false;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_rows_.size() == 0 && simp_stats.rir_calls == 1 &&
-				simp_stats.rir_proposals == 1 &&
-				simp_stats.rir_removed_rows == 0 && simp_stats.rir_commits == 0;
+				simp_rows_.size() == 0 && simp_stats.brs_calls == 1 &&
+				simp_stats.brs_proposals == 1 &&
+				simp_stats.brs_removed_rows == 0 && simp_stats.brs_commits == 0;
 	}
 
-	bool ablationSkipsRir(rs::Lit literal) {
+	bool ablationSkipsBrs(rs::Lit literal) {
 		decide(literal);
 		if (runPropagationWithoutLearnt(true)) return false;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_rows_.size() == 0 && simp_stats.rir_calls == 0;
+				simp_rows_.size() == 0 && simp_stats.brs_calls == 0;
+	}
+
+	bool sharedChecks() const {
+		return simp_stats.brs_calls > 0 && simp_stats.brs_reused > 0 &&
+				simp_stats.brs_scans == 0;
+	}
+
+	bool overlayIsNotMother(bool stronger) {
+		if (rows_.size() != 1) return false;
+		decide(1);
+		if (runPropagationWithoutLearnt(true)) return false;
+		PBconstraint staged = rows_.front().content;
+		if (stronger) {
+			for (size_t i = 0; i < staged.lits.size(); ++i)
+				if (staged.lits[i] == 1) staged.coeffs[i] = 1;
+		} else {
+			staged.rhs = 1;
+		}
+		staged.sortDescendingCoeff();
+		// Deliberately different row state: test source selection, not a proof.
+		if (!simp_rows_.set(rows_.front(), staged, true, decisionLevel())) return false;
+		const auto reasons = Reason;
+		const auto allocator = ca.at;
+		const auto result = simplifyNode();
+		const auto* overlay = simp_rows_.find(rows_.front().version);
+		if (overlay == nullptr || simp_stats.brs_reused != 0 ||
+				simp_stats.brs_scans != 1 || reasons != Reason || allocator != ca.at)
+			return false;
+		return stronger
+				? result.status == GPMC::SimpStatus::UNCHANGED && overlay->active &&
+					simp_stats.brs_satisfied == 1 && simp_stats.brs_commits == 0
+				: result.status == GPMC::SimpStatus::ROW_REMOVED && !overlay->active &&
+					simp_stats.brs_open == 1 && simp_stats.brs_commits == 1;
+	}
+
+	bool implicationStartsNewCheck() {
+		config.ablation.erase(GPMC::SimpRule::BICP);
+		if (simplifyNode().status != GPMC::SimpStatus::IMPLIED ||
+				simp_stats.brs_calls != 1 || simp_stats.brs_open != 2)
+			return false;
+		if (runPropagationWithoutLearnt(true)) return false;
+		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+				simp_stats.brs_satisfied == 2 && sharedChecks();
+	}
+
+	bool siblingStartsNewCheck() {
+		decide(1);
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED)
+			return false;
+		backjumpTo(0);
+		decide(-1);
+		if (runPropagationWithoutLearnt(true)) return false;
+		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+				simp_stats.brs_open == 1 && simp_stats.brs_satisfied == 1 &&
+				sharedChecks();
 	}
 };
 
@@ -142,17 +198,16 @@ constexpr const char* kEquality =
 		"* #variable= 2 #constraint= 1\n"
 		"+1 x1 +1 x2 = 1 ;\n";
 
-GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rir = false) {
+GPMC::Configuration config(GPMC::CacheMode cache, bool disable_brs = false) {
 	GPMC::Configuration result;
 	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BASIC);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CS);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	if (disable_rir) result.cntr.ablation.insert(GPMC::SimpRule::RIR);
+	if (disable_brs) result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -165,42 +220,83 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rir = false) {
 int main() {
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kPositive) || !counter.singleCommitAndRollback(1))
+		if (!counter.prepare(kPositive) || !counter.singleCommitAndRollback(1) ||
+				!counter.sharedChecks())
 			return 1;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kNegative) || !counter.singleCommitAndRollback(-1))
 			return 2;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kEquality) || !counter.equalityReasonAndRollback())
 			return 3;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kOpen) || !counter.unchanged(1)) return 4;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.legacyProposal(1)) return 5;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS, true);
-		RirCounter counter(options);
+		BrsCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kPositive) || !counter.ablationSkipsRir(1)) return 6;
+		if (!counter.prepare(kPositive) || !counter.ablationSkipsBrs(1)) return 6;
+	}
+	for (GPMC::CacheMode cache : {GPMC::CacheMode::BYPASS,
+			GPMC::CacheMode::RESIDUAL, GPMC::CacheMode::LEGACY}) {
+		GPMC::Configuration options = config(cache);
+		BrsCounter counter(options);
+		counter.init();
+		if (!counter.prepare(kPositive)) return 7;
+		if (cache == GPMC::CacheMode::LEGACY) {
+			if (!counter.legacyProposal(1)) return 7;
+		} else if (!counter.singleCommitAndRollback(1)) return 7;
+		if (!counter.sharedChecks()) return 7;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options);
+		counter.init();
+		if (!counter.prepare(kEquality) || !counter.equalityReasonAndRollback() ||
+				!counter.sharedChecks()) return 8;
+	}
+	for (bool stronger : {false, true}) {
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options);
+		counter.init();
+		if (!counter.prepare(stronger ? kPositive : kOpen) ||
+				!counter.overlayIsNotMother(stronger)) return 9;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 >= 1 ;\n"
+				"+1 x1 +1 ~x2 >= 1 ;\n") ||
+				!counter.implicationStartsNewCheck()) return 10;
+	}
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options);
+		counter.init();
+		if (!counter.prepare(kOpen) || !counter.siblingStartsNewCheck()) return 11;
 	}
 	return 0;
 }

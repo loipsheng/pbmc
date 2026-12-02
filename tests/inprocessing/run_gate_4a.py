@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 4A scoped RIR exact-MC integration tests."""
+"""Gate 4A scoped BRS exact-MC integration tests."""
 
 from __future__ import annotations
 
@@ -89,38 +89,39 @@ def check_case(
     require_proposal: bool = False,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12:13")
-    rir = run(solver, instance, cache, "1:2:3:4:5:6:8:9:10:11:12:13")
-    values = (count(empty, "empty"), count(rir, "RIR"))
-    if values != (expected, expected):
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12")
+    brs = run(solver, instance, cache, "2:3:4:5:6:7:8:9:10:11:12")
+    full = run(solver, instance, cache, "")
+    values = (count(empty, "empty"), count(brs, "BRS"), count(full, "full"))
+    if values != (expected, expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if stable(empty.stdout, "empty") != stable(rir.stdout, "RIR"):
-        raise AssertionError(f"{instance.name}: scoped RIR changed the search topology")
+    if stable(empty.stdout, "empty") != stable(brs.stdout, "BRS"):
+        raise AssertionError(f"{instance.name}: scoped BRS changed the search topology")
     if (
-        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RIR, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
+        "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
         not in empty.stdout
     ):
         raise AssertionError("empty simplifier ablation was not reported")
     if (
-        "c o simplification ablation = Basic, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
-        not in rir.stdout
+        "c o simplification ablation = BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
+        not in brs.stdout
     ):
-        raise AssertionError("RIR-only ablation was not reported")
-    if stat(empty.stdout, "RIR calls", "empty") != 0:
-        raise AssertionError("ablated RIR was called")
-    if stat(rir.stdout, "RIR calls", "RIR") == 0:
-        raise AssertionError("enabled RIR was not called")
-    proposals = stat(rir.stdout, "RIR proposals", "RIR")
-    commits = stat(rir.stdout, "RIR commits", "RIR")
-    removed = stat(rir.stdout, "RIR removed rows", "RIR")
+        raise AssertionError("BRS-only ablation was not reported")
+    if stat(empty.stdout, "BRS calls", "empty") != 0:
+        raise AssertionError("ablated BRS was called")
+    if stat(brs.stdout, "BRS calls", "BRS") == 0:
+        raise AssertionError("enabled BRS was not called")
+    proposals = stat(brs.stdout, "BRS proposals", "BRS")
+    commits = stat(brs.stdout, "BRS commits", "BRS")
+    removed = stat(brs.stdout, "BRS removed rows", "BRS")
     if require_proposal and proposals == 0:
-        raise AssertionError(f"{cache}: RIR did not find the required satisfied row")
+        raise AssertionError(f"{cache}: BRS did not find the required satisfied row")
     if cache == "legacy" and (commits != 0 or removed != 0):
-        raise AssertionError("legacy RIR published an inactive overlay")
+        raise AssertionError("legacy BRS published an inactive overlay")
     if cache != "legacy" and require_proposal and (commits == 0 or removed == 0):
-        raise AssertionError(f"{cache}: RIR did not commit the required active mask")
+        raise AssertionError(f"{cache}: BRS did not commit the required active mask")
     if removed < commits:
-        raise AssertionError("RIR committed without removing a row direction")
+        raise AssertionError("BRS committed without removing a row direction")
 
 
 def random_opb(rng: random.Random, index: int) -> str:
@@ -216,7 +217,7 @@ def main() -> int:
         if accepted != 20:
             raise AssertionError("could not generate enough random exact-MC cases")
 
-    print("Gate 4A scoped RIR exactness tests passed")
+    print("Gate 4A scoped BRS exactness tests passed")
     return 0
 
 

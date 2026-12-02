@@ -90,8 +90,10 @@ public:
 	uint64_t sats=0, nbackjumps=0, nbackjumps_sp=0;
 	uint64_t nbackjumps_with_lit=0, nbackjumps_without_lit=0;
 	uint64_t nchronological_backtracks=0;
+	uint64_t nanalysis_fallbacks=0;
 	uint64_t reduce_dbs_pre=0;
 	SimpStats simp_stats;
+	RootK root_k;
 
 	// Statistics: (read-only member variable)
 	// (copied over from Glucose solver.h) since we using rs::solver instead.
@@ -133,6 +135,7 @@ protected:
 
 	/// backtrack
 	btStateT backtrack(); // int backtrack_level = -1); //, Lit lit = lit_Undef, CRef cr = CRef_Undef);
+	btStateT closeBranch(); // proven simplification conflict, without a native Reason
 	void cancelCurDL();
 	void bjResolve(int level);
 	btStateT Resolve(int bk_level, rs::CRef cr, rs::Lit lit);
@@ -176,6 +179,9 @@ protected:
 	vector<RowInfo> rows_;
 	vector<EqGroup> groups_;
 	SimpRows simp_rows_;
+	SimpBudget simp_budget_;
+	SimpDirty simp_dirty_;
+	bool simp_active_ = false;
 	vec<vec<int>> occ_lists;
 
 	vec<rs::Lit> unitcls;			// The list of learnt unit clauses

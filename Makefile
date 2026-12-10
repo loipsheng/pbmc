@@ -4,12 +4,13 @@ SHELL := /bin/bash
 
 INPUT ?=
 ARGS ?=
-SMOKE_INPUT ?= benchmarks/opb/knapsack/k-dim-knapsack-bench-1-104-4.opb
+SMOKE_INPUT ?= examples/opb/two-components.opb
 GLPK_PREFIX ?= $(CURDIR)/.deps/glpk-4.65
 JOBS ?= 2
+PBMC_DEPS_ROOT ?= $(CURDIR)/.deps/local
 
 .PHONY: all release debug static release-lp debug-lp deps-glpk test-lp \
-	clean clean-deps rebuild setup run test help
+	clean clean-deps rebuild setup run test check help deps-gmp deps doctor reviewer reviewer-lp check-reviewer
 
 all: release
 
@@ -21,6 +22,25 @@ debug:
 
 static:
 	./build.sh rs
+
+deps-gmp:
+	PBMC_DEPS_ROOT="$(PBMC_DEPS_ROOT)" JOBS="$(JOBS)" sh scripts/build_gmp.sh
+
+deps: deps-gmp deps-glpk
+
+doctor:
+	cmake -S . -B build-doctor -DBUILD_TESTING=OFF
+
+reviewer: deps-gmp
+	cmake -S . -B build-reviewer -DCMAKE_BUILD_TYPE=Release -DPBMC_GMP_ROOT="$(PBMC_DEPS_ROOT)" -DPBMC_USE_GLPK=OFF -DPBMC_USE_PATOH=OFF -DPBMC_STATIC_BUILD=OFF
+	cmake --build build-reviewer -j$(JOBS)
+
+reviewer-lp: deps
+	cmake -S . -B build-reviewer-lp -DCMAKE_BUILD_TYPE=Release -DPBMC_GMP_ROOT="$(PBMC_DEPS_ROOT)" -DPBMC_USE_GLPK=ON -DPBMC_GLPK_ROOT="$(GLPK_PREFIX)" -DPBMC_USE_PATOH=OFF -DPBMC_STATIC_BUILD=OFF
+	cmake --build build-reviewer-lp -j$(JOBS)
+
+check-reviewer: reviewer-lp
+	ctest --test-dir build-reviewer-lp --output-on-failure -j$(JOBS)
 
 deps-glpk:
 	GLPK_PREFIX="$(GLPK_PREFIX)" JOBS="$(JOBS)" sh scripts/build_glpk.sh
@@ -52,6 +72,9 @@ run: release
 	fi
 	./bin/pbmc $(ARGS) "$(INPUT)"
 
+check: release
+	ctest --test-dir build --output-on-failure -j$(JOBS)
+
 test: release
 	@if [[ ! -f "$(SMOKE_INPUT)" ]]; then \
 		echo "找不到冒烟测试输入: $(SMOKE_INPUT)"; \
@@ -65,16 +88,23 @@ help:
 	@echo '  make release         编译 Release 动态链接版本到 bin/pbmc'
 	@echo '  make debug           编译 Debug 版本到 bin-debug/pbmc'
 	@echo '  make static          编译 Release 静态链接版本到 bin/pbmc'
+	@echo '  make doctor          检查系统 GMP/MPFR/Boost/zlib 与编译环境'
+	@echo '  make deps-gmp        从随附源码构建 m4、GMP/GMPXX，并运行 GMP 自检'
+	@echo '  make deps            本地安装 m4、GMP/GMPXX 与 GLPK，无 sudo/网络'
+	@echo '  make reviewer        用本地 GMP 构建到 build-reviewer/pbmc'
+	@echo '  make reviewer-lp     用本地 GMP、GLPK 构建到 build-reviewer-lp/pbmc'
+	@echo '  make check-reviewer  本地依赖 LP 构建及完整 CTest 回归'
 	@echo '  make deps-glpk       从仓库内 GLPK 4.65 压缩包安装到 .deps（无 sudo/网络）'
 	@echo '  make release-lp      编译启用 SB-LP/SC-LP/RIR-LP 的版本到 bin-lp/pbmc'
 	@echo '  make debug-lp        编译启用 LP 技术的 Debug 版本到 bin-debug-lp/pbmc'
 	@echo '  make test-lp         编译 LP 版本并运行完整 CTest'
-	@echo '  make clean           删除 build/bin 和 build-debug/bin-debug'
+	@echo '  make clean           删除普通、Debug 与 LP 版本的 build/bin 目录'
 	@echo '  make clean-deps      删除本地 .deps 依赖构建（普通 clean 不删除）'
 	@echo '  make rebuild         清理后重新编译 Release 版本'
-	@echo '  make setup           首次下载并拼装 GPMC/RoundingSat 完整源码'
+	@echo '  make setup           检查仓库随附的完整源码（不下载、不覆盖）'
 	@echo '  make run INPUT=...   编译后运行一个 OPB 文件，可通过 ARGS 传参数'
-	@echo '  make test            编译并运行一个背包实例作为冒烟测试'
+	@echo '  make test            编译并运行随仓库提供的小型 OPB 测例'
+	@echo '  make check           编译并运行完整 CTest 回归'
 	@echo '  make help            显示本帮助'
 	@echo
-	@echo '注意：make clean 不会运行 clean-up.sh，也不会删除源码或数据集。'
+	@echo '注意：make clean 及 clean-up.sh 都只清理编译产物，不删除源码或数据集。'

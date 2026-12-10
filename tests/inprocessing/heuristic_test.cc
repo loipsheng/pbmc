@@ -12,6 +12,37 @@ static void require(bool ok, const char* message) {
     if (!ok) throw std::logic_error(message);
 }
 
+class ScoreCounter : public PBcounter<mpz_class> {
+public:
+    explicit ScoreCounter(Configuration& options) : PBcounter(options) {}
+    void check(bool td, bool vcis, bool coefficient_phase) {
+        config.doTD = td;
+        config.alwTD = false;
+        config.useVCIS = vcis;
+        config.useCoeffPhase = coefficient_phase;
+        std::istringstream input("* #variable= 3 #constraint= 2\n"
+            "+2 x1 +1 ~x2 >= 2 ;\n+1 x2 +1 x3 >= 1 ;\n");
+        load(input);
+        pbins.renumberVar();
+        pbins.makeRenumberedCoeffPositive();
+        pbins.computeVarCoeffScore(config.coef_tdscore, false);
+        setNbVars(pbins.vars, true);
+        copyPBInsNPVar();
+        copyPBInsPhase();
+        setExtraVarScore();
+        // Preserve the original automatic TD skip, but never enable a separate
+        // coefficient ranking when the TD framework is explicitly disabled.
+        require(pbins.varCoeffScores.at(0) > 0, "fixture needs nonzero VCIS");
+        for (int v = 0; v < pbins.vars; ++v) {
+            require(exscore[v] == (td && vcis ? pbins.varCoeffScores.at(v) / 2 : 0),
+                    "VCIS ranking must stay inside the TD framework");
+            const int expected_phase = coefficient_phase && pbins.phase[v] > 0
+                ? v + 1 : -(v + 1);
+            require(phase[v + 1] == expected_phase, "coefficient phase ablation");
+        }
+    }
+};
+
 static HeuristicView graph(std::vector<int> variables,
                            std::vector<std::vector<int>> supports) {
     HeuristicView view{variables, variables, {}};
@@ -281,6 +312,13 @@ static void staticEngineChecks(HeuristicEngine& engine) {
 
 int main() {
     try {
+        for (bool td : {false, true}) {
+            for (bool vcis : {false, true}) {
+                Configuration options;
+                ScoreCounter counter(options);
+                counter.check(td, vcis, vcis);
+            }
+        }
         HeuristicEngine engine;
         auto star = graph({2, 7, 11, 20}, {{2, 11}, {7, 11}, {11, 20}});
         engine.configure(BranchHeuristic::BC, 3);

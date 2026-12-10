@@ -11,3 +11,5 @@ rm -rf bin-lp
 
 rm -rf build-debug-lp
 rm -rf bin-debug-lp
+
+rm -rf build-doctor build-reviewer build-reviewer-lp

@@ -1,364 +1,230 @@
-# PBMC 中文使用与开发指南
+# PBMC
 
-递归简化的当前实施指导见 [v1.2 指导](paper/PBMC_Recursive_Simplification_Codex_Implementation_Guide_v1.2_CN.md)，其中第 17 节记录补丁对齐、现有 cache 合同、SC/超图与 Adaptive K 的后续安排。
+PBMC 是精确伪布尔模型计数器，基于 GPMC 的分量分解与缓存框架、RoundingSat 的 PB 传播和冲突学习。本仓库还包含递归简化与 EDPLLSim 启发式迁移代码，默认运行无权精确模型计数（`-mode=0`）。
 
-PBMC 是一个精确的伪布尔模型计数器（Pseudo-Boolean Model Counter），实现论文 *On Top-Down Pseudo-Boolean Model Counting* 中的 top-down 计数方法。它建立在 GPMC 的分量分解与缓存框架和 RoundingSat 的伪布尔传播、冲突分析能力之上，并加入了面向 PB 约束的 VCIS 变量启发式与缓存表示。
+## 1. 目录与开发入口
 
-本仓库最初只保存相对于 GPMC 和 RoundingSat 修改过的文件。第一次构建前，需要先下载指定版本的上游源码并进行拼装。
-
-## 1. 环境依赖
-
-构建需要支持 C++17 的编译器，以及 Git、Make、CMake、GMP、MPFR、Boost iostreams 和 zlib。
-
-Ubuntu/Debian 上可参考：
-
-```bash
-sudo apt install build-essential cmake git \
-  libgmp-dev libmpfr-dev libboost-iostreams-dev zlib1g-dev
+```text
+src/
+  core/                 输入、计数、缓存、递归简化和变量启发式
+  preprocessor/         预处理与树分解接口
+  ddnnf/                d-DNNF 支持（暂保留）
+  utils/                参数解析和系统工具
+lib/
+  roundingsat/          已适配 PBMC 的 RoundingSat 源码
+  flow-cutter-pace17/   树分解库
+  mpfr/                 MPFR C++ 包装头文件
+  mtl/                  MiniSat 风格基础容器
+utils/archives/        m4、GMP、GLPK 的源码压缩包
+examples/opb/           六个小型 PB 测例，随仓库保存
+scripts/                依赖构建与实验脚本
+tests/                 回归测试
+docs/                  开发说明与实验记录
+paper/                 原论文与实现指导
+archive/               历史上游覆盖包，不参与构建
+AAAI_EDPLLSim/         EDPLLSim 参考项目
+build*/                CMake 编译中间文件（自动生成）
+bin*/                  可执行程序（自动生成）
+.deps/                 本地依赖安装与编译文件（自动生成）
 ```
 
-## 2. 第一次安装
+核心阅读顺序：`src/core/Main.cc` → `Instance.cc` → `Counter.cc` → `ComponentManager.cc` → `ComponentCache.cc`。递归简化在 `src/core/simplify.cc`，迁移启发式在 `src/core/heuristic.cc`。
 
-只在首次克隆、完整源码尚未拼装时运行：
+**完整源码已随仓库保存，直接修改 `src/` 或 `lib/roundingsat/`，不再同步两份 mod 文件。** 目录迁移、依赖分类和 mode 清理边界见 [整理说明](docs/development/REPOSITORY_LAYOUT_CN.md)。旧开发文档的路径按该说明映射。
 
-```bash
-make setup
-```
+## 2. 编译和清理
 
-它会执行 `setup-complete-code.sh`：
-
-1. 下载固定提交的 GPMC；
-2. 下载固定提交的 RoundingSat；
-3. 将 `pbmc-mod/` 中的 PBMC 修改覆盖到 GPMC 源码；
-4. 将 `roundingsat-mod/` 中的修改覆盖到 RoundingSat 源码；
-5. 生成 `core/`、`roundingsat/`、`preprocessor/` 等完整源码目录。
-
-正常修改和重新编译不需要再次运行 `make setup`。
-
-注意：`setup-complete-code.sh` 中的 `set -e` 当前被注释，网络下载失败后脚本可能继续执行。因此 setup 后必须运行 `make`，以编译结果确认源码是否完整。
-
-## 3. 编译
-
-默认编译 Release 动态链接版本：
+需要 C++17 编译器、Make、CMake、GMP、MPFR、Boost 和 zlib。Ubuntu/Debian 可安装：
 
 ```bash
+sudo apt update
+sudo apt install build-essential cmake python3 xz-utils libgmp-dev libmpfr-dev \
+  libboost-iostreams-dev zlib1g-dev
 make
 ```
 
-等价于：
+编译后运行 `./bin/pbmc`。`make` 支持增量编译，不需要重复 setup。
+
+| 命令 | 用途 / 输出 |
+|---|---|
+| `make` / `make release` | Release：`bin/pbmc` |
+| `make debug` | Debug：`bin-debug/pbmc` |
+| `make static` | 静态版本：`bin/pbmc`，需要系统静态依赖 |
+| `make release-lp` | 构建本地 GLPK，再输出 `bin-lp/pbmc` |
+| `make debug-lp` | LP Debug：`bin-debug-lp/pbmc` |
+| `make test` | 运行随仓库保存的双分量测例，预期 9 |
+| `make check` | 普通构建完整 CTest 回归 |
+| `make test-lp` | LP 构建完整 CTest 回归 |
+| `make clean` | 清理各 build/bin 目录，保留源码、数据和 `.deps` |
+| `make clean-deps` | 删除本机 `.deps` 依赖安装 |
+| `make setup` | 仅检查完整源码，不联网、不覆盖源码 |
+| `make doctor` | 配置阶段检查系统依赖，缺失时给出安装提示 |
+| `make deps` | 本地构建 m4、GMP/GMPXX、GLPK；包含 GMP 自检 |
+| `make reviewer` | 使用本地 GMP：`build-reviewer/pbmc` |
+| `make reviewer-lp` | 使用本地 GMP 与 GLPK：`build-reviewer-lp/pbmc` |
+| `make check-reviewer` | 本地依赖 LP 构建并运行完整回归 |
+
+`clean-up.sh` 现在也调用普通构建清理。旧版会删除源码的脚本已归档，不能作为日常清理入口。
+
+可通过 `make JOBS=4` 调整编译并行度。Release 与 static 共用 `bin/pbmc`；Debug、LP 使用独立目录。保留 `bin/` 便于同时保有多个版本，也便于清理构建产物；放根目录同样可行，不影响算法性能。
+
+直接使用 CMake：
 
 ```bash
-make release
-./build.sh r
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j2
+./build/pbmc examples/opb/or.opb
 ```
 
-最终程序为：
-
-```text
-bin/pbmc
-```
-
-其他构建命令：
-
-```bash
-make debug       # Debug 版本：bin-debug/pbmc
-make static      # 尝试构建静态链接版本：bin/pbmc
-make clean       # 只删除编译产物
-make rebuild     # clean 后重新编译 Release
-make help        # 查看 Makefile 帮助
-```
-
-`make` 支持增量编译。修改一个 `.cc` 或 `.h` 后直接再次运行 `make` 即可，通常不需要先执行 `make clean`。
-
-`make static` 和 `make release` 都会写入 `bin/pbmc`，后执行的版本会覆盖前一个版本。
-
-### 3.1 启用 LP 简化（审稿人复现入口）
-
-SB-LP、SC-LP 和 RIR-LP 使用 GLPK。仓库已经随
-`AAAI_EDPLLSim/utils/glpk-4.65.tar.gz` 保存 GLPK 4.65 源码包及许可文件，
-因此下面的构建不联网，也不执行 `sudo`：
+LP 的 GLPK 4.65 源码包位于 `utils/archives/`，本地构建不联网、无需 sudo：
 
 ```bash
 make release-lp
+./bin-lp/pbmc -mode=0 -inprocess -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
-该命令先把 GLPK 静态安装到 `.deps/glpk-4.65`，再用
-`PBMC_USE_GLPK=ON` 构建 `bin-lp/pbmc`。完整 LP 回归测试可执行：
+系统依赖由系统包管理器提供；不要把本机 `/usr/lib` 复制进仓库。外部 GLPK 可用 `-DPBMC_USE_GLPK=ON -DPBMC_GLPK_ROOT=/path/to/glpk` 指定。
+
+### 审稿人复现入口
+
+不要假设审稿人的机器已经安装 GMP。上述 apt 命令给出了 Ubuntu/Debian 的完整基础依赖；没有 sudo 或希望固定 GMP 版本时，可使用随仓库提供的源码包：
 
 ```bash
-make test-lp
+# 先准备 C/C++ 编译器、Make、CMake、tar/xz、sha256sum，以及 MPFR、Boost、zlib 开发包。
+make reviewer-lp JOBS=2
+./build-reviewer-lp/pbmc -mode=0 -heuristic=legacy -td -vcis=on examples/opb/two-components.opb
+make check-reviewer JOBS=2
 ```
 
-也可分开执行 `make deps-glpk` 和 `make debug-lp`。普通 `make clean` 不删除
-本地依赖；只有显式执行 `make clean-deps` 才会删除 `.deps`。若使用系统
-GLPK，可直接向 CMake 传入 `-DPBMC_USE_GLPK=ON`，必要时再传
-`-DPBMC_GLPK_ROOT=/path/to/prefix`。
+`make reviewer-lp` 从 `utils/archives/` 构建 m4 1.4.19、GMP 6.2.0（含 GMPXX）和 GLPK 4.65，执行 GMP 的 `make check`，再编译 PBMC。依赖构建不联网、不执行 sudo、不修改系统安装。本地 GMP 位于 `.deps/local/`，GLPK 位于 `.deps/glpk-4.65/`。CMake 显示实际 GMP/GMPXX 路径；指定本地 GMP 前缀后缺失文件会直接报错，不会偷偷退回系统 GMP。
 
-## 4. 清理命令的区别
+MPFR、Boost、zlib、编译工具仍需按上面的 apt 命令准备，**并非零依赖、完全离线环境的一键安装包**。缺失这些依赖时，配置阶段会报错。Python 3 用于完整回归测试。PaToH 不包含在这条默认复现命令中；DHP/DHP-P/SHP 实验需另按第 6 节准备 PaToH。
 
-### `make clean` / `clean.sh`
+只需要普通构建时使用 `make reviewer`。程序使用本地动态 GMP，链接器搜索路径由 CMake 写入程序，不需要手动设置 `LD_LIBRARY_PATH`；整个目录移到其他路径后应重新构建。对复现包内容和缺依赖处理的完整说明见 [依赖说明](utils/README.md)。
 
-只删除：
+## 3. 可以直接运行的 PB 测例
 
-```text
-build/
-bin/
-build-debug/
-bin-debug/
-```
-
-不会删除源码和 benchmark，可用于日常开发。
-
-### `clean-up.sh`
-
-会删除 setup 拼装出来的完整源码目录：
-
-```text
-core/ ddnnf/ flow-cutter-pace17/ mpfr/ mtl/
-preprocessor/ roundingsat/ utils/ temp-source-clones/
-```
-
-它不是普通的编译清理命令。修改源码后不要运行它，否则尚未同步回 `pbmc-mod/` 或 `roundingsat-mod/` 的改动可能丢失。
-
-## 5. 运行普通精确模型计数
-
-运行一个未压缩的 OPB 文件：
+以下文件全部随仓库保存，不依赖本地 benchmark 数据集。先在项目根目录执行 `make`，再运行：
 
 ```bash
-./bin/pbmc input.opb
+# x1 OR x2：01、10、11，共 3 个满足赋值
+./bin/pbmc -mode=0 examples/opb/or.opb
+
+# 三个变量恰好一个取 1：共 3 个
+./bin/pbmc -mode=0 examples/opb/exactly-one.opb
+
+# 2*x1 + 3*x2 + x3 >= 3：共 5 个
+./bin/pbmc -mode=0 examples/opb/weighted-terms.opb
+
+# 包含取反文字 ~x2 和等式：共 2 个
+./bin/pbmc -mode=0 examples/opb/negated.opb
+
+# 两个独立分量，每个 3 个解：3*3 = 9
+./bin/pbmc -mode=0 examples/opb/two-components.opb
+
+# 相互矛盾：0 个
+./bin/pbmc -mode=0 examples/opb/unsat.opb
 ```
 
-也可以通过 Makefile 编译并运行：
+| 测例 | 预期精确计数 |
+|---|---:|
+| `or.opb` | 3 |
+| `exactly-one.opb` | 3 |
+| `weighted-terms.opb` | 5 |
+| `negated.opb` | 2 |
+| `two-components.opb` | 9 |
+| `unsat.opb` | 0 |
+
+`weighted-terms` 中的数字是**约束系数**，运行的仍是普通 MC，不是加权模型计数。
+
+也可以使用 Makefile 运行并传参：
 
 ```bash
-make run INPUT=input.opb
+make run INPUT=examples/opb/two-components.opb ARGS="-mode=0 -td -vcis=on"
+./bin/pbmc -mode=0 -inprocess -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
-传递额外参数：
+计数看输出中的 `c s exact arb int N`。例如 `c s exact arb int 9` 表示精确模型数为 9；不可满足时为 0。`log10-estimate` 只是数量级展示。
 
-```bash
-make run INPUT=input.opb ARGS="-mode=2"
-```
-
-运行仓库中的冒烟测试：
-
-```bash
-make test
-```
-
-默认测试输入是：
-
-```text
-benchmarks/opb/knapsack/k-dim-knapsack-bench-1-104-4.opb
-```
-
-## 6. OPB 输入格式
-
-示例：
+OPB 文件头声明变量数和约束数，文字使用 `x1`、`~x1`，约束以分号结束：
 
 ```opb
-* #variable= 3 #constraint= 2
-*
-+2 x1 -3 x2 +4 ~x3 >= 4;
-+1 x1 +1 x2 = 1;
+* #variable= 3 #constraint= 1
++2 x1 +3 x2 +1 x3 >= 3 ;
 ```
 
-含义：
+当前解析器支持 `>=`、`<=`、`=` 和负系数；变量编号必须在头部声明范围内。
 
-- 变量为 `x1`、`x2`、`x3`；
-- `~x3` 表示非 `x3`；
-- 每一行以分号结束；
-- 支持 `>=` 和 `=` 约束。
+## 4. 论文中的 VCIS 与树分解
 
-变量编号必须与头部声明一致。例如 `#variable= 3` 时，只能使用 `x1` 到 `x3`。
+论文实验使用原有的两种启发式设置：
 
-## 7. 计数模式
+| 设置 | 额外变量评分（`-heuristic=legacy -vs=1`） |
+|---|---|
+| GPMC-heu 基线 | 树分解评分，然后用出现频率、activity 打破平局 |
+| VCIS-heu | `(树分解评分 + VCIS 系数影响评分) / 2`，然后用相同规则打破平局 |
 
-通过 `-mode=N` 选择：
+VCIS 是对 GPMC 原有变量启发式的增强。[论文 §3.2、§4.3 / Table 2](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.SAT.2025.31) 的两条曲线均使用 PBMC，比较原有启发式与加入 VCIS 后的启发式。
 
-| 模式 | 名称 | 含义 |
-|---:|---|---|
-| 0 | MC | 普通精确模型计数，默认值 |
-| 1 | WMC | 加权模型计数 |
-| 2 | PMC | 投影模型计数 |
-| 3 | WPMC | 加权投影模型计数 |
-
-投影变量可在 OPB 中写为：
-
-```opb
-* p show 3 5 8 0
-```
-
-表示只统计 `x3`、`x5`、`x8` 上能够扩展成完整满足解的不同赋值。运行：
+本仓库沿用该组合，不提供人为选择“关闭 TD、单独启用 VCIS”的模式。`-no-td -vcis=on` 会报错。比较入口为：
 
 ```bash
-./bin/pbmc -mode=2 input.opb
+# 原有 GPMC 启发式框架：保留 TD，关闭 VCIS 评分及系数相位
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=off examples/opb/weighted-terms.opb
+
+# 同一框架加入 VCIS（默认行为）
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on examples/opb/weighted-terms.opb
 ```
 
-当前解析器只支持一行投影集合，不能把投影变量拆成多行 `* p show`。
+`-vcis=auto` 是默认值，用于兼容原实现；它在 TD 框架内加入 VCIS，并保留原系数相位。`-vcis=off` 同时关闭系数评分与系数相位拷贝。论文原实验版本的相位设置仍需单独核实，因此上述命令是当前代码的受控对照入口。
 
-## 8. 输出解释
+已有的 `-no-td` 保留，用于调试或迁移启发式实验；默认 legacy 此时按出现频率、activity 选变量，不加入 TD/VCIS 排序分数，系数相位仍沿用原行为。它不代表论文中的 GPMC-heu 基线。
 
-典型输出：
+TD 的原有自动退化也保留：变量少、图太密或树宽不合适时会 `skip td` / `ignore td`，这时 TD 分数为零，VCIS 增强版本仍按原代码合分。这与新增一个独立 VCIS 模式不同。强制构建 TD 可用 `-alwtd`；布尔参数是 `-td` / `-no-td`，不是 `-td=false`。`-varscore` 外部评分优先。
 
-```text
-s SATISFIABLE
-c s type mc
-c s exact arb int 5028
-c s log10-estimate 3.70139526901392
-```
+小测例只验证参数和计数，不用于性能结论。本次保留原评分公式；已有的公式实现差异记在 [实现核查](docs/development/REPOSITORY_LAYOUT_CN.md#vcis-实现核查)，未在目录整理中修改。
 
-解释：
+## 5. 其他 mode 暂保留
 
-- `s SATISFIABLE`：公式至少存在一个满足赋值；
-- `type mc`：本次执行的是普通模型计数；
-- `exact`：结果是精确值，不是近似值；
-- `arb int`：使用任意精度整数保存结果；
-- `5028`：精确模型数量；
-- `log10-estimate`：模型数量的十进制对数，便于观察大整数数量级。
+| 参数 | 功能 |
+|---|---|
+| `-mode=0` | 无权精确模型计数 MC（默认，当前开发重点） |
+| `-mode=1` | 加权模型计数 WMC |
+| `-mode=2` | 投影模型计数 PMC |
+| `-mode=3` | 加权投影模型计数 WPMC |
 
-## 9. Benchmark
+其他 mode 可以后续移除，但与数值模板、投影变量编号、权重、缓存和 d-DNNF 有共享代码。本次保留实现与参数，日常使用显式写 `-mode=0` 即可。建议最后单独清理，先建立 MC 基线，再逐项验证和删除。
 
-当前 OPB 数据已解压为普通文本文件，可直接交给 PBMC：
+## 6. EDPLLSim 启发式与实验
 
-```text
-benchmarks/opb/auction/      1000 个 Auction 实例
-benchmarks/opb/knapsack/     1000 个多维背包实例
-benchmarks/opb/graph/        1500 个 Sensor placement 实例
-benchmarks/cost-graph/       1500 个 cost-aware Sensor placement 实例
-```
-
-例如：
+可选 `-heuristic=legacy|dom|random|bc|dhp|wdeg|domwdeg|bc-p|dhp-p|domwdeg-p|shp`。默认 `legacy` 使用原 `-vs=0/1` 行为；迁移策略当前要求 `-mode=0` 且不启用 d-DNNF。
 
 ```bash
-./bin/pbmc \
-  benchmarks/opb/knapsack/k-dim-knapsack-bench-1-104-4.opb
+./bin/pbmc -mode=0 -no-td -heuristic=bc examples/opb/two-components.opb
+./bin/pbmc -mode=0 -no-td -heuristic=domwdeg-p -inprocess \
+  -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
-`benchmarks/cnf/` 是使用 PBLib 将 PB 约束编码成 CNF 后的数据，主要供 CNF 模型计数器使用，不是 PBMC 的原生输入。
-
-## 10. 参数和树分解
-
-部分实验性参数被作者从帮助信息中隐藏，但解析器仍可识别。布尔选项的写法是：
+DHP、DHP-P、SHP 需要 PaToH，默认关闭。外部安装可指定 `PBMC_PATOH_ROOT`，也可放到本地 `lib/patoh/include/patoh.h`、`lib/patoh/lib/libpatoh.a`；CMake 仍兼容查找 `AAAI_EDPLLSim/` 中现有头文件和库。
 
 ```bash
--td          # 开启树分解
--no-td       # 关闭树分解
+cmake -S . -B build-patoh -DCMAKE_BUILD_TYPE=Release \
+  -DPBMC_USE_PATOH=ON -DPBMC_PATOH_ROOT=/path/to/patoh
+cmake --build build-patoh -j2
+./build-patoh/pbmc -mode=0 -no-td -heuristic=dhp examples/opb/two-components.opb
 ```
 
-不是 `-td=false`。
+`-heuristic-fallback=legacy|dom` 控制评分失败时的回退，默认 legacy；种子使用 `-heuristic-seed=1`。P 策略继承候选队列；SHP 在根部构建静态顺序。设计见 [迁移指导](paper/EDPLLSim_to_PBMC_Heuristic_Migration_Guide_CN.md)，批量比较见 [实验说明](docs/heuristics/README.md) 和 `scripts/compare_heuristics.py`。
 
-默认启发式不是单独的 GPMC 树分解启发式，而是：
+本地大型实例位于 `benchmarks/opb/{auction,knapsack,graph}/`、`benchmarks/cost-graph/`；这些数据不随 Git 分发。`benchmarks/cnf/` 是编码后的 CNF 数据，不是这里的原生 OPB 输入。
 
-```text
-树分解分数 + PBMC 的 VCIS 系数影响分数
-→ 当前分量内变量频率
-→ RoundingSat activity
-```
+## 7. 开发资料
 
-树分解只影响变量顺序和运行性能，不改变精确计数结果。对于变量太少、图太密或树宽过大的实例，PBMC 会自动输出 `skip td` 或 `ignore td`。
+- [目录整理、mod 与依赖说明](docs/development/REPOSITORY_LAYOUT_CN.md)
+- [当前代码架构](docs/development/PBMC_CURRENT_ARCHITECTURE_CN.md)
+- [代码与改进模块指南](docs/development/PBMC_CODE.md)
+- [简化技术与冲突学习](docs/development/PBMC_SIMPLIFICATION.md)
+- [历史文件逐项说明](docs/development/PBMC_FILE_AND_DIRECTORY_GUIDE_CN.md)
+- [递归简化 v1.2 指导](paper/PBMC_Recursive_Simplification_Codex_Implementation_Guide_v1.2_CN.md)
 
-当前实现中，命令行使用 `-no-td` 还会跳过 VCIS 分数的合并，因此它并不只是单纯关闭树分解；做启发式消融实验前应检查源码控制流。
-
-## 11. 源码结构与修改位置
-
-如果准备开始阅读、修改递归简化、根预处理器或变量启发式，先阅读：
-
-- [PBMC 当前代码连接架构与递归简化接入指南](PBMC_CURRENT_ARCHITECTURE_CN.md)
-- [PBMC 代码框架与四个改进模块开发指南](PBMC_CODE.md)
-- [PBMC 无权精确模型计数简化技术与冲突学习指南](PBMC_SIMPLIFICATION.md)
-- [PBMC 文件与目录逐项说明](PBMC_FILE_AND_DIRECTORY_GUIDE_CN.md)
-
-主要目录：
-
-```text
-core/                   PBMC 输入、计数、分量缓存和主程序
-roundingsat/            PB 传播、冲突分析和学习约束
-preprocessor/           GPMC 预处理遗留代码与树分解接口
-flow-cutter-pace17/     FlowCutter 树分解库
-ddnnf/                  可选 d-DNNF 功能
-mtl/                    MiniSat 风格基础容器
-utils/                  参数解析和系统工具
-pbmc-mod/               Git 跟踪的 PBMC 修改文件
-roundingsat-mod/        Git 跟踪的 RoundingSat 修改文件
-```
-
-核心调用顺序：
-
-```text
-core/Main.cc
-  → core/Instance.cc                 读取、正规化、预处理、VCIS
-  → roundingsat/parsing.cpp          建立 RoundingSat 约束
-  → core/Counter.cc                  top-down 计数主循环
-  → core/ComponentManager.cc         分量分解与分支变量选择
-  → core/ComponentCache.cc           分量缓存
-```
-
-日常开发可以先修改根目录下参与编译的完整源码，例如：
-
-```text
-core/Counter.cc
-roundingsat/Solver.cpp
-```
-
-验证完成后，需要把 PBMC 修改同步回对应的持久目录：
-
-```text
-core/Counter.cc          → pbmc-mod/core/Counter.cc
-roundingsat/Solver.cpp   → roundingsat-mod/Solver.cpp
-```
-
-如果修改的上游文件原来不在 `*-mod/` 中，也需要按相同相对路径加入相应的 mod 目录，否则重新 setup 后无法恢复该修改。
-
-## 12. 推荐开发流程
-
-```bash
-# 1. 修改源码
-vim core/Counter.cc
-
-# 2. 增量编译
-make
-
-# 3. 小实例验证
-make test
-
-# 4. 指定实例运行
-make run INPUT=benchmarks/opb/knapsack/某个实例.opb
-
-# 5. 需要调试时
-make debug
-gdb --args ./bin-debug/pbmc input.opb
-```
-
-在开始实现递归内简化、预处理器或新启发式之前，建议先为若干小实例保存基准精确计数，以便每次修改后进行回归验证。
-
-## 13. EDPLLSim 启发式
-
-新增的 `core/heuristic.h` 和 `core/heuristic.cc` 已接入 Dom、Random、BC、DHP、Wdeg、Dom/Wdeg、BC-P、DHP-P、Dom/Wdeg-P 和 SHP。默认 `-heuristic=legacy` 沿用原 `-vs=0/1` 行为。当前新增策略支持 exact MC（`-mode=0`，不启用 d-DNNF）。
-
-```bash
-# 使用仓库已有的 PaToH 头文件与 Linux x86-64 静态库
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPBMC_USE_PATOH=ON
-cmake --build build --target pbmc-bin heuristic-test -j2
-./build/pbmc -no-td -heuristic=dhp -heuristic-seed=1 input.opb
-./build/pbmc -no-td -heuristic=dhp-p -heuristic-seed=1 input.opb
-./build/pbmc -no-td -heuristic=shp -heuristic-seed=1 input.opb
-./build/pbmc -no-td -heuristic=bc -inprocess -simp-cache=residual input.opb
-ctest --test-dir build -R '^heuristic_' --output-on-failure
-```
-
-可选值为 `legacy|dom|random|bc|dhp|wdeg|domwdeg|bc-p|dhp-p|domwdeg-p|shp`。`-heuristic-fallback=legacy|dom` 控制空割、零加权度或评分预算耗尽时的回退，默认 legacy。BC 和 DHP 的内部工作预算目前为 200 万，统计输出包含选择次数、回退原因、PaToH 调用数、增权次数和构图/选择耗时。
-
-P 模式优先消费从父问题继承的候选顺序，候选耗尽才重新计算。DHP-P 保存整个割集，BC-P 保存最高中心性的并列变量，再按 Dom/Wdeg、稳定变量 ID 排序；Dom/Wdeg-P 保存最小比值的并列变量。候选顺序不可变，组件各有自己的游标；决策节点为两个值分支保存同一份初始快照。队列不写入模型计数缓存，回跳随搜索栈释放后代状态。统计中的 `Heuristic P queue` 给出命中、跳过和重算次数。
-
-SHP 在根传播、化简稳定后且首次分解前建立静态顺序：先输出割集，再广度优先处理左右子问题；每次子分区保留全部根约束作为顶点，与 EDPLLSim 的构图方向一致。各分支独立保存 `shp_next` 游标，搜索中只过滤当前候选，不再分区。根构建累计输入扫描预算为 200 万；预算耗尽或后端失败的子问题按稳定 ID 顺序追加，保证顺序完整。`Heuristic SHP` 统计根构建次数、回退叶子数、跳过变量数和根构建耗时。
-
-PaToH 默认关闭；未开启时显式选择 DHP、DHP-P 或 SHP 会在启动时报错，其余策略可正常构建和运行。外部安装可通过 `-DPBMC_PATOH_ROOT=/path/to/patoh` 指定。Wdeg 及 P 模式排序使用的历史按稳定行版本维护，真实原生传播冲突与 RPR 双行冲突会增权，BICP 临时探测失败不增权；无法映射到基础行的学习约束冲突单独统计并跳过。
-
-完整设计见 [迁移指导](paper/EDPLLSim_to_PBMC_Heuristic_Migration_Guide_CN.md)。
-
-性能比较工具为 `scripts/compare_heuristics.py`，使用和实验说明见 [启发式基准实验](docs/heuristics/README.md)。默认关闭递归化简，串行比较六种主要策略，并保存原始日志、计数一致性检查和 CSV 汇总。
-
-## 许可证
-
-PBMC 及所使用的上游组件分别遵循仓库中声明的许可证。分发或重构第三方代码时，应保留对应的许可证和来源说明。
+PBMC 与上游组件各自保留原有许可证和来源说明，见根目录 `LICENSE` 及各依赖目录。

@@ -524,6 +524,7 @@ void PBcounter<T_data>::copyPBInsNPVar() {
 
 template<typename T_data>
 void PBcounter<T_data>::copyPBInsPhase() {
+	if (!config.useCoeffPhase) return;
 	for (int i = 0; i < pbins.phase.size(); i++) {
 		// phase[i+1] = pbins.phase[i]; // phase in counter is 1 indexed, pashe in pbins is 0 indexed
 		if (pbins.phase[i] > 0) {
@@ -1906,8 +1907,7 @@ void PBcounter<T_data>::setExtraVarScore()
 		setGivenVarScore();
 	else if(config.doTD) {
 		computeTDScore();
-		// adding coefficient score
-		addCoeffVarScore();
+		if(config.useVCIS) addCoeffVarScore();
 	}
 }
 

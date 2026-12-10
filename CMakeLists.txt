@@ -1,17 +1,67 @@
 cmake_minimum_required(VERSION 3.5)
 project(pbmc CXX)
 set(CMAKE_CXX_STANDARD 17)
-
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(PBMC_STATIC_BUILD "build pbmc as a static execution file" off)
+if(PBMC_STATIC_BUILD)
+  set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
+endif()
+
+# Resolve required dependencies at configure time. An explicit local GMP prefix
+# must never silently fall back to the reviewer's system GMP.
+set(PBMC_GMP_ROOT "" CACHE PATH "optional local GMP installation prefix")
+foreach(variable PBMC_GMP_INCLUDE_DIR PBMC_GMPXX_INCLUDE_DIR PBMC_GMP_LIBRARY PBMC_GMPXX_LIBRARY)
+  unset(${variable} CACHE)
+endforeach()
+if(PBMC_GMP_ROOT)
+  find_path(PBMC_GMP_INCLUDE_DIR gmp.h PATHS "${PBMC_GMP_ROOT}/include" NO_DEFAULT_PATH)
+  find_path(PBMC_GMPXX_INCLUDE_DIR gmpxx.h PATHS "${PBMC_GMP_ROOT}/include" NO_DEFAULT_PATH)
+  find_library(PBMC_GMP_LIBRARY NAMES gmp PATHS "${PBMC_GMP_ROOT}/lib" "${PBMC_GMP_ROOT}/lib64" NO_DEFAULT_PATH)
+  find_library(PBMC_GMPXX_LIBRARY NAMES gmpxx PATHS "${PBMC_GMP_ROOT}/lib" "${PBMC_GMP_ROOT}/lib64" NO_DEFAULT_PATH)
+else()
+  find_path(PBMC_GMP_INCLUDE_DIR gmp.h)
+  find_path(PBMC_GMPXX_INCLUDE_DIR gmpxx.h)
+  find_library(PBMC_GMP_LIBRARY NAMES gmp)
+  find_library(PBMC_GMPXX_LIBRARY NAMES gmpxx)
+endif()
+if(NOT PBMC_GMP_INCLUDE_DIR OR NOT PBMC_GMPXX_INCLUDE_DIR OR
+   NOT PBMC_GMP_LIBRARY OR NOT PBMC_GMPXX_LIBRARY)
+  message(FATAL_ERROR "GMP with C++ support is missing. Run 'make deps-gmp' and set PBMC_GMP_ROOT=.deps/local, or install libgmp-dev. An explicit PBMC_GMP_ROOT must contain GMP and GMPXX.")
+endif()
+add_library(gmp UNKNOWN IMPORTED GLOBAL)
+set_target_properties(gmp PROPERTIES IMPORTED_LOCATION "${PBMC_GMP_LIBRARY}"
+  INTERFACE_INCLUDE_DIRECTORIES "${PBMC_GMP_INCLUDE_DIR}")
+add_library(gmpxx UNKNOWN IMPORTED GLOBAL)
+set_target_properties(gmpxx PROPERTIES IMPORTED_LOCATION "${PBMC_GMPXX_LIBRARY}"
+  INTERFACE_INCLUDE_DIRECTORIES "${PBMC_GMPXX_INCLUDE_DIR}" INTERFACE_LINK_LIBRARIES gmp)
+include_directories(BEFORE "${PBMC_GMP_INCLUDE_DIR}" "${PBMC_GMPXX_INCLUDE_DIR}")
+message(STATUS "PBMC GMP: ${PBMC_GMP_LIBRARY}")
+message(STATUS "PBMC GMPXX: ${PBMC_GMPXX_LIBRARY}")
+
+find_path(PBMC_MPFR_INCLUDE_DIR mpfr.h)
+find_library(PBMC_MPFR_LIBRARY NAMES mpfr)
+if(NOT PBMC_MPFR_INCLUDE_DIR OR NOT PBMC_MPFR_LIBRARY)
+  message(FATAL_ERROR "MPFR is missing. On Ubuntu/Debian install libmpfr-dev; see README dependency setup.")
+endif()
+add_library(mpfr UNKNOWN IMPORTED GLOBAL)
+set_target_properties(mpfr PROPERTIES IMPORTED_LOCATION "${PBMC_MPFR_LIBRARY}"
+  INTERFACE_INCLUDE_DIRECTORIES "${PBMC_MPFR_INCLUDE_DIR}" INTERFACE_LINK_LIBRARIES gmp)
+find_path(PBMC_BOOST_INCLUDE_DIR boost/multiprecision/gmp.hpp)
+if(NOT PBMC_BOOST_INCLUDE_DIR)
+  message(FATAL_ERROR "Boost headers are missing. On Ubuntu/Debian install libboost-iostreams-dev; see README dependency setup.")
+endif()
+include_directories("${PBMC_BOOST_INCLUDE_DIR}")
+find_package(ZLIB REQUIRED)
+
 option(RS_LOWER_PREC "Int256 instead of mpz_int in parts of roundingsat" ON)
 option(PBMC_USE_GLPK "enable GLPK-backed LP simplification candidates" OFF)
 option(PBMC_USE_PATOH "enable PaToH-backed DHP, DHP-P and SHP branch heuristics" OFF)
 set(PBMC_PATOH_ROOT "" CACHE PATH "optional PaToH installation prefix")
 if(PBMC_USE_PATOH)
   find_path(PBMC_PATOH_INCLUDE_DIR patoh.h HINTS
-    "${PBMC_PATOH_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/src")
+    "${PBMC_PATOH_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/include" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/src")
   find_library(PBMC_PATOH_LIBRARY NAMES patoh HINTS
-    "${PBMC_PATOH_ROOT}/lib" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/lib")
+    "${PBMC_PATOH_ROOT}/lib" "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/lib" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/lib")
   if(NOT PBMC_PATOH_INCLUDE_DIR OR NOT PBMC_PATOH_LIBRARY)
     message(FATAL_ERROR "PBMC_USE_PATOH requires patoh.h and libpatoh; set PBMC_PATOH_ROOT or disable it")
   endif()
@@ -35,7 +85,9 @@ if(PBMC_USE_GLPK)
 endif()
 
 link_directories(/usr/local/lib)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/flow-cutter-pace17/src ${CMAKE_CURRENT_SOURCE_DIR}/roundingsat /usr/local/include)
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/lib
+  ${CMAKE_CURRENT_SOURCE_DIR}/lib/flow-cutter-pace17/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/lib/roundingsat /usr/local/include)
 
 IF(APPLE)
   # apple machines cannot static compile because lack of system files, linking default homebrew dir
@@ -58,19 +110,19 @@ IF(RS_LOWER_PREC)
   add_definitions("-DLOW_PREC")
 ENDIF()
 
-add_subdirectory(flow-cutter-pace17)
-add_subdirectory(roundingsat)
+add_subdirectory(lib/flow-cutter-pace17)
+add_subdirectory(lib/roundingsat)
 
-add_library(pbmc STATIC 
-	core/ComponentCache.cc core/ComponentManager.cc core/Counter.cc core/simplify.cc
-	core/Config.cc core/Instance.cc core/heuristic.cc ddnnf/DecisionTree.cc
-	core/Solver.cc 
-	utils/Options.cc utils/System.cc
-	preprocessor/Preprocessor.cc preprocessor/TestSolver.cc 
-	preprocessor/lib_sharpsat_td/subsumer.cpp
-	preprocessor/TreeDecomposition.cc preprocessor/IFlowCutter.cc
+add_library(pbmc STATIC
+	src/core/ComponentCache.cc src/core/ComponentManager.cc src/core/Counter.cc src/core/simplify.cc
+	src/core/Config.cc src/core/Instance.cc src/core/heuristic.cc src/ddnnf/DecisionTree.cc
+	src/core/Solver.cc
+	src/utils/Options.cc src/utils/System.cc
+	src/preprocessor/Preprocessor.cc src/preprocessor/TestSolver.cc
+	src/preprocessor/lib_sharpsat_td/subsumer.cpp
+	src/preprocessor/TreeDecomposition.cc src/preprocessor/IFlowCutter.cc
 	)
-target_compile_definitions(pbmc 
+target_compile_definitions(pbmc
   PRIVATE $<$<CONFIG:Debug>:DEBUG>
            __STDC_FORMAT_MACROS __STDC_LIMIT_MACROS
 )
@@ -85,15 +137,15 @@ if(PBMC_USE_GLPK)
   target_link_libraries(pbmc PUBLIC ${PBMC_GLPK_LIBRARY})
 endif()
 
-add_executable(pbmc-bin core/Main.cc)
+add_executable(pbmc-bin src/core/Main.cc)
 set_target_properties(pbmc-bin PROPERTIES OUTPUT_NAME pbmc)
 
-target_link_libraries(pbmc-bin pbmc roundingsat flowcutter z mpfr gmp gmpxx $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
+target_link_libraries(pbmc-bin pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
 
 include(CTest)
 if(BUILD_TESTING)
   add_executable(heuristic-test tests/inprocessing/heuristic_test.cc)
-  target_link_libraries(heuristic-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(heuristic-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME heuristic_unit COMMAND heuristic-test)
   add_executable(equality-metadata-test tests/inprocessing/equality_metadata_test.cc)
   target_link_libraries(equality-metadata-test gmp gmpxx)
@@ -101,7 +153,7 @@ if(BUILD_TESTING)
 
   add_executable(equality-gc-test tests/inprocessing/equality_gc_test.cc)
   target_link_libraries(equality-gc-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_0e_equality_gc COMMAND equality-gc-test)
 
@@ -109,88 +161,88 @@ if(BUILD_TESTING)
   add_test(NAME gate_1_simplify_result COMMAND simplify-result-test)
 
   add_executable(budget-test tests/inprocessing/budget_test.cc)
-  target_link_libraries(budget-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(budget-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME revision_node_budget_unit COMMAND budget-test)
 
   add_executable(root-input-test tests/inprocessing/root_input_test.cc)
-  target_link_libraries(root-input-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(root-input-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME revision_root_input_unit COMMAND root-input-test)
 
   add_executable(root-k-test tests/inprocessing/root_k_test.cc)
-  target_link_libraries(root-k-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(root-k-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME revision_root_k_unit COMMAND root-k-test)
 
   add_executable(dirty-test tests/inprocessing/dirty_test.cc)
-  target_link_libraries(dirty-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(dirty-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME revision_normalize_dirty_unit COMMAND dirty-test)
 
   add_executable(conflict-test tests/inprocessing/conflict_test.cc)
-  target_link_libraries(conflict-test pbmc roundingsat flowcutter z mpfr gmp gmpxx)
+  target_link_libraries(conflict-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
   add_test(NAME revision_simplify_conflict_unit COMMAND conflict-test)
 
   add_executable(brs-audit-test tests/inprocessing/brs_audit_test.cc)
   target_link_libraries(brs-audit-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME revision_brs_audit_unit COMMAND brs-audit-test)
 
   add_executable(bicp-test tests/inprocessing/bicp_test.cc)
   target_link_libraries(bicp-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_2b_bicp_unit COMMAND bicp-test)
 
   add_executable(reference-key-test tests/inprocessing/reference_key_test.cc)
   target_link_libraries(reference-key-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_2e1_reference_key COMMAND reference-key-test)
 
   add_executable(cs-test tests/inprocessing/cs_test.cc)
   target_link_libraries(cs-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_3a_cs_unit COMMAND cs-test)
 
   add_executable(gcd-test tests/inprocessing/gcd_test.cc)
   target_link_libraries(gcd-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_3b_gcd_unit COMMAND gcd-test)
 
   add_executable(cardinality-test tests/inprocessing/cardinality_test.cc)
   target_link_libraries(cardinality-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_3c_cardinality_unit COMMAND cardinality-test)
 
   add_executable(sc-test tests/inprocessing/sc_test.cc)
   target_link_libraries(sc-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_3d_sc_committed_unit COMMAND sc-test)
 
   add_executable(brs-test tests/inprocessing/brs_test.cc)
   target_link_libraries(brs-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME revision_brs_scope_unit COMMAND brs-test)
 
   add_executable(rpr-test tests/inprocessing/rpr_test.cc)
   target_link_libraries(rpr-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_4b_rpr_unit COMMAND rpr-test)
 
   add_executable(rsr-test tests/inprocessing/rsr_test.cc)
   target_link_libraries(rsr-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_4c_rsr_unit COMMAND rsr-test)
 
   add_executable(rup-test tests/inprocessing/rup_test.cc)
   target_link_libraries(rup-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_4d_rup_unit COMMAND rup-test)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -201,31 +253,34 @@ if(BUILD_TESTING)
   if(PBMC_USE_GLPK)
     add_executable(sblp-test tests/inprocessing/sblp_test.cc)
     target_link_libraries(sblp-test
-      pbmc roundingsat flowcutter z mpfr gmp gmpxx
+      pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
     )
     add_test(NAME gate_5_lp1_sblp_unit COMMAND sblp-test)
 
     add_executable(sclp-test tests/inprocessing/sclp_test.cc)
     target_link_libraries(sclp-test
-      pbmc roundingsat flowcutter z mpfr gmp gmpxx
+      pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
     )
     add_test(NAME gate_5_lp2_sclp_unit COMMAND sclp-test)
 
     add_executable(rirlp-test tests/inprocessing/rirlp_test.cc)
     target_link_libraries(rirlp-test
-      pbmc roundingsat flowcutter z mpfr gmp gmpxx
+      pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
     )
     add_test(NAME gate_5_lp3_rirlp_unit COMMAND rirlp-test)
   endif()
 
   add_executable(overlay-test tests/inprocessing/overlay_test.cc)
   target_link_libraries(overlay-test
-    pbmc roundingsat flowcutter z mpfr gmp gmpxx
+    pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
   )
   add_test(NAME gate_3e_overlay_undo COMMAND overlay-test)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
+    add_test(NAME examples_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_examples.py
+        --solver $<TARGET_FILE:pbmc-bin>)
     set(PBMC_HEURISTIC_TEST_ARGS)
     if(PBMC_USE_PATOH)
       list(APPEND PBMC_HEURISTIC_TEST_ARGS --patoh)

@@ -3,7 +3,7 @@
 set -eu
 
 repo_dir=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-archive="$repo_dir/AAAI_EDPLLSim/utils/glpk-4.65.tar.gz"
+archive="$repo_dir/utils/archives/glpk-4.65.tar.gz"
 prefix=${GLPK_PREFIX:-"$repo_dir/.deps/glpk-4.65"}
 jobs=${JOBS:-2}
 source_dir="$repo_dir/.deps/build/glpk-4.65"

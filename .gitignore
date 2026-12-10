@@ -22,3 +22,9 @@
 *.so
 *.swp
 *~
+
+# Optional CMake configurations and local proprietary dependency installs.
+/build-*/
+/bin-*/
+/lib/patoh/
+__pycache__/

@@ -52,6 +52,9 @@ struct ConfigCounter {
 	std::string nnf_outfile;
 	bool doPreprocss;
 	bool doTD;
+	// VCIS is an addition to the original TD heuristic, never a standalone mode.
+	bool useVCIS = true;
+	bool useCoeffPhase = true;
 	bool alwTD;
 	bool watchCand;
 	std::string vs_infile;

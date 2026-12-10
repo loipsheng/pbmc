@@ -1,5 +1,7 @@
 # PBMC 当前代码连接架构与递归简化接入指南
 
+> 目录已整理：本文正文记录历史布局与控制流，当前路径、mod 归档及 TD/VCIS 开关以 [整理说明](REPOSITORY_LAYOUT_CN.md) 和 [README](../../README.md) 为准。
+
 > 核对基线：当前工作区提交 `d3ef90e`。
 >
 > 本文只描述“当前源码实际上怎样连接和运行”，并重点回答四个问题：PBMC、GPMC、RoundingSat 之间是什么关系；新简化技术能否直接写进 `simplify()`；根预处理是否只保留规范化；VCIS 与论文中的 GPMC 启发式怎样对应。

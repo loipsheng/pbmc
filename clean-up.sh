@@ -1,5 +1,5 @@
-#!/bin/bash
-
-rm -r core ddnnf flow-cutter-pace17 mpfr mtl preprocessor roundingsat utils
-
-rm -rf temp-source-clones
+#!/bin/sh
+# Compatibility entry point: source directories are maintained, never generated.
+set -eu
+cd "$(dirname "$0")"
+exec ./clean.sh

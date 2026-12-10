@@ -28,26 +28,26 @@ cd "$build_dir"
 
 if [ "$mode" = "d" ]; then
   echo "Create Makefile for Debug..."
-  cmake -DCMAKE_BUILD_TYPE=Debug -DPBMC_USE_GLPK=OFF .. \
+  cmake -DPBMC_GMP_ROOT="${PBMC_GMP_ROOT:-}" -DCMAKE_BUILD_TYPE=Debug -DPBMC_STATIC_BUILD=OFF -DPBMC_USE_GLPK=OFF .. \
   && make -j"$jobs"\
   && cp -p pbmc ../bin-debug/ 
 
 elif [ "$mode" = "r" ]; then
   echo "Create Makefile for Release..."
-  cmake -DCMAKE_BUILD_TYPE=Release -DPBMC_USE_GLPK=OFF .. \
+  cmake -DPBMC_GMP_ROOT="${PBMC_GMP_ROOT:-}" -DCMAKE_BUILD_TYPE=Release -DPBMC_STATIC_BUILD=OFF -DPBMC_USE_GLPK=OFF .. \
   && make -j"$jobs"\
   && cp -p pbmc ../bin/ 
 
 elif [ "$mode" = "rs" ]; then
   echo "Create Makefile for Release Static..."
-  cmake -DCMAKE_BUILD_TYPE=Release -DPBMC_STATIC_BUILD=on -DPBMC_USE_GLPK=OFF .. \
+  cmake -DPBMC_GMP_ROOT="${PBMC_GMP_ROOT:-}" -DCMAKE_BUILD_TYPE=Release -DPBMC_STATIC_BUILD=on -DPBMC_USE_GLPK=OFF .. \
   && make -j"$jobs"\
   && cp -p pbmc ../bin/ 
 
 elif [ "$mode" = "rlp" ]; then
   : "${PBMC_GLPK_ROOT:?PBMC_GLPK_ROOT is required for an LP build}"
   echo "Create Makefile for Release with GLPK..."
-  cmake -DCMAKE_BUILD_TYPE=Release -DPBMC_USE_GLPK=ON \
+  cmake -DPBMC_GMP_ROOT="${PBMC_GMP_ROOT:-}" -DCMAKE_BUILD_TYPE=Release -DPBMC_STATIC_BUILD=OFF -DPBMC_USE_GLPK=ON \
     -DPBMC_GLPK_ROOT="$PBMC_GLPK_ROOT" .. \
   && make -j"$jobs" \
   && cp -p pbmc ../bin-lp/
@@ -55,7 +55,7 @@ elif [ "$mode" = "rlp" ]; then
 elif [ "$mode" = "dlp" ]; then
   : "${PBMC_GLPK_ROOT:?PBMC_GLPK_ROOT is required for an LP build}"
   echo "Create Makefile for Debug with GLPK..."
-  cmake -DCMAKE_BUILD_TYPE=Debug -DPBMC_USE_GLPK=ON \
+  cmake -DPBMC_GMP_ROOT="${PBMC_GMP_ROOT:-}" -DCMAKE_BUILD_TYPE=Debug -DPBMC_STATIC_BUILD=OFF -DPBMC_USE_GLPK=ON \
     -DPBMC_GLPK_ROOT="$PBMC_GLPK_ROOT" .. \
   && make -j"$jobs" \
   && cp -p pbmc ../bin-debug-lp/

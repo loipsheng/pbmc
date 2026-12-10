@@ -18,6 +18,7 @@ static const char* omain = "PBMC -- MAIN";
 static IntOption		opt_mode		(omain, "mode", "Counting mode (0=mc, 1=wmc, 2=pmc, 3=wpmc).", 0, IntRange(0, 3));
 static IntOption		opt_precision	(omain, "prec", "Precision of output of weighted model counting", 15, IntRange(15,INT32_MAX));
 static IntOption		opt_vs			(omain, "vs", "Variable Selection Heuristics", 1, IntRange(0,1));
+static StringOption opt_vcis(omain, "vcis", "VCIS added to TD: auto (original behavior), on (requires TD), off (also disables coefficient phases)", "auto");
 static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", "legacy");
 static IntOption opt_heuristic_seed(omain, "heuristic-seed", "Branch heuristic random seed", 1, IntRange(0, INT32_MAX));
 static StringOption opt_heuristic_fallback(omain, "heuristic-fallback", "Branch heuristic fallback: legacy or dom", "legacy");
@@ -141,6 +142,13 @@ Configuration::Configuration() {
 	cntr.doPreprocss = true;
 	cntr.doTD = opt_td || opt_alwtd;
 	cntr.alwTD = opt_alwtd;
+	const std::string vcis = static_cast<const char*>(opt_vcis);
+	if (vcis != "auto" && vcis != "on" && vcis != "off")
+		throw std::invalid_argument("-vcis must be auto, on, or off");
+	if (vcis == "on" && !cntr.doTD)
+		throw std::invalid_argument("-vcis=on requires -td; standalone VCIS is not supported");
+	cntr.useVCIS = cntr.doTD && vcis != "off";
+	cntr.useCoeffPhase = vcis != "off";
 	cntr.watchCand = (opt_mode == WMC || opt_mode == WPMC || opt_ddnnf);
 	cntr.vs_infile = opt_varscore;
 	cntr.keepVarMap = opt_ddnnf || (cntr.vs_infile != "NULL");

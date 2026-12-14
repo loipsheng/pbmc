@@ -36,10 +36,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",
@@ -105,8 +105,8 @@ def check_case(
         raise AssertionError("ablated SC was called")
     if stat(sc.stdout, "SC calls", "SC") == 0:
         raise AssertionError("enabled SC was not called")
-    if stat(sc.stdout, "SC budgets", "SC") != 0:
-        raise AssertionError("small SC case exhausted its budget")
+    if "SC budgets" in sc.stdout:
+        raise AssertionError("obsolete simplification quota is still reported")
     commits = stat(sc.stdout, "SC commits", "SC")
     if cache == "legacy" and commits != 0:
         raise AssertionError("legacy SC published an overlay")

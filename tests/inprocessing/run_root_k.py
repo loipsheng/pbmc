@@ -19,7 +19,7 @@ from run_gate_4b import count
 from run_rpr_opposite import OFF
 
 
-def expected(path, budget):
+def expected(path):
     _, rows = parse_opb(path)
     seen, supports = set(), []
     for row in rows:
@@ -30,36 +30,35 @@ def expected(path, budget):
                 -term.coefficient if term.negated else term.coefficient)
         supports.append({v for v, coefficient in net.items() if coefficient})
     pairs = len(rows) * (len(rows) - 1) // 2
-    values = {"Root K state": "budget" if budget else "complete",
+    values = {"Root K state": "complete",
               "Root K policy": "unchanged", "Root K n0": str(len(seen)),
               "Root K m0": str(len(rows)), "Root K all pairs": str(pairs),
               "Root K Jreg": "unavailable", "Root K value": "unavailable"}
-    if not budget:
-        score = sum((Fraction(len(a & b), len(a | b)) if a | b else Fraction(0)
-                     for a, b in combinations(supports, 2)), Fraction(0)) / (pairs + 1)
-        raw = len(seen) * (1 - score)
-        k = (2 * raw.numerator + raw.denominator) // (2 * raw.denominator)
-        values["Root K Jreg"] = str(score)
-        values["Root K value"] = str(min(len(seen), max(1, k)) if seen else 0)
+    score = sum((Fraction(len(a & b), len(a | b)) if a | b else Fraction(0)
+                 for a, b in combinations(supports, 2)), Fraction(0)) / (pairs + 1)
+    raw = len(seen) * (1 - score)
+    k = (2 * raw.numerator + raw.denominator) // (2 * raw.denominator)
+    values["Root K Jreg"] = str(score)
+    values["Root K value"] = str(min(len(seen), max(1, k)) if seen else 0)
     return values
 
 
-def check(solver, path, budget=False):
-    features = expected(path, budget)
+def check(solver, path, large=False):
+    features = expected(path)
     models = count_models(path)
-    options = [("-no-inprocess",)]
+    options = [("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",)]
     for cache in ("legacy", "bypass", "residual"):
-        for ablation in ((OFF,) if budget else (OFF, "")):
-            options.append(("-inprocess", f"-simp-cache={cache}", f"-ablation={ablation}"))
+        for ablation in (("1:3:4:5:6:7:8:9:10:11:12",) if large else (OFF, "")):
+            options.append((f"-simp-cache={cache}", f"-ablation={ablation}"))
     for extra in options:
         label = f"{path.name}/{extra}"
-        result = subprocess.run([str(solver), "-no-td", "-mode=0", "-vs=0", *extra, str(path)],
+        result = subprocess.run([str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0", *extra, str(path)],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 check=False, timeout=30)
         if count(result, label) != models:
             raise AssertionError(f"{label}: K diagnostics changed exact MC")
         stats = dict(re.findall(r"^c o (Root K.*?)\s+=\s+(.*?)\s*$", result.stdout, re.MULTILINE))
-        if extra == ("-no-inprocess",):
+        if f"-ablation={OFF}" in extra:
             if stats:
                 raise AssertionError("disabled framework computed root K")
             continue
@@ -67,8 +66,8 @@ def check(solver, path, budget=False):
             if stats.get(name) != value:
                 raise AssertionError(f"{label}: {name}={stats.get(name)}, expected {value}")
         for name in ("Root K work", "Root K entries"):
-            if not 0 <= int(stats[name]) <= 200000:
-                raise AssertionError(f"{label}: resource counter exceeded its allowance")
+            if int(stats[name]) < 0:
+                raise AssertionError(f"{label}: invalid operation or storage counter")
         seconds = float(stats["Root K seconds"])
         if not math.isfinite(seconds) or seconds < 0:
             raise AssertionError("invalid root K time")
@@ -108,8 +107,8 @@ def main():
             path.write_text(formula)
             check(solver, path)
         path.write_text("* #variable= 2 #constraint= 700\n" + "+1 x1 +1 x2 >= 1 ;\n" * 700)
-        check(solver, path, budget=True)
-    print("Independent root Jaccard/K and exact-MC oracles, three caches and fallback passed")
+        check(solver, path, large=True)
+    print("Independent root Jaccard/K and exact-MC oracles, three caches and full scans passed")
     return 0
 
 

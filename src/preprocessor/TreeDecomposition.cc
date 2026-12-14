@@ -1,3 +1,4 @@
+#include "utils/Output.h"
 /*
 Copyright (c) 2025 Grabtaxi Holdings Pte Ltd (GRAB), All rights reserved.
 
@@ -128,7 +129,7 @@ int TreeDecomposition::centroid(int npvars) {
 		if(bags[centroid][i] < npvars) npvars_in_bags++;
 
 	cent = centroid;
-	printf("c o centroid bag size %d  #npvars %d\n", size, npvars_in_bags);
+	if(GPMC::detailedOutput()) printf("c o centroid bag size %d  #npvars %d\n", size, npvars_in_bags);
 	return centroid;
 }
 int TreeDecomposition::findCentroid(int v, int parent, int &centroid) const

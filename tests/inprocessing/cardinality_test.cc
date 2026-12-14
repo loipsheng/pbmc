@@ -218,7 +218,6 @@ GPMC::Configuration cardConfig(
 		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
 		bool gcd = false) {
 	GPMC::Configuration config;
-	config.cntr.inprocess = true;
 	config.cm.cacheMode = mode;
 	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);

@@ -10,6 +10,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <gmpxx.h>
 #include "mpfr/mpreal.h"
 #include "core/Component.h"
+#include "utils/Output.h"
 
 // #define USE_SYSINFO
 
@@ -241,6 +242,7 @@ void ComponentCache<T_data>::init(int cachesize, CacheMode mode) {
 	sum_cache_hit_sizes_ = 0;
 	num_cached_components_ = 0;
 	sum_size_cached_components_ = 0;
+	live_entries_ = peak_live_entries_ = 0;
 
 	recompute_bytes_memory_usage();
 }
@@ -364,6 +366,10 @@ void ComponentCache<T_data>::eraseEntry(CacheEntryID id) {
 	if (legacy()) sum_size_cached_components_ -= component->num_variables();
 	releaseTemplates(*component);
 	num_cached_components_--;
+	if(!bypass()) {
+		assert(live_entries_ > 0);
+		--live_entries_;
+	}
 	delete component;
 	entry_base_[id] = nullptr;
 	free_entry_base_slots_.push_back(id);
@@ -405,6 +411,10 @@ CacheEntryID ComponentCache<T_data>::createEntryFor(Component &comp, unsigned st
 	if (legacy())
 		sum_size_cached_components_ += entry_base_[id]->num_variables();
 	num_cached_components_++;
+	if(!bypass()) {
+		++live_entries_;
+		peak_live_entries_ = std::max(peak_live_entries_, live_entries_);
+	}
 
 	return id;
 }
@@ -489,6 +499,10 @@ CacheEntryID ComponentCache<T_data>::createEntryFor(Component &comp, unsigned st
 	if (legacy())
 		sum_size_cached_components_ += entry_base_[id]->num_variables();
 	num_cached_components_++;
+	if(!bypass()) {
+		++live_entries_;
+		peak_live_entries_ = std::max(peak_live_entries_, live_entries_);
+	}
 
 	return id;
 }
@@ -594,7 +608,7 @@ bool ComponentCache<T_data>::deleteEntries() {
 	templates_.reclaim(false);
 	cache_bytes_memory_usage_ = recompute_bytes_memory_usage();
 #ifdef DEBUG
-	cout << "c o Cache reduced to size " << recompute_bytes_memory_usage() / 1000000 << "MB" << endl;
+	if(detailedOutput()) cout << "c o Cache reduced to size " << recompute_bytes_memory_usage() / 1000000 << "MB" << endl;
 	//cout << " \t entries: "<< entry_base_.size() - free_entry_base_slots_.size()<< endl;
 #endif
 	return true;

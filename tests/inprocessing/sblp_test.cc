@@ -79,20 +79,18 @@ public:
 				simp_stats.sblp_check_seconds == 0 && simp_stats.sblp_check_solve_seconds == 0;
 	}
 
-	bool budgetIsUnknown() {
-		return simplifyNode().status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.sblp_budgets == 1 &&
-				simp_stats.sblp_mip_calls == 32 &&
+	bool scanAll() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sblp_targets == 17 && simp_stats.sblp_mip_calls == 34 &&
 				simp_stats.sblp_implied == 0;
 	}
 
-	bool fullScan() {
-		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
-				simp_stats.sblp_targets != 17 || simp_stats.sblp_mip_calls != 34 ||
-				simp_stats.sblp_budgets != 0 || !trail.empty()) return false;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+	bool repeatScan() {
+		return scanAll() && simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sblp_targets == 34 && simp_stats.sblp_mip_calls == 68;
 	}
+
+	bool wideProof() { return rootBackbone(); }
 
 	bool ablationSkipsSblp() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -102,7 +100,6 @@ public:
 
 GPMC::Configuration config(bool disabled = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
@@ -155,7 +152,7 @@ constexpr const char* kInexact =
 		"+9007199254740993 x1 +9007199254740992 x2 +1 x3 "
 		">= 9007199254740993 ;\n";
 
-std::string budgetFormula() {
+std::string scanFormula() {
 	std::ostringstream formula;
 	formula << "* #variable= 17 #constraint= 1\n";
 	for (int variable = 1; variable <= 17; ++variable)
@@ -209,7 +206,7 @@ int main() {
 		GPMC::Configuration options = config();
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.budgetIsUnknown()) return 7;
+		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 7;
 	}
 	{
 		GPMC::Configuration options = config(true);
@@ -219,14 +216,12 @@ int main() {
 	}
 	{
 		auto options = config();
-		options.cntr.lp_full = true;
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.fullScan()) return 9;
+		if (!counter.prepare(scanFormula()) || !counter.repeatScan()) return 9;
 	}
 	for (bool numeric : {false, true}) {
 		auto options = config();
-		options.cntr.lp_full = true;
 		SblpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(numeric ? kInexact :
@@ -243,10 +238,9 @@ int main() {
 			formula << "+1 x" << variable << ' ';
 		formula << ">= 1 ;\n";
 		auto options = config();
-		options.cntr.lp_full = true;
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(formula.str()) || !counter.rootBackbone()) return 11;
+		if (!counter.prepare(formula.str()) || !counter.wideProof()) return 11;
 	}
 	return 0;
 }

@@ -58,13 +58,13 @@ def expected_features(path):
 def check(solver, path):
     expected = expected_features(path)
     models = count_models(path)
-    for options in (("-no-inprocess",),
-                    ("-inprocess", "-simp-cache=legacy"),
-                    ("-inprocess", "-simp-cache=bypass"),
-                    ("-inprocess", "-simp-cache=residual")):
+    for options in (("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",),
+                    ("-simp-cache=legacy",),
+                    ("-simp-cache=bypass",),
+                    ("-simp-cache=residual",)):
         label = f"{path.name}/{' '.join(options)}"
         result = subprocess.run(
-            [str(solver), "-no-td", "-mode=0", "-vs=0", *options, str(path)],
+            [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0", *options, str(path)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             check=False, timeout=30,
         )

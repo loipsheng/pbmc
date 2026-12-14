@@ -24,10 +24,10 @@ _SCLP = "1:2:3:4:5:6:7:8:9:10:12"
 def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",
@@ -83,8 +83,8 @@ def check_case(
         raise AssertionError("legacy SC-LP published an overlay")
     if cache != "legacy" and require_commit and commits == 0:
         raise AssertionError(f"{cache}: SC-LP did not commit its exact candidate")
-    if stat(sclp.stdout, "SC-LP budgets", "SC-LP") != 0:
-        raise AssertionError(f"{instance.name}: small case exhausted the SC-LP budget")
+    if "SC-LP budgets" in sclp.stdout:
+        raise AssertionError("obsolete simplification quota is still reported")
 
 
 def joint_formula(flips: tuple[bool, bool, bool, bool], free: int = 0) -> str:

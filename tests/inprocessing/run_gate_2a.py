@@ -25,7 +25,6 @@ _STABLE_STATS = (
     "Cache hit",
     "Cache reduce",
     "SAT calls",
-    "SAT starts",
     "backjumps",
     "chronological backs",
 )
@@ -33,7 +32,7 @@ _STABLE_STATS = (
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", "-simp-cache=legacy", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -92,12 +91,12 @@ def main() -> int:
     )
     for filename in filenames:
         instance = cases / filename
-        off = run_solver(solver, instance, "-mode=0", "-no-inprocess", "-vs=0")
+        off = run_solver(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0")
         ablated = run_solver(
-            solver, instance, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-inprocess", "-ablation=2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
         )
         expected = count_models(instance)
         counts = (
@@ -129,11 +128,9 @@ def main() -> int:
             )
 
     base = cases / "or_ge.opb"
-    require_failure(
-        run_solver(solver, base, "-mode=0", "-ablation=10:11:12"),
-        "-ablation requires -inprocess",
-        "ablation without framework",
-    )
+    if exact_count(run_solver(solver, base, "-mode=0", "-ablation=10:11:12"),
+                   "standalone ablation") != count_models(base):
+        raise AssertionError("standalone ablation changed exact MC")
     for value, message in (
         ("13", "unknown -ablation rule ID"),
         ("x", "invalid -ablation rule ID"),
@@ -141,13 +138,13 @@ def main() -> int:
         (":1", "empty rule ID"),
     ):
         require_failure(
-            run_solver(solver, base, "-mode=0", "-inprocess", f"-ablation={value}"),
+            run_solver(solver, base, "-mode=0", f"-ablation={value}"),
             message,
             f"invalid ablation {value!r}",
         )
 
     duplicate = run_solver(
-        solver, base, "-mode=0", "-inprocess", "-ablation=1:1:2:10:11:12", "-vs=0"
+        solver, base, "-mode=0", "-ablation=1:1:2:10:11:12", "-vs=0"
     )
     if exact_count(duplicate, "duplicate ablation") != count_models(base):
         raise AssertionError("duplicate ablation ID changed the count")

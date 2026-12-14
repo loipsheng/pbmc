@@ -144,16 +144,10 @@ public:
 				simp_stats.rirlp_check_solve_seconds == 0;
 	}
 
-	bool fullScan() {
+	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 65 &&
-				simp_stats.rirlp_budgets == 0 && simp_rows_.size() == 0 && trail.empty();
-	}
-
-	bool budgetIsUnknown() {
-		return simplifyNode().status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.rirlp_budgets == 1 &&
-				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
+				simp_rows_.size() == 0 && trail.empty();
 	}
 
 	bool legacyProposal() {
@@ -173,7 +167,6 @@ GPMC::Configuration config(
 		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
 		bool disabled = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = mode;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
@@ -214,7 +207,7 @@ constexpr const char* kReason =
 		"+1 x2 +1 x3 +1 ~x4 +1 x5 >= 1 ;\n"
 		"+1 x2 +1 x3 +1 ~x4 +1 ~x5 >= 1 ;\n";
 
-std::string budgetFormula() {
+std::string scanFormula() {
 	std::ostringstream formula;
 	formula << "* #variable= 66 #constraint= 65\n";
 	for (int variable = 2; variable <= 66; ++variable)
@@ -299,9 +292,8 @@ int main() {
 				"+1 ~x2 +1 ~x3 >= 1 ;\n") || !counter.infeasibleIsUnknown())
 			return 8;
 	}
-	for (bool full : {false, true}) {
+	{
 		GPMC::Configuration options = config();
-		options.cntr.lp_full = full;
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(
@@ -315,7 +307,7 @@ int main() {
 		GPMC::Configuration options = config();
 		RirlpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.budgetIsUnknown()) return 10;
+		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 10;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
@@ -331,14 +323,12 @@ int main() {
 	}
 	{
 		auto options = config();
-		options.cntr.lp_full = true;
 		RirlpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.fullScan()) return 13;
+		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 13;
 	}
 	{
 		auto options = config();
-		options.cntr.lp_full = true;
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare("* #variable= 3 #constraint= 2\n"

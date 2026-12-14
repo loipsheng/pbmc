@@ -71,6 +71,9 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
  **************************************************************************************************/
 
 #include <errno.h>
+#include <chrono>
+#include <sys/resource.h>
+#include "utils/Output.h"
 
 #include <signal.h>
 #include <zlib.h>
@@ -96,9 +99,10 @@ static rs::Solver *pbcounter; // added for pb
 // Terminate by notifying the solver and back out gracefully. This is mainly to have a test-case
 // for this feature of the Solver as it may take longer than an immediate call to '_exit()'.
 static void SIGINT_interrupt(int signum) {
-	printf("c o\n");
-	printf("c o *** INTERRUPTED by signal %d ***\n", signum);
-	printf("c o Elapsed time %.2lf s\n", cpuTime());
+	if(detailedOutput()) printf("c o\n");
+	if(detailedOutput()) printf("c o *** INTERRUPTED by signal %d ***\n", signum);
+    else fprintf(stderr, "Interrupted by signal %d\n", signum);
+	if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 	fflush(stdout);
 	if (pbcounter != NULL) {
 		rs::asynch_interrupt = true; // setting this to true should cause interrupt in rs
@@ -110,9 +114,10 @@ static void SIGINT_interrupt(int signum) {
 // destructors and may cause deadlocks if a malloc/free function happens to be running (these
 // functions are guarded by locks for multithreaded use).
 static void SIGINT_exit(int signum) {
-	printf("c o\n");
-	printf("c o *** INTERRUPTED by signal %d ***\n", signum);
-	printf("c o Elapsed time %.2lf s\n", cpuTime());
+	if(detailedOutput()) printf("c o\n");
+	if(detailedOutput()) printf("c o *** INTERRUPTED by signal %d ***\n", signum);
+    else fprintf(stderr, "Interrupted by signal %d\n", signum);
+	if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 	fflush(stdout);
 	_exit(1); }
 
@@ -138,6 +143,36 @@ static void PrintLog10(const mpz_class& num) {
 static void PrintLog10(const mpfr::mpreal& num) {
   cout<<"c s log10-estimate "<<mpfr::log10(num)<<endl;
 }
+static const char* modeName(Mode mode) {
+    switch(mode) {
+    case MC: return "mc";
+    case WMC: return "wmc";
+    case PMC: return "pmc";
+    case WPMC: return "wpmc";
+    }
+    return "unknown";
+}
+
+static const char* resultLabel(Mode mode) {
+    switch(mode) {
+    case MC: return "Number of solutions";
+    case WMC: return "Weighted model count";
+    case PMC: return "Number of projected solutions";
+    case WPMC: return "Weighted projected model count";
+    }
+    return "Count";
+}
+
+static double peakRSSMegabytes() {
+    struct rusage usage;
+    if(getrusage(RUSAGE_SELF, &usage) != 0) return -1;
+#if defined(__APPLE__)
+    return double(usage.ru_maxrss) / (1024.0 * 1024.0);
+#else
+    return double(usage.ru_maxrss) / 1024.0;
+#endif
+}
+
 static void printMode(Mode mode) {
 	switch(mode) {
 	case MC:	printf("c s type mc\n");break;
@@ -147,6 +182,13 @@ static void printMode(Mode mode) {
 	}
 }
 static void printResult(bool sat, Mode mode, const mpz_class& result) {
+    if(!detailedOutput()) {
+        cout << "Status: " << (sat ? "SATISFIABLE" : "UNSATISFIABLE") << '\n';
+        if(outputVerbosity == 0) cout << "Counting mode: " << modeName(mode) << '\n';
+        cout << resultLabel(mode) << ": " << (sat ? result : mpz_class(0)) << '\n';
+        return;
+    }
+
 	printf("s %s\n", sat ? "SATISFIABLE" : "UNSATISFIABLE");
 	printMode(mode);
 	if(!sat) {
@@ -159,6 +201,16 @@ static void printResult(bool sat, Mode mode, const mpz_class& result) {
 	}
 }
 static void printResult(bool sat, Mode mode, const mpfr::mpreal& result) {
+    if(!detailedOutput()) {
+        const auto saved_precision = cout.precision();
+        cout.precision(mpfr::bits2digits(mpfr::mpreal::get_default_prec()));
+        cout << "Status: " << (sat ? "SATISFIABLE" : "UNSATISFIABLE") << '\n';
+        if(outputVerbosity == 0) cout << "Counting mode: " << modeName(mode) << '\n';
+        cout << resultLabel(mode) << ": " << (sat ? result : mpfr::mpreal(0)) << '\n';
+        cout.precision(saved_precision);
+        return;
+    }
+
 	printf("s %s\n", sat ? "SATISFIABLE" : "UNSATISFIABLE");
 	printMode(mode);
 	if(!sat) {
@@ -182,15 +234,17 @@ static void printResult(bool sat, Mode mode, const mpfr::mpreal& result) {
 template <class T_data>
 static void doDNNF(PBcounter<T_data>& S) {
 #ifdef DEBUG
+    if(detailedOutput()) {
 	printf("c o Elapsed time %.2f s\nc o\n", cpuTime()); fflush(stdout);
 	cout << "c o Model counting from d-DNNF" << endl;
 	T_data result = S.mcDDNNF();
 
 	// For Debug.
 	printResult(S.sat, S.config.mode, result);
+    }
 #endif
 	if(S.config.nnf_outfile != "NULL") {
-		printf("c o Elapsed time %.2f s\nc o\n", cpuTime()); fflush(stdout);
+		if(detailedOutput()) { printf("c o Elapsed time %.2f s\nc o\n", cpuTime()); fflush(stdout); }
 		S.writeNNF();
 	}
 }
@@ -198,16 +252,17 @@ static void doDNNF(PBcounter<T_data>& S) {
 //=================================================================================================
 // Main:
 template <class T_data>
-void main_pbmc(PBcounter<T_data>& S, string filename)
+void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration& options,
+               std::chrono::steady_clock::time_point start)
 {
 	// Loading input
 	bool infeasible_or_error = false;
 	if (filename.empty()) {
-		printf("c o No filename detected...exiting Use '--help' for help.\n");
+		fprintf(stderr, "Error: no input filename. Use '--help' for help.\n");
 		exit((1));
 	}
 	else {
-		cout << "c o Reading from the file " << filename << " ..." << endl;
+		if(detailedOutput()) cout << "c o Reading from the file " << filename << " ..." << endl;
 		// interrupting the parsing here to use PBInstance to load and renumber before passing to rs::solver parse
 		std::ifstream inStream(filename);
 		if (inStream) {
@@ -244,77 +299,116 @@ void main_pbmc(PBcounter<T_data>& S, string filename)
 			}
 		}
 	}
-	S.progress = PREPROCESSED;
-	printf("c o Reading and preprocessing finished.\n");
-	printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
-	fflush(stdout);
-
-	bool done = infeasible_or_error;
-	if(done) {
-		printf("c o Solved by simplification.\n");
-		S.printStats();
-		printf("c o [Result]\n");
-		printResult(S.sat, S.config.mode, S.getMC());
-		if(S.config.ddnnf) doDNNF(S);
-		return;
-	}
-
-	// Calculating extra var scores
-	printf("c o Preparing extra variable scores ...\n");
-	S.setExtraVarScore(); // NOTE this is where tree decomposition happens
-	printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
-
-	// Counting
-	pbcounter = (rs::Solver*)&S;
-	printf("c o Counting starts ...\n");fflush(stdout);
-	bool suc = S.countModels();
-	S.printStats();
-	printf("c o [Result]\n");
-	if(suc) {
-		printResult(S.sat, S.config.mode, S.getMC());
-		pbcounter = NULL;
-		if(S.config.ddnnf) doDNNF(S);
-	}
-	else
-		printf("s UNKNOWN\n");
-	fflush(stdout);
+    S.progress = PREPROCESSED;
+    if(detailedOutput()) {
+        printf("c o Reading and preprocessing finished.\n");
+        printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
+    }
+    if(S.config.verbosity == 1) {
+        cerr << "[INFO] Counting mode: " << modeName(S.config.mode) << '\n';
+        cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic);
+        if(options.cm.heuristic != BranchHeuristic::Legacy)
+            cerr << " (seed=" << options.cm.heuristicSeed
+                 << ", fallback=" << (options.cm.heuristicFallbackDom ? "dom" : "legacy") << ")";
+        cerr << "; legacy vs=" << options.cm.varSelectionHueristics
+             << ", VCIS=" << (S.config.dynamicVCIS != DynamicVCISMode::Off
+                 ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "on" : "off"))
+             << ", coefficient phase=" << (S.config.useCoeffPhase ? "on" : "off") << '\n';
+        cerr << "[INFO] Input size: " << S.pbins.root.declared_vars
+             << " variables, " << S.pbins.root.rows << " constraints\n";
+        if(S.config.vs_infile != "NULL")
+            cerr << "[INFO] External variable scores: " << S.config.vs_infile << '\n';
+        cerr << "[INFO] Simplification: " << (S.config.simplify() ? "enabled" : "disabled")
+             << " (LP backend: " << S.lpBackendName() << ")\n";
+        if(S.config.mode == MC && !S.config.ddnnf)
+            cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
+        const char* cache = options.cm.cacheMode == CacheMode::RESIDUAL ? "residual" :
+                            (options.cm.cacheMode == CacheMode::BYPASS ? "bypass" : "legacy");
+        cerr << "[INFO] Cache mode: " << cache << " (limit " << options.cm.cachesize << " MB)\n";
+    }
+    const bool done = infeasible_or_error;
+    bool success = true;
+    if(done) {
+        if(S.config.verbosity == 1) cerr << "[INFO] Tree decomposition: " << S.td_status << '\n';
+        if(detailedOutput()) printf("c o Solved by simplification.\n");
+    } else {
+        if(detailedOutput()) printf("c o Preparing extra variable scores ...\n");
+        S.setExtraVarScore();
+        if(S.config.verbosity == 1) cerr << "[INFO] Tree decomposition: " << S.td_status << '\n';
+        if(detailedOutput()) {
+            printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
+            printf("c o Counting starts ...\n");
+            fflush(stdout);
+        }
+        pbcounter = static_cast<rs::Solver*>(&S);
+        success = S.countModels();
+        pbcounter = nullptr;
+    }
+    const double wall_seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+    if(detailedOutput()) {
+        S.printStats();
+        printf("c o [Result]\n");
+    } else if(S.config.verbosity == 1) {
+        printf("*************************************\n");
+        cout << "Input constraints: " << filename << '\n';
+    }
+    if(success) printResult(S.sat, S.config.mode, S.getMC());
+    else printf(detailedOutput() ? "s UNKNOWN\n" : "Status: UNKNOWN\n");
+    if(success && S.config.ddnnf) doDNNF(S);
+    if(S.config.verbosity == 1) {
+        S.printSummaryStats(wall_seconds);
+        printf("Run time (s): %.6f\n", wall_seconds);
+        printf("CPU time (s): %.6f\n", cpuTime());
+        const double rss = peakRSSMegabytes();
+        if(rss < 0) printf("Peak RSS (MB): N/A\n");
+        else printf("Peak RSS (MB): %.3f\n", rss);
+        printf("*************************************\n");
+    } else if(detailedOutput()) {
+        printf("c o \nc o PBMC Counting finished.\nc o\n");
+        printf("c o CPU time    = %.6f s\n", cpuTime());
+        printf("c o Real time   = %.6f s\n", wall_seconds);
+    }
+    fflush(stdout);
 }
 
 int main(int argc, char** argv)
 {
 
 	try {
-		double start = realTime();
+		const auto start = std::chrono::steady_clock::now();
 
-		setUsageHelp("c USAGE: %s [options] <input-file>\n");
+		setUsageHelp("Usage: %s [options] <input-file>\n");
 		// setUsageHelp("c USAGE: %s [options] <input-file> <result-output-file>\n\n  where input may be either in plain or gzipped DIMACS.\n");
 
 #if defined(__linux__)
 		fpu_control_t oldcw, newcw;
 		_FPU_GETCW(oldcw); newcw = (oldcw & ~_FPU_EXTENDED) | _FPU_DOUBLE; _FPU_SETCW(newcw);
-		printf("c o WARNING: for repeatability, setting FPU to use double precision\n");
+
 #endif
 		// Extra options:
 		//
-		IntOption    verb("MAIN", "verb",   "Verbosity level (0=silent, 1=some).", 1, IntRange(0, 1));
+		IntOption    verb("MAIN", "verb",   "Output level (0=result only, 1=summary, 2=legacy detailed).", 1, IntRange(0, 2));
 		IntOption    cpu_lim("MAIN", "cpu-lim","Limit on CPU time allowed in seconds.\n", INT32_MAX, IntRange(0, INT32_MAX));
 		IntOption    mem_lim("MAIN", "mem-lim","Limit on memory usage in megabytes.\n", INT32_MAX, IntRange(0, INT32_MAX));
 
 		parseOptions(argc, argv, true);
 		Configuration config;
+        config.cntr.verbosity = verb;
+        outputVerbosity = verb;
+        rs::options.verbosity.get() = detailedOutput() ? 1 : 0;
+#if defined(__linux__)
+        if(detailedOutput()) printf("c o FPU precision set to double for repeatability.\n");
+#endif
 		string filename = (argc == 1) ? "" : argv[1];
-		if(config.cntr.inprocess &&
+		if(!config.cntr.ablation.empty() &&
 				(config.cntr.mode != MC || config.cntr.ddnnf)) {
-			std::cerr << "c ERROR: -inprocess currently supports only exact MC "
+			std::cerr << "Error: -ablation currently supports only exact MC "
 					<< "(-mode=0 with -no-ddnnf)." << std::endl;
 			return 2;
 		}
-		if(!config.cntr.inprocess && !config.cntr.ablation.empty()) {
-			std::cerr << "c ERROR: -ablation requires -inprocess." << std::endl;
-			return 2;
-		}
 
-		if(verb) {
+		if(detailedOutput()) {
 			printf("c o "GPMC_VERSION"\n");
 			switch(config.cntr.mode) {
 			  case MC:		printf("c o Mode: Model Counting\n"); break;
@@ -353,39 +447,31 @@ int main(int argc, char** argv)
 		if(config.cntr.mode == MC || config.cntr.mode == PMC || config.cntr.natw) {
 			PBcounter<mpz_class> S(config);
 			S.init();
-			main_pbmc(S, filename);
+			main_pbmc(S, filename, config, start);
 		} else {
 			if(config.cntr.precision > 15)
 				mpfr::mpreal::set_default_prec(mpfr::digits2bits(config.cntr.precision));
 
 			PBcounter<mpfr::mpreal> S(config);
 			S.init();
-			main_pbmc(S, filename);
+			main_pbmc(S, filename, config, start);
 		}
-
-		printf("c o \n");
-		printf("c o PBMC Counting finished.\nc o\n");
-		printf("c o CPU time    = %.2lf s\n", cpuTime());
-		printf("c o Real time   = %.2lf s\n", realTime()-start);
-		double mem_used = memUsedPeak();
-		// if (mem_used != 0)
-		// 	printf("c o Memory used = %.2f MB\n", mem_used);
 
 		fflush(stdout);
 		exit(0);
 
 	} catch (const std::invalid_argument& err) {
-		std::cerr << "c o Invalid argument: " << err.what() << std::endl;
+		std::cerr << "Error: Invalid argument: " << err.what() << std::endl;
 		exit(1);
 	} catch (const std::logic_error& err) {
-		std::cerr << "c o Internal consistency error: " << err.what() << std::endl;
+		std::cerr << "Error: Internal consistency error: " << err.what() << std::endl;
 		exit(1);
 	} catch (OutOfMemoryException&) {
-		printf("c o INDETERMINATE (out of memory)\n");
+		fprintf(stderr, "Error: INDETERMINATE (out of memory)\n");
 		exit(1);
 	} catch(std::bad_alloc& err) {
-		printf("c o INDETERMINATE (bad_alloc exception)\n");
-		printf("c o Elapsed time %.2lf s\n", cpuTime());
+		fprintf(stderr, "Error: INDETERMINATE (bad_alloc exception)\n");
+		if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 		double mem_used = memUsedPeak();
 		// if (mem_used != 0)
 		// 	printf("c o Memory used = %.2f MB\n", mem_used);

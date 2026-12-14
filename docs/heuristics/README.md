@@ -22,3 +22,5 @@ python3 scripts/compare_heuristics.py --solver build/pbmc \
 [2026-12-03 首轮结果与结论](RESULTS_20261203_CN.md)包含 288 次正式比较、完整原始数据链接和下一轮实验建议。
 
 开启递归化简的初步试跑曾触发 RUP 临时 ProofSolver 的地址空间耗尽，见 [原异常诊断](residual-rup-diagnosis.txt)、[修复前试跑汇总](residual-pilot-summary.csv) 和 [实例清单](residual-pilot-manifest.json)。该问题已修复并通过普通构建 44 项、GLPK 构建 50 项回归，详见 [RUP 修复与同参数复测](RUP_RESOURCE_FIX_20261203_CN.md)。历史内存失败不能解释为某种启发式较差；后续可用新构建显式选择 `--profile residual` 重新比较。
+
+求解器默认输出已改为人类可读摘要；实验脚本显式使用 `-verb=2` 收集完整统计。计数与统计由 `scripts/pbmc_output.py` 解析，同时兼容新摘要和历史 `c s`/`c o` 日志。摘要采用墙钟简化耗时，详细日志保留原分项 CPU 计时口径，分析时须区分。

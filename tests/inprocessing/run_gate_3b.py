@@ -36,10 +36,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",

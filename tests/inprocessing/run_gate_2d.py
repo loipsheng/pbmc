@@ -21,7 +21,7 @@ _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 
 def run(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", "-mode=0", "-inprocess", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", "-mode=0", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -137,10 +137,11 @@ def main() -> int:
 
     rejected = subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-no-inprocess",
+            "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+            "-mode=1",
             "-simp-cache=bypass",
             str(cases / "or_ge.opb"),
         ],
@@ -149,7 +150,7 @@ def main() -> int:
         stderr=subprocess.STDOUT,
         check=False,
     )
-    if rejected.returncode == 0 or "requires -inprocess" not in rejected.stdout:
+    if rejected.returncode == 0 or "requires exact MC" not in rejected.stdout:
         raise AssertionError("bypass was accepted outside the exact-MC framework")
 
     print("Gate 2D cache bypass ownership and exact-MC tests passed")

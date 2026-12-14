@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 
@@ -73,6 +74,12 @@ public:
         auto view = cmpmgr.buildHeuristicView(assigns);
         require(view.variables == std::vector<int>({0, 1, 2}), "zero-based stable IDs");
         require(view.rows.size() == 2, "view row count");
+        require(view.rows.front().coefficients.empty(), "structural view avoids numeric conversion");
+        auto numeric = cmpmgr.buildHeuristicView(assigns, false, true);
+        require(numeric.rows.front().gap == 1 &&
+                numeric.rows.front().coefficients == std::vector<mpz_class>({1, 1}),
+                "numeric view contains exact aligned residual terms");
+        require(computeDynamicPBScores(numeric).gap_mean.size() == 3, "numeric view feeds score kernel");
         auto version = view.rows.front().version;
         const RowInfo* metadata = nullptr;
         for (const auto& row : rows_) if (row.version == version) metadata = &row;
@@ -83,6 +90,8 @@ public:
         simp_rows_.set(*metadata, metadata->content, false, 1);
         view = cmpmgr.buildHeuristicView(assigns);
         require(view.rows.size() == 1, "inactive overlay omitted");
+        require(cmpmgr.buildHeuristicView(assigns, false, true).rows.size() == 1,
+                "numeric view also omits deleted rows");
         simp_rows_.undo(0);
         view = cmpmgr.buildHeuristicView(assigns);
         require(view.rows.size() == 2 && view.rows.front().failure_weight == 2,
@@ -92,6 +101,9 @@ public:
         simp_rows_.set(*metadata, reduced, true, 1);
         view = cmpmgr.buildHeuristicView(assigns);
         require(view.rows.front().support.size() == 1, "read shrunken overlay");
+        numeric = cmpmgr.buildHeuristicView(assigns, false, true);
+        require(numeric.rows.front().coefficients.size() == 1 && numeric.rows.front().gap == 1,
+                "numeric view reads shrunken overlay coefficients");
         simp_rows_.undo(0);
         // x2=false leaves both incident rows unary; native propagation fixes x1,x3.
         decide(-2);
@@ -104,6 +116,40 @@ public:
         require(rejected, "stale component must be rejected");
         view = cmpmgr.buildHeuristicView(assigns, true);
         require(view.variables.empty() && view.rows.empty(), "root view filters fixed variables and satisfied rows");
+    }
+};
+
+class NumericCounter : public PBcounter<mpz_class> {
+public:
+    explicit NumericCounter(Configuration& options) : PBcounter(options) {}
+    void run() {
+        std::istringstream input("* #variable= 4 #constraint= 1\n"
+            "+8 x1 +4 ~x2 +3 x3 +3 x4 >= 10 ;\n");
+        load(input); pbins.renumberVar(); pbins.makeRenumberedCoeffPositive();
+        pbins.computeVarCoeffScore(config.coef_tdscore, false);
+        setNbVars(pbins.vars, true); copyPBInsNPVar(); copyPBInsPhase();
+        require(addRows(), "numeric import"); import();
+        cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+        auto snapshot = [&]() {
+            require(!runPropagationWithoutLearnt(true), "unexpected numeric conflict");
+            syncAssign(); return cmpmgr.buildHeuristicView(assigns, true, true);
+        };
+        auto root = snapshot();
+        require(root.rows.size() == 1 && root.rows[0].gap == 10, "initial numeric gap");
+        decide(1);
+        auto residual = snapshot();
+        require(residual.rows[0].gap == 2 &&
+                residual.rows[0].coefficients == std::vector<mpz_class>({4, 3, 3}),
+                "numeric gap subtracts real positive assignment once");
+        require(std::fabs(computeDynamicPBScores(residual).tight_mean[0] - .2) < 1e-12,
+                "residual tightness uses uncropped remaining coefficient sum");
+        decide(-2);
+        require(snapshot().rows.empty(), "true negative literal satisfies numeric row");
+        backjumpTo(0);
+        auto restored = snapshot();
+        require(restored.rows[0].gap == root.rows[0].gap &&
+                restored.rows[0].coefficients == root.rows[0].coefficients,
+                "numeric snapshot restored after rollback");
     }
 };
 
@@ -145,6 +191,7 @@ public:
         setNbVars(pbins.vars, true); copyPBInsNPVar(); copyPBInsPhase();
         require(addRows(), "persistent import");
         import();
+        if (config.dynamicVCIS != DynamicVCISMode::Off) setExtraVarScore();
         cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
         auto split = [&]() {
             require(!runPropagationWithoutLearnt(true), "persistent propagation");
@@ -310,6 +357,109 @@ static void staticEngineChecks(HeuristicEngine& engine) {
             "singleton SHP leaf needs no backend call");
 }
 
+static void nonPersistentChecks() {
+    const auto view = graph({0, 4, 8}, {{0, 4}, {4, 8}});
+    const HeuristicPathState stale{std::make_shared<const std::vector<int>>(
+        std::vector<int>{8}), 0};
+    for (auto kind : {BranchHeuristic::Dom, BranchHeuristic::Random, BranchHeuristic::BC,
+                     BranchHeuristic::DHP, BranchHeuristic::Wdeg, BranchHeuristic::DomWdeg}) {
+        if (requiresPatoh(kind) && !patohAvailable()) continue;
+        HeuristicEngine engine;
+        engine.configure(kind, 7);
+        const auto expected = engine.select(view);
+        engine.reset();
+        const auto actual = engine.select(view, stale);
+        require(actual.variable == expected.variable && actual.status == expected.status,
+                "non-P selection must ignore inherited candidate pool");
+        require(!actual.child_state.pending && actual.child_state.next == 0 && stale.next == 0,
+                "non-P selection must not save a reusable candidate pool");
+        engine.select(view, stale);
+        const auto& stats = engine.stats();
+        require(stats.persistent_hits == 0 && stats.persistent_skips == 0 &&
+                stats.persistent_rebuilds == 0, "non-P pool counters remain zero");
+        if (kind == BranchHeuristic::DHP)
+            require(stats.patoh_calls == 2, "non-P DHP repartitions each decision");
+    }
+}
+
+static void dynamicScoreChecks() {
+    auto close = [](double a, double b) { return std::fabs(a - b) < 1e-12; };
+    auto view = graph({2, 7, 11, 20, 99}, {{2, 7, 11}, {2, 20}});
+    view.eligible = {2}; // U must still include every unassigned variable.
+    view.rows[0].coefficients = {8, 6, 6}; view.rows[0].gap = 8;
+    view.rows[1].coefficients = {3, 6}; view.rows[1].gap = 6;
+    auto scores = computeDynamicPBScores(view);
+    require(close(scores.gap_mean[0], .75) && close(scores.tight_mean[0], 11.0/30),
+            "dynamic score hand calculation");
+    require(close(scores.tight_mean[1], .3) && scores.gap_mean[4] == 0,
+            "all-variable denominator and zero occurrence");
+    const mpz_class huge = mpz_class(1) << 4096;
+    view.rows[0].coefficients = {huge * 8, huge * 6, huge * 6};
+    view.rows[0].gap = huge * 8;
+    auto scaled = computeDynamicPBScores(view);
+    require(close(scaled.gap_mean[0], scores.gap_mean[0]) &&
+            close(scaled.tight_mean[0], scores.tight_mean[0]), "huge exact coefficients avoid inf/inf");
+    view.rows[0].gap = huge * 4;
+    scaled = computeDynamicPBScores(view);
+    require(close(scaled.tight_mean[0], (0.2 + 1.0/3)/2), "coefficient clipping at gap");
+    view.rows[0].gap = 0;
+    require(close(computeDynamicPBScores(view).gap_mean[0], .5), "satisfied rows excluded from mean");
+    view.rows[0].gap = huge * 30;
+    bool rejected = false;
+    try { computeDynamicPBScores(view); } catch (const std::logic_error&) { rejected = true; }
+    require(rejected, "residual conflict is not a normal score");
+    rejected = false;
+    try { computeDynamicPBScores(graph({0, 1}, {{0, 1}})); }
+    catch (const std::logic_error&) { rejected = true; }
+    require(rejected, "missing numeric coefficients rejected");
+    PBInstance<mpz_class> instance;
+    instance.vars = 3;
+    PBconstraint a; a.lits = {1, 2, 3}; a.coeffs = {8, 2, 4}; a.rhs = 10;
+    PBconstraint b; b.lits = {1, 2}; b.coeffs = {3, 6}; b.rhs = 6;
+    instance.renumberedClauses = {a, b};
+    instance.computeVarCoeffScore(100, false);
+    require(close(instance.varCoeffScores.at(0), 100) &&
+            close(instance.varCoeffScores.at(1), 100.0*12/13) &&
+            close(instance.varCoeffScores.at(2), 100.0*4/13), "preserve actual static VCIS normalization");
+}
+
+static void dynamicSelectionChecks() {
+    auto view = graph({0, 4, 8}, {{0, 4}, {4, 8}});
+    for (auto& row : view.rows) { row.coefficients = {2, 1}; row.gap = 2; }
+    const std::vector<double> zero(3, 0), frequency{0, 1, 0}, activity{0, 0, 2};
+    for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight}) {
+        DynamicVCISStats stats;
+        // Raw Gap: x0=1, x4=.75, x8=.5. A strong TD score must be retained.
+        auto chosen = selectDynamicVCIS(view, {0, 0, 100}, zero, zero, mode, 100, 16, {}, stats);
+        require(chosen.variable == 8 && !chosen.child_state.pending, "dynamic PB is combined with TD, not substituted for TD");
+        HeuristicPathState stale{std::make_shared<const std::vector<int>>(std::vector<int>{8}), 0};
+        auto fresh = selectDynamicVCIS(view, zero, zero, zero, mode, 100, 16, stale, stats);
+        require(fresh.variable == 0 && !fresh.child_state.pending && stats.hits == 0,
+                "non-P dynamic scoring never reuses a pool");
+        auto p = mode == DynamicVCISMode::Gap ? DynamicVCISMode::GapP : DynamicVCISMode::GapTightP;
+        DynamicVCISStats ps;
+        auto one = selectDynamicVCIS(view, zero, zero, zero, p, 100, 1, {}, ps);
+        require(one.variable == fresh.variable && !one.child_state.pending, "K=1 equals non-P selection and retains no pool");
+        auto batch = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, {}, ps);
+        require(batch.child_state.pending && batch.child_state.next == 1, "P stores remaining final-score ranking");
+        auto sibling = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, batch.child_state, ps);
+        auto opposite = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, batch.child_state, ps);
+        require(sibling.variable == opposite.variable && batch.child_state.next == 1,
+                "P siblings and opposite branches have independent cursors");
+        auto structure_only = view;
+        for (auto& row : structure_only.rows) row.coefficients.clear();
+        require(selectDynamicVCIS(structure_only, zero, zero, zero, p, 100, 3, batch.child_state, ps).variable == sibling.variable,
+                "P hit bypasses numeric view and score recomputation");
+    }
+    auto ties = graph({0, 4, 8}, {{0, 4, 8}});
+    ties.rows[0].coefficients = {1, 1, 1}; ties.rows[0].gap = 1;
+    DynamicVCISStats stats;
+    require(selectDynamicVCIS(ties, zero, frequency, activity, DynamicVCISMode::Gap, 100, 1, {}, stats).variable == 4,
+            "frequency breaks equal extra scores before activity");
+    require(selectDynamicVCIS(ties, zero, zero, activity, DynamicVCISMode::Gap, 100, 1, {}, stats).variable == 8,
+            "activity breaks equal extra scores and frequency");
+}
+
 int main() {
     try {
         for (bool td : {false, true}) {
@@ -320,6 +470,9 @@ int main() {
             }
         }
         HeuristicEngine engine;
+        dynamicScoreChecks();
+        dynamicSelectionChecks();
+        nonPersistentChecks();
         auto star = graph({2, 7, 11, 20}, {{2, 11}, {7, 11}, {11, 20}});
         engine.configure(BranchHeuristic::BC, 3);
         require(engine.select(star).variable == 11, "star BC center");
@@ -369,11 +522,12 @@ int main() {
             require(rejected, "disabled PaToH rejected");
         }
         Configuration options;
-        options.cntr.inprocess = true;
         options.cm.cacheMode = CacheMode::RESIDUAL;
         options.cm.heuristic = BranchHeuristic::Wdeg;
         ViewCounter counter(options);
         counter.run();
+        NumericCounter numeric(options);
+        numeric.run();
         ProbeCounter probe(options);
         probe.run();
         persistentEngineChecks(engine);
@@ -381,6 +535,16 @@ int main() {
         options.cm.heuristic = BranchHeuristic::BC_P;
         PersistentCounter persistent(options);
         persistent.run();
+        for (auto dynamic : {DynamicVCISMode::GapP, DynamicVCISMode::GapTightP}) {
+            Configuration dynamic_options;
+            dynamic_options.cntr.doTD = true;
+            dynamic_options.cntr.useVCIS = false;
+            dynamic_options.cntr.dynamicVCIS = dynamic;
+            dynamic_options.cm.dynamicVCIS = dynamic;
+            dynamic_options.cm.cacheMode = CacheMode::BYPASS;
+            PersistentCounter dynamic_counter(dynamic_options);
+            dynamic_counter.run();
+        }
         staticEngineChecks(engine);
         if (patohAvailable()) {
             options.cm.heuristic = BranchHeuristic::SHP;

@@ -17,6 +17,10 @@ enum class BranchHeuristic : std::uint8_t {
     Legacy, Dom, Random, BC, DHP, Wdeg, DomWdeg, BC_P, DHP_P, DomWdeg_P, SHP
 };
 
+enum class DynamicVCISMode : std::uint8_t { Off, Gap, GapTight, GapP, GapTightP };
+const char* dynamicVCISName(DynamicVCISMode mode);
+bool dynamicVCISPersistent(DynamicVCISMode mode);
+
 BranchHeuristic parseBranchHeuristic(const std::string& name);
 const char* branchHeuristicName(BranchHeuristic kind);
 bool patohAvailable();
@@ -27,6 +31,10 @@ struct HeuristicRow {
     RowVersionID version = NO_ROW_VERSION;
     std::vector<Glucose::Var> support;
     mpz_class failure_weight = 1;
+    // Optional numeric residual view; aligned with support. Structural callers
+    // leave these empty and avoid coefficient conversion costs.
+    std::vector<mpz_class> coefficients;
+    mpz_class gap = 0;
 };
 
 // IDs are stable, zero-based PBMC variables, never local graph indices.
@@ -35,6 +43,14 @@ struct HeuristicView {
     std::vector<Glucose::Var> eligible;
     std::vector<HeuristicRow> rows;
 };
+
+struct DynamicPBScores {
+    // All vectors align with HeuristicView::variables, not the original ID space.
+    std::vector<double> gap_mean, tight_mean;
+};
+
+// Pure numeric kernel; does not change TD scores, phase, assignments or caches.
+DynamicPBScores computeDynamicPBScores(const HeuristicView& view);
 
 enum class HeuristicStatus : std::uint8_t {
     Selected, EmptyCandidates, EmptyCut, ZeroDegree, Budget, BackendFailure
@@ -52,6 +68,17 @@ struct HeuristicChoice {
     HeuristicStatus status = HeuristicStatus::EmptyCandidates;
     HeuristicPathState child_state;
 };
+
+struct DynamicVCISStats {
+    std::uint64_t selections = 0, recomputations = 0, hits = 0, skips = 0;
+    double seconds = 0;
+};
+bool hasDynamicPoolCandidate(const HeuristicView& view, const HeuristicPathState& state);
+// TD/frequency/activity vectors align with view.variables. Only P modes persist ranking.
+HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
+    const std::vector<double>& frequency, const std::vector<double>& activity,
+    DynamicVCISMode mode, double scale, std::size_t pool_size,
+    const HeuristicPathState& inherited, DynamicVCISStats& stats);
 
 struct HeuristicStats {
     std::uint64_t selections = 0, fallbacks = 0, empty_cuts = 0;

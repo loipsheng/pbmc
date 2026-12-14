@@ -60,6 +60,46 @@ BranchHeuristic parseBranchHeuristic(const std::string& name) {
         " (available: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp)");
 }
 
+DynamicPBScores computeDynamicPBScores(const HeuristicView& view) {
+    validate(view);
+    const std::size_t n = view.variables.size();
+    std::unordered_map<Var, std::size_t> index;
+    for (std::size_t i = 0; i < n; ++i) index.emplace(view.variables[i], i);
+    std::vector<long double> gap_sum(n, 0), tight_sum(n, 0);
+    std::vector<std::size_t> occurrences(n, 0);
+    for (const auto& row : view.rows) {
+        if (row.coefficients.size() != row.support.size())
+            throw std::logic_error("dynamic PB score requires aligned coefficients");
+        mpz_class available = 0;
+        for (const auto& coefficient : row.coefficients) {
+            if (coefficient <= 0) throw std::logic_error("non-positive dynamic PB coefficient");
+            available += coefficient;
+        }
+        if (row.gap <= 0) continue;
+        if (row.gap > available) throw std::logic_error("dynamic PB score reached a residual conflict");
+        for (std::size_t j = 0; j < row.support.size(); ++j) {
+            const auto i = index.at(row.support[j]);
+            const mpz_class capped = std::min(row.coefficients[j], row.gap);
+            // mpq_get_d converts the bounded ratio directly, even when its
+            // numerator and denominator individually exceed double's range.
+            mpq_class gap_ratio(capped, row.gap), tight_ratio(capped, available);
+            gap_ratio.canonicalize(); tight_ratio.canonicalize();
+            gap_sum[i] += gap_ratio.get_d();
+            tight_sum[i] += tight_ratio.get_d();
+            ++occurrences[i];
+        }
+    }
+    DynamicPBScores result;
+    result.gap_mean.resize(n); result.tight_mean.resize(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (occurrences[i]) {
+            result.gap_mean[i] = static_cast<double>(gap_sum[i] / occurrences[i]);
+            result.tight_mean[i] = static_cast<double>(tight_sum[i] / occurrences[i]);
+        }
+    }
+    return result;
+}
+
 const char* branchHeuristicName(BranchHeuristic kind) {
     switch (kind) {
     case BranchHeuristic::Legacy: return "legacy";
@@ -75,6 +115,93 @@ const char* branchHeuristicName(BranchHeuristic kind) {
     case BranchHeuristic::SHP: return "shp";
     }
     throw std::logic_error("invalid branch heuristic enum");
+}
+
+const char* dynamicVCISName(DynamicVCISMode mode) {
+    switch (mode) {
+    case DynamicVCISMode::Off: return "off";
+    case DynamicVCISMode::Gap: return "gap";
+    case DynamicVCISMode::GapTight: return "gap-tight";
+    case DynamicVCISMode::GapP: return "gap-p";
+    case DynamicVCISMode::GapTightP: return "gap-tight-p";
+    }
+    throw std::logic_error("invalid dynamic VCIS mode");
+}
+
+bool dynamicVCISPersistent(DynamicVCISMode mode) {
+    return mode == DynamicVCISMode::GapP || mode == DynamicVCISMode::GapTightP;
+}
+
+bool hasDynamicPoolCandidate(const HeuristicView& view, const HeuristicPathState& state) {
+    if (!state.pending) return false;
+    if (state.next > state.pending->size()) throw std::logic_error("invalid dynamic VCIS cursor");
+    for (std::size_t i = state.next; i < state.pending->size(); ++i)
+        if (std::binary_search(view.eligible.begin(), view.eligible.end(), (*state.pending)[i])) return true;
+    return false;
+}
+
+HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
+    const std::vector<double>& frequency, const std::vector<double>& activity,
+    DynamicVCISMode mode, double scale, std::size_t pool_size,
+    const HeuristicPathState& inherited, DynamicVCISStats& stats) {
+    const auto start = Clock::now();
+    validate(view);
+    if (mode == DynamicVCISMode::Off || !std::isfinite(scale) || scale < 0 || pool_size == 0 ||
+        td.size() != view.variables.size() || frequency.size() != td.size() || activity.size() != td.size())
+        throw std::logic_error("invalid dynamic VCIS selection inputs");
+    ++stats.selections;
+    const bool persistent = dynamicVCISPersistent(mode);
+    HeuristicChoice result;
+    if (persistent && inherited.pending) {
+        auto state = inherited;
+        if (state.next > state.pending->size()) throw std::logic_error("invalid dynamic VCIS cursor");
+        while (!view.eligible.empty() && state.next < state.pending->size()) {
+            const Var v = (*state.pending)[state.next++];
+            if (std::binary_search(view.eligible.begin(), view.eligible.end(), v)) {
+                result = chosen(v); result.child_state = state; ++stats.hits; break;
+            }
+            ++stats.skips;
+        }
+    }
+    if (result.status != HeuristicStatus::Selected && !view.eligible.empty()) {
+        ++stats.recomputations;
+        const auto raw = computeDynamicPBScores(view);
+        const auto& score = (mode == DynamicVCISMode::Gap || mode == DynamicVCISMode::GapP)
+            ? raw.gap_mean : raw.tight_mean;
+        std::vector<std::size_t> indices;
+        double maximum = 0;
+        for (std::size_t i = 0; i < view.variables.size(); ++i) {
+            if (!std::binary_search(view.eligible.begin(), view.eligible.end(), view.variables[i])) continue;
+            if (!std::isfinite(td[i]) || !std::isfinite(frequency[i]) || !std::isfinite(activity[i]))
+                throw std::logic_error("non-finite dynamic VCIS ranking key");
+            indices.push_back(i); maximum = std::max(maximum, score[i]);
+        }
+        std::vector<double> extra(td.size(), 0);
+        for (auto i : indices) extra[i] = (td[i] + (maximum > 0 ? scale * score[i] / maximum : 0)) / 2;
+        auto better = [&](std::size_t a, std::size_t b) {
+            if (extra[a] != extra[b]) return extra[a] > extra[b];
+            if (frequency[a] != frequency[b]) return frequency[a] > frequency[b];
+            if (activity[a] != activity[b]) return activity[a] > activity[b];
+            return view.variables[a] < view.variables[b];
+        };
+        if (!persistent) {
+            auto best = indices.front();
+            for (auto i : indices) if (better(i, best)) best = i;
+            result = chosen(view.variables[best]);
+        } else {
+            const auto count = std::min(pool_size, indices.size());
+            std::partial_sort(indices.begin(), indices.begin() + count, indices.end(), better);
+            std::vector<Var> order;
+            for (std::size_t i = 0; i < count; ++i) order.push_back(view.variables[indices[i]]);
+            result = chosen(order.front());
+            if (order.size() > 1) {
+                result.child_state.pending = std::make_shared<const std::vector<Var>>(std::move(order));
+                result.child_state.next = 1;
+            }
+        }
+    }
+    stats.seconds += std::chrono::duration<double>(Clock::now() - start).count();
+    return result;
 }
 
 bool patohAvailable() {

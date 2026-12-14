@@ -61,6 +61,9 @@ public:
 	void setExtraVarScore();							// set exscore
 	bool countModels();		    					// main count method
 	void printStats() const;							// print statistics
+	void printSummaryStats(double wall_seconds) const;
+	static const char* lpBackendName();
+	std::string td_status = "not run (solved by preprocessing)";
 	const T_data& getMC() { return npmodels; }	// get the computed count
 
 	void writeNNF();
@@ -179,7 +182,7 @@ protected:
 	vector<RowInfo> rows_;
 	vector<EqGroup> groups_;
 	SimpRows simp_rows_;
-	SimpBudget simp_budget_;
+	SimpNode simp_node_;
 	SimpDirty simp_dirty_;
 	bool simp_active_ = false;
 	vec<vec<int>> occ_lists;

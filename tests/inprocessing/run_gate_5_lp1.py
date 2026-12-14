@@ -24,10 +24,10 @@ _SBLP = "1:2:3:4:5:6:7:8:9:11:12"
 def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",

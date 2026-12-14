@@ -71,21 +71,20 @@ int main(int argc, char** argv) {
 				"+1 x2 +1 x3 +1 x4 >= 1 ;\n", 4, 2, mpq_class(1, 4), 3);
 		{
 			auto input = load(hand);
-			GPMC::RootK work, entries, bits;
-			work.compute(input.root, input.clauses, complete.work - 1);
-			entries.compute(input.root, input.clauses, 200000, complete.peak_entries - 1);
-			bits.compute(input.root, input.clauses, 200000, 200000, 1);
-			for (const auto* result : {&work, &entries, &bits})
-				require(result->state == GPMC::RootK::State::BUDGET &&
-						result->jreg == 0 && result->k == 0,
-						"partial sum was published as a complete K");
-			require(work.work == complete.work - 1 && work.overlaps > 0 &&
-					entries.peak_entries <= complete.peak_entries - 1 && bits.overlaps == 1,
-					"mid-computation resource limits did not stop safely");
+			GPMC::RootK result;
+			result.compute(input.root, input.clauses);
 			bool refused = false;
-			try { work.compute(input.root, input.clauses); }
+			try { result.compute(input.root, input.clauses); }
 			catch (const std::logic_error&) { refused = true; }
-			require(refused, "budget failure silently recomputed K");
+			require(refused, "root K silently recomputed");
+			GPMC::RootK interrupted;
+			bool stopped = false;
+			rs::asynch_interrupt = true;
+			try { interrupted.compute(input.root, input.clauses); }
+			catch (const rs::AsynchronousInterrupt&) { stopped = true; }
+			rs::asynch_interrupt = false;
+			require(stopped && interrupted.state != GPMC::RootK::State::COMPLETE,
+					"global interruption published an incomplete K");
 		}
 		{
 			std::ostringstream formula;
@@ -94,9 +93,10 @@ int main(int argc, char** argv) {
 			auto input = load(formula.str());
 			GPMC::RootK result;
 			result.compute(input.root, input.clauses);
-			require(result.state == GPMC::RootK::State::BUDGET && result.pairs == 499500 &&
-					result.work == 0 && result.peak_entries == 0,
-					"high-degree quadratic work was not rejected before allocation");
+			require(result.state == GPMC::RootK::State::COMPLETE && result.pairs == 499500 &&
+					result.overlaps == 499500 && result.work > 200000 &&
+					result.jreg == mpq_class(499500, 499501) && result.k == 1,
+					"high-degree input was truncated");
 		}
 		{
 			std::ostringstream formula;
@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
 			require(result.pairs == mpz_class("170141183460469231704017187605319778305"),
 					"pair-count arithmetic overflowed uint64");
 		}
-		std::cout << "Exact root Jaccard/K, sparse pairs and resource limits passed\n";
+		std::cout << "Exact full root Jaccard/K, sparse pairs and interruption passed\n";
 	} catch (const std::exception& error) {
 		std::cerr << error.what() << '\n';
 		return 1;

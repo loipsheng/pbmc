@@ -1,0 +1,104 @@
+#include "core/Counter.h"
+
+#include <gmpxx.h>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+class ScanCounter final : public GPMC::PBcounter<mpz_class> {
+public:
+	explicit ScanCounter(GPMC::Configuration& options) : PBcounter(options) {}
+
+	bool prepare(const std::string& formula) {
+		std::istringstream input(formula);
+		load(input);
+		pbins.renumberVar();
+		pbins.makeRenumberedCoeffPositive();
+		pbins.simplifyRenumberedConstraint();
+		if (pbins.inferredUnsat) return false;
+		pbins.computeVarCoeffScore(config.coef_tdscore, false);
+		setNbVars(pbins.vars, true);
+		copyPBInsNPVar();
+		copyPBInsPhase();
+		if (!addRows()) return false;
+		import();
+		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		return !runPropagationWithoutLearnt(true);
+	}
+
+	bool scPairs() {
+		simp_stats.sc_work = 200000;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sc_pairs == 65 * 64 && simp_stats.sc_work > 200000 &&
+				simp_stats.sc_commits == 0;
+	}
+
+	bool rsrPairs() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rsr_pairs == 4950 && simp_stats.rsr_checks == 9900 &&
+				simp_stats.rsr_commits == 0;
+	}
+
+	bool scRatios() {
+		return simplifyNode().status == GPMC::SimpStatus::ROW_CHANGED &&
+				simp_stats.sc_pairs == 1 && simp_stats.sc_lambdas == 6 &&
+				simp_stats.sc_commits == 1;
+	}
+
+	bool visits() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED || simp_stats.nodes != 1)
+			return false;
+		decide(1);
+		if (runPropagationWithoutLearnt(true)) return false;
+		simplifyNode();
+		if (simp_stats.nodes != 2) return false;
+		backjumpTo(0);
+		simplifyNode();
+		return simp_stats.nodes == 3;
+	}
+};
+
+std::string star(int rows) {
+	std::ostringstream out;
+	out << "* #variable= " << rows + 1 << " #constraint= " << rows << '\n';
+	for (int variable = 2; variable <= rows + 1; ++variable)
+		out << "+1 x1 +1 x" << variable << " >= 1 ;\n";
+	return out.str();
+}
+
+int main() {
+	GPMC::Component first(0, 0, false), second(0, 0, false);
+	GPMC::SimpNode node;
+	if (!node.begin(&first, {1}) || node.begin(&first, {1}) ||
+			!node.begin(&second, {1}) || !node.begin(&second, {-1})) return 1;
+	node.clear();
+	if (!node.begin(&second, {-1})) return 2;
+	for (auto rule : {GPMC::SimpRule::SC, GPMC::SimpRule::RSR}) {
+		GPMC::Configuration options;
+		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
+		for (int id = 1; id <= 12; ++id)
+			if (id != static_cast<int>(rule))
+				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
+		ScanCounter counter(options);
+		counter.init();
+		if (!counter.prepare(star(rule == GPMC::SimpRule::SC ? 65 : 100))) return 3;
+		if (rule == GPMC::SimpRule::SC) {
+			if (!counter.scPairs() || !counter.visits()) return 4;
+		} else if (!counter.rsrPairs()) return 5;
+	}
+	{
+		GPMC::Configuration options;
+		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
+		for (int id = 1; id <= 12; ++id)
+			if (id != static_cast<int>(GPMC::SimpRule::SC))
+				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
+		ScanCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 6 #constraint= 2\n"
+				"+1 x1 +2 x2 +3 x3 +4 x4 +5 x5 +6 x6 >= 6 ;\n"
+				"+6 x1 +5 x2 +4 x3 +3 x4 +2 x5 +1 x6 >= 6 ;\n") ||
+				!counter.scRatios()) return 6;
+	}
+	std::cout << "All SC helpers/pairs, RSR pairs and visit statistics passed\n";
+	return 0;
+}

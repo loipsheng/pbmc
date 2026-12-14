@@ -2,7 +2,6 @@
 #define PBMC_SIMPLIFY_H
 
 #include <cstdint>
-#include <limits>
 #include <unordered_map>
 #include <vector>
 
@@ -13,7 +12,7 @@ namespace GPMC {
 struct RootStats;
 
 struct RootK {
-	enum class State : std::uint8_t { OFF, COMPLETE, BUDGET };
+	enum class State : std::uint8_t { OFF, COMPLETE };
 	State state = State::OFF;
 	std::uint64_t n = 0, rows = 0, k = 0;
 	std::uint64_t work = 0, overlaps = 0, peak_entries = 0;
@@ -21,9 +20,7 @@ struct RootK {
 	mpq_class jreg = 0;
 	double seconds = 0.0;
 
-	void compute(const RootStats& root, const std::vector<PBconstraint>& input,
-			std::uint64_t max_work = 200000, std::uint64_t max_entries = 200000,
-			std::size_t max_bits = 32768);
+	void compute(const RootStats& root, const std::vector<PBconstraint>& input);
 	void print() const;
 };
 
@@ -33,7 +30,6 @@ enum class SimpStatus : std::uint8_t {
 	ROW_CHANGED,
 	ROW_REMOVED,
 	CONFLICT, // exact component-local UNSAT proof under the real trail, not a probe
-	BUDGET
 };
 
 struct SimpResult {
@@ -96,9 +92,7 @@ struct SimpStats {
 	std::uint64_t calls = 0;
 	std::uint64_t changed = 0;
 	std::uint64_t conflicts = 0;
-	std::uint64_t budgets = 0;
 	std::uint64_t nodes = 0;
-	std::uint64_t optional_skips = 0;
 	std::uint64_t norm_wakes = 0;
 	std::uint64_t norm_occurrences = 0;
 	std::uint64_t brs_calls = 0;
@@ -136,7 +130,6 @@ struct SimpStats {
 	std::uint64_t sblp_unknown = 0;
 	std::uint64_t sblp_implied = 0;
 	std::uint64_t sblp_work = 0;
-	std::uint64_t sblp_budgets = 0;
 	double sblp_seconds = 0.0;
 	double sblp_glpk_seconds = 0.0;
 	double sblp_check_seconds = 0.0;
@@ -157,7 +150,6 @@ struct SimpStats {
 	std::uint64_t sclp_removed_rows = 0;
 	std::uint64_t sclp_commits = 0;
 	std::uint64_t sclp_work = 0;
-	std::uint64_t sclp_budgets = 0;
 	double sclp_seconds = 0.0;
 	double sclp_glpk_seconds = 0.0;
 	double sclp_check_seconds = 0.0;
@@ -177,7 +169,6 @@ struct SimpStats {
 	std::uint64_t rirlp_removed_rows = 0;
 	std::uint64_t rirlp_commits = 0;
 	std::uint64_t rirlp_work = 0;
-	std::uint64_t rirlp_budgets = 0;
 	double rirlp_seconds = 0.0;
 	double rirlp_glpk_seconds = 0.0;
 	double rirlp_check_seconds = 0.0;
@@ -213,7 +204,6 @@ struct SimpStats {
 	std::uint64_t sc_changed_rows = 0;
 	std::uint64_t sc_commits = 0;
 	std::uint64_t sc_work = 0;
-	std::uint64_t sc_budgets = 0;
 	std::uint64_t rpr_calls = 0;
 	std::uint64_t rpr_rows = 0;
 	std::uint64_t rpr_equality_rows = 0;
@@ -234,7 +224,6 @@ struct SimpStats {
 	std::uint64_t rsr_removed_rows = 0;
 	std::uint64_t rsr_commits = 0;
 	std::uint64_t rsr_work = 0;
-	std::uint64_t rsr_budgets = 0;
 	std::uint64_t rup_calls = 0;
 	std::uint64_t rup_rows = 0;
 	std::uint64_t rup_equality_rows = 0;
@@ -245,33 +234,23 @@ struct SimpStats {
 	std::uint64_t rup_removed_rows = 0;
 	std::uint64_t rup_commits = 0;
 	std::uint64_t rup_work = 0;
-	std::uint64_t rup_budgets = 0;
 	double seconds = 0.0;
+	double wall_seconds = 0.0;
 };
 
-// A search-node visit spans propagation/simplification repeats. Formula
-// revisions and implied literals do not grant a fresh optional-work allowance.
+// Search-node visit identity for statistics, not a work allowance.
 class Component;
 
-struct SimpBudget {
+struct SimpNode {
 	const Component* component = nullptr;
 	std::vector<int> decisions;
-	SimpStats start;
 
 	void clear() { component = nullptr; decisions.clear(); }
-	bool begin(const Component* current, const std::vector<int>& prefix,
-			const SimpStats& stats) {
+	bool begin(const Component* current, const std::vector<int>& prefix) {
 		if (component == current && decisions == prefix) return false;
 		component = current;
 		decisions = prefix;
-		start = stats;
 		return true;
-	}
-	std::uint64_t left(const SimpStats& stats,
-			std::uint64_t SimpStats::*metric, std::uint64_t limit, bool full = false) const {
-		if (full) return std::numeric_limits<std::uint64_t>::max();
-		const std::uint64_t used = stats.*metric - start.*metric;
-		return used >= limit ? 0 : limit - used;
 	}
 };
 

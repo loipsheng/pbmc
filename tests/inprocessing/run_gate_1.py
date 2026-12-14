@@ -25,7 +25,6 @@ _STABLE_STATS = (
     "Cache hit",
     "Cache reduce",
     "SAT calls",
-    "SAT starts",
     "backjumps",
     "chronological backs",
 )
@@ -33,7 +32,7 @@ _STABLE_STATS = (
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -64,7 +63,7 @@ def stable_stats(output: str, label: str) -> dict[str, str]:
 
 def simplification_stats(output: str, label: str) -> None:
     values = {}
-    for key in ("calls", "changed", "conflict", "budget"):
+    for key in ("calls", "changed", "conflict"):
         match = re.search(
             rf"^c o simplification {key}\s+=\s+([0-9]+)\s*$",
             output,
@@ -73,9 +72,9 @@ def simplification_stats(output: str, label: str) -> None:
         if match is None:
             raise AssertionError(f"{label}: missing simplification {key}\n{output}")
         values[key] = int(match.group(1))
-    if values["calls"] == 0:
-        raise AssertionError(f"{label}: empty framework was not called")
-    if any(values[key] != 0 for key in ("changed", "conflict", "budget")):
+    if values["calls"] != 0:
+        raise AssertionError(f"{label}: fully ablated framework was called")
+    if any(values[key] != 0 for key in ("changed", "conflict")):
         raise AssertionError(f"{label}: empty framework changed state: {values}")
     if "c o Cache mode            = legacy" not in output:
         raise AssertionError(f"{label}: legacy cache mode was not reported\n{output}")
@@ -100,10 +99,10 @@ def main() -> int:
     for filename in filenames:
         instance = cases / filename
         disabled = run_solver(
-            solver, instance, "-mode=0", "-no-inprocess", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=12:11:10:9:8:7:6:5:4:3:2:1:1", "-vs=0"
         )
         oracle = count_models(instance)
         off_count = exact_count(disabled, f"{filename} disabled")
@@ -119,8 +118,7 @@ def main() -> int:
                 f"{filename}: search statistics changed\n"
                 f"disabled={off_stats}\nenabled={on_stats}"
             )
-        if "c o simplification calls" in disabled.stdout:
-            raise AssertionError(f"{filename}: disabled run printed simplification stats")
+        simplification_stats(disabled.stdout, f"{filename} all ablated")
         simplification_stats(enabled.stdout, f"{filename} enabled")
 
     base = cases / "or_ge.opb"

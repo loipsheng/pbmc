@@ -22,7 +22,7 @@ RPR = "1:2:3:4:5:6:8:9:10:11:12"
 
 def run(solver, path, cache, ablation, *options):
     return subprocess.run(
-        [str(solver), "-no-td", "-mode=0", "-inprocess", "-vs=0",
+        [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0",
          f"-simp-cache={cache}", f"-ablation={ablation}", *options, str(path)],
         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
         timeout=60,

@@ -35,6 +35,8 @@ public:
 	}
 
 	bool nativeReasonAndGC() {
+		// This is the read-only legacy audit; residual removal has separate tests.
+		if (!cmpmgr.cache().legacy()) return false;
 		if (rows_.size() != 1) return false;
 		decide(-1);
 		if (runPropagationWithoutLearnt(true)) return false;
@@ -120,7 +122,7 @@ constexpr const char* kCleanupFormula =
 int main() {
 	{
 		GPMC::Configuration config;
-		config.cntr.inprocess = true;
+		config.cm.cacheMode = GPMC::CacheMode::LEGACY;
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CS);
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
@@ -139,7 +141,6 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cntr.inprocess = true;
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CS);
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
@@ -158,7 +159,6 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cntr.inprocess = true;
 		config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CS);
@@ -178,7 +178,6 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cntr.inprocess = true;
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CS);
 		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
@@ -197,7 +196,6 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cntr.inprocess = true;
 		config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
 		for (int id = 2; id <= 12; ++id)
 			config.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));

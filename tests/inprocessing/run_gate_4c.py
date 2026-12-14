@@ -36,10 +36,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",
@@ -116,8 +116,8 @@ def check_case(
     revalidations = stat(rsr.stdout, "RSR revalidations", "RSR")
     commits = stat(rsr.stdout, "RSR commits", "RSR")
     removed = stat(rsr.stdout, "RSR removed rows", "RSR")
-    if stat(rsr.stdout, "RSR budgets", "RSR") != 0:
-        raise AssertionError(f"{instance.name}: small RSR case exhausted its budget")
+    if "RSR budgets" in rsr.stdout:
+        raise AssertionError("obsolete simplification quota is still reported")
     if require_proposal is True and proposals == 0:
         raise AssertionError(
             f"{instance.name}/{cache}: RSR did not prove the redundant row"

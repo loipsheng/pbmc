@@ -661,6 +661,14 @@ public:
 		printf("c o Template wake         = %"PRIu64"\n", templates_.wakes());
 		printf("c o Template reclaim      = %"PRIu64"\n", templates_.reclaimed());
 	}
+	void printSummaryStats() const {
+		printf("Cache lookups: %" PRIu64 "\n", num_cache_look_ups_);
+		printf("Cache hits: %" PRIu64 "\n", num_cache_hits_);
+		printf("Cache misses: %" PRIu64 "\n", num_cache_look_ups_ - num_cache_hits_);
+		if(num_cache_look_ups_ == 0) printf("Cache hit ratio: N/A\n");
+		else printf("Cache hit ratio: %.2f%%\n", 100.0 * num_cache_hits_ / num_cache_look_ups_);
+		printf("Peak number of cache entries: %" PRIu64 "\n", peak_live_entries_);
+	}
 	uint64_t templateReferences() const { return templates_.references(); }
 	// --- Added by k-hasimt --- END
 
@@ -671,6 +679,10 @@ private:
 	uint64_t num_cache_reduce_ = 0;
 	uint64_t sum_cache_hit_sizes_ = 0;
 	uint64_t num_cached_components_ = 0;
+	// Live records include pending snapshots; exclude the dummy and bypass
+	// traversal records. Preserve the high-water mark across cache eviction.
+	uint64_t live_entries_ = 0;
+	uint64_t peak_live_entries_ = 0;
 	uint64_t sum_size_cached_components_ = 0;
 	// uint64_t sum_memory_size_cached_components_ = 0;
 	uint64_t cache_bytes_memory_usage_ = 0;
@@ -743,6 +755,8 @@ class ComponentManager {
 
 	ConfigComponentManager config;
 	HeuristicEngine heuristic_;
+	vector<double> dynamic_td_;
+	DynamicVCISStats dynamic_stats_;
 	unordered_map<uint64_t, RowVersionID> heuristic_solver_rows_;
 
 	// for pb
@@ -804,10 +818,17 @@ public:
 	Glucose::Var pickBranchVar(const vector<rs::ActValV>& activity, const vec<double>& exscore);
 	Glucose::Var pickBranchVar(const vector<rs::ActValV>& activity,
 			const vec<double>& exscore, const vec<lbool>& assigns);
-	HeuristicView buildHeuristicView(const vec<lbool>& assigns, bool root = false);
+	HeuristicView buildHeuristicView(const vec<lbool>& assigns, bool root = false,
+			bool numeric = false);
 	void bumpHeuristicConflict(uint64_t solver_id);
 	void bumpHeuristicRows(const vector<RowVersionID>& rows) { heuristic_.bumpRows(rows); }
 	const HeuristicEngine& heuristicEngine() const { return heuristic_; }
+	const DynamicVCISStats& dynamicVCISStats() const { return dynamic_stats_; }
+	void setDynamicTDScore(const vec<double>& score) {
+		if (config.dynamicVCIS == DynamicVCISMode::Off) return;
+		dynamic_td_.clear();
+		for (int i = 0; i < score.size(); ++i) dynamic_td_.push_back(score[i]);
+	}
 
 	// Decision Stack
 	Decision<T_data>& topDecision() {
@@ -881,6 +902,12 @@ public:
 	void printDimacs(const vec<CRef>& clauses, const ClauseAllocator& ca, const vec<lbool>& assign);
 
 	void printStats() const {
+		if (config.dynamicVCIS != DynamicVCISMode::Off) {
+			printf("c o Dynamic VCIS           = %s\n", dynamicVCISName(config.dynamicVCIS));
+			printf("c o Dynamic VCIS view time = %.6f s\n", heuristic_.stats().view_seconds);
+			printf("c o Dynamic VCIS choices   = %" PRIu64 ", recomputations %" PRIu64 ", hits %" PRIu64 ", skips %" PRIu64 ", time %.6f s\n",
+				dynamic_stats_.selections, dynamic_stats_.recomputations, dynamic_stats_.hits, dynamic_stats_.skips, dynamic_stats_.seconds);
+		}
 		if (config.heuristic != BranchHeuristic::Legacy) {
 			const auto& hs = heuristic_.stats();
 			printf("c o Branch heuristic      = %s\n", branchHeuristicName(config.heuristic));
@@ -896,6 +923,10 @@ public:
 		printf("c o Components            = %"PRIu64"\n", components);
 		printf("c o Split                 = %"PRIu64"\n", num_try_split);
 		cache_.printStats();
+	}
+	void printSummaryStats() const {
+		printf("Components: %" PRIu64 "\n", components);
+		cache_.printSummaryStats();
 	}
 
 	int searchNewLimLevel() {

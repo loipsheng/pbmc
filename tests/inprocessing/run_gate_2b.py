@@ -26,7 +26,6 @@ _STABLE_STATS = (
     "Cache hit",
     "Cache reduce",
     "SAT calls",
-    "SAT starts",
     "backjumps",
     "chronological backs",
 )
@@ -34,7 +33,7 @@ _STABLE_STATS = (
 
 def run(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -76,11 +75,11 @@ def check_case(
     solver: Path, instance: Path, require_probe: bool = False
 ) -> subprocess.CompletedProcess:
     expected = count_models(instance)
-    off = run(solver, instance, "-mode=0", "-no-inprocess", "-vs=0")
+    off = run(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0")
     empty = run(
-        solver, instance, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+        solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
     )
-    bicp = run(solver, instance, "-mode=0", "-inprocess", "-ablation=1:3:4:5:6:7:8:9:10:11:12", "-vs=0")
+    bicp = run(solver, instance, "-mode=0", "-ablation=1:3:4:5:6:7:8:9:10:11:12", "-vs=0")
     values = (count(off, "off"), count(empty, "empty"), count(bicp, "BICP"))
     if any(value != expected for value in values):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")

@@ -162,7 +162,6 @@ public:
 
 int main() {
 	GPMC::Configuration config;
-	config.cntr.inprocess = true;
 	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
 	OverlayTestCounter counter(config);
 	counter.init();

@@ -36,16 +36,18 @@ enum class SimpRule : std::uint8_t {
 };
 
 struct ConfigCounter {
+	int verbosity = 1; // 0=result only, 1=human summary, 2=legacy detailed log
 	Mode mode;
 	bool ddnnf;
 	int precision;
 	double coef_tdscore;
 	bool backjump;
 	double bj_threshold;
-	bool inprocess;
-	bool lp_full = false;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
+	bool simplify() const {
+		return mode == MC && !ddnnf && ablation.size() < static_cast<std::size_t>(SimpRule::RIRLP);
+	}
 	bool natw;
 	std::string pp_outfile;
 	std::string td_outfile;
@@ -54,6 +56,7 @@ struct ConfigCounter {
 	bool doTD;
 	// VCIS is an addition to the original TD heuristic, never a standalone mode.
 	bool useVCIS = true;
+	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;
 	bool useCoeffPhase = true;
 	bool alwTD;
 	bool watchCand;
@@ -62,6 +65,9 @@ struct ConfigCounter {
 };
 
 struct ConfigComponentManager {
+	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;
+	std::size_t vcisPoolSize = 16;
+	double vcisScale = 100;
 	BranchHeuristic heuristic = BranchHeuristic::Legacy;
 	std::uint32_t heuristicSeed = 1;
 	bool heuristicFallbackDom = false;
@@ -71,6 +77,8 @@ struct ConfigComponentManager {
 	int cachesize;
 	CacheMode cacheMode;
 };
+
+std::string disabledSimplificationNames(const ConfigCounter& config);
 
 struct ConfigPreprocessor {
 	int varlimit;

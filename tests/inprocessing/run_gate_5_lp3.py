@@ -26,10 +26,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",
@@ -85,8 +85,8 @@ def check_case(
         raise AssertionError("legacy RIR-LP published an overlay")
     if cache != "legacy" and require_commit and commits == 0:
         raise AssertionError(f"{cache}: RIR-LP did not remove its exact candidate")
-    if stat(rirlp.stdout, "RIR-LP budgets", "RIR-LP") != 0:
-        raise AssertionError(f"{instance.name}: small case exhausted the RIR-LP budget")
+    if "RIR-LP budgets" in rirlp.stdout:
+        raise AssertionError("obsolete simplification quota is still reported")
 
 
 def redundant_formula(flips: tuple[bool, bool, bool, bool], free: int = 0) -> str:

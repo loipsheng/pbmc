@@ -29,13 +29,20 @@ struct SimpClock {
 	SimpClock& operator=(const SimpClock&) = delete;
 };
 
+static bool stopped() {
+	return rs::asynch_interrupt || (rs::options.time_limit.get() >= 0 &&
+			rs::stats.getTime() > rs::options.time_limit.get());
+}
+
+static void checkStop() {
+	if (stopped()) throw rs::asynchInterrupt;
+}
+
 // Root Jaccard/K statistics only; no stage selection.
-void RootK::compute(const RootStats& root, const std::vector<PBconstraint>& input,
-		std::uint64_t max_work, std::uint64_t max_entries, std::size_t max_bits) {
+void RootK::compute(const RootStats& root, const std::vector<PBconstraint>& input) {
 	if (state != State::OFF)
 		throw std::logic_error("root K must be computed only once per input");
 	SimpClock clock(seconds);
-	state = State::BUDGET;
 	n = root.vars;
 	rows = root.rows;
 	const mpz_class m(std::to_string(rows));
@@ -45,32 +52,23 @@ void RootK::compute(const RootStats& root, const std::vector<PBconstraint>& inpu
 		state = State::COMPLETE;
 		return;
 	}
-	const mpz_class degree(std::to_string(root.max_degree));
-	if (root.terms > max_work || degree * (degree - 1) / 2 > mpz_class(std::to_string(max_work)))
-		return;
 
 	std::uint64_t entries = 0;
-	auto claim = [&](std::uint64_t count = 1) {
-		if (count > max_entries - entries) return false;
+	auto track = [&](std::uint64_t count = 1) {
 		entries += count;
 		peak_entries = std::max(peak_entries, entries);
-		return true;
-	};
-	auto spend = [&]() {
-		if (work == max_work) return false;
-		++work;
-		return true;
 	};
 	std::vector<std::vector<Int>> supports;
 	std::unordered_map<Int, std::vector<std::size_t>> occ;
 	for (const PBconstraint& row : input) {
+		checkStop();
 		std::unordered_map<Int, mpz_class> net;
 		for (std::size_t i = 0; i < row.lits.size(); ++i) {
-			if (!spend()) return;
+			++work;
 			const Int variable = std::abs(row.lits[i]);
 			auto found = net.find(variable);
 			if (found == net.end()) {
-				if (!claim()) return;
+				track();
 				found = net.emplace(variable, 0).first;
 			}
 			if (row.lits[i] > 0) found->second += row.coeffs[i];
@@ -78,54 +76,52 @@ void RootK::compute(const RootStats& root, const std::vector<PBconstraint>& inpu
 		}
 		std::vector<Int> support;
 		for (const auto& term : net) {
-			if (!spend()) return;
+			++work;
 			if (term.second == 0) continue;
-			if (!claim()) return;
+			track();
 			support.push_back(term.first);
 		}
 		entries -= net.size();
 		net.clear();
 		if (support.empty()) continue;
-		if (!claim()) return;
+		track();
 		supports.push_back(std::move(support));
 		for (Int variable : supports.back()) {
-			if (!spend()) return;
+			++work;
 			auto found = occ.find(variable);
 			if (found == occ.end()) {
-				if (!claim()) return;
+				track();
 				found = occ.emplace(variable, std::vector<std::size_t>{}).first;
 			}
-			if (!claim()) return;
+			track();
 			found->second.push_back(supports.size() - 1);
 		}
 	}
 
 	mpq_class sum = 0;
 	for (std::size_t row = 0; row < supports.size(); ++row) {
+		checkStop();
 		std::unordered_map<std::size_t, std::size_t> intersections;
 		for (Int variable : supports[row]) {
-			if (!spend()) return;
+			++work;
 			for (std::size_t other : occ.at(variable)) {
 				if (other >= row) break;
-				if (!spend()) return;
+				++work;
 				auto found = intersections.find(other);
 				if (found == intersections.end()) {
-					if (!claim()) return;
+					track();
 					found = intersections.emplace(other, 0).first;
 				}
 				++found->second;
 			}
 		}
 		for (const auto& pair : intersections) {
-			if (!spend()) return;
+			++work;
 			const std::size_t size = supports[row].size() + supports[pair.first].size() - pair.second;
 			mpq_class term(pair.second, size);
 			term.canonicalize();
 			sum += term;
 			++overlaps;
-			if (mpz_sizeinbase(mpq_numref(sum.get_mpq_t()), 2) > max_bits ||
-					mpz_sizeinbase(mpq_denref(sum.get_mpq_t()), 2) > max_bits)
-				return;
 		}
 		entries -= intersections.size();
 	}
@@ -140,7 +136,7 @@ void RootK::compute(const RootStats& root, const std::vector<PBconstraint>& inpu
 void RootK::print() const {
 	if (state == State::OFF) return;
 	printf("c o [Root K diagnostics]\n");
-	printf("c o Root K state           = %s\n", state == State::COMPLETE ? "complete" : "budget");
+	printf("c o Root K state           = complete\n");
 	printf("c o Root K policy          = unchanged\n");
 	printf("c o Root K n0              = %"PRIu64"\n", n);
 	printf("c o Root K m0              = %"PRIu64"\n", rows);
@@ -149,8 +145,8 @@ void RootK::print() const {
 	printf("c o Root K work            = %"PRIu64"\n", work);
 	printf("c o Root K entries         = %"PRIu64"\n", peak_entries);
 	printf("c o Root K seconds         = %.9f\n", seconds);
-	printf("c o Root K Jreg            = %s\n", state == State::COMPLETE ? jreg.get_str().c_str() : "unavailable");
-	printf("c o Root K value           = %s\n", state == State::COMPLETE ? std::to_string(k).c_str() : "unavailable");
+	printf("c o Root K Jreg            = %s\n", jreg.get_str().c_str());
+	printf("c o Root K value           = %s\n", std::to_string(k).c_str());
 }
 
 #ifdef PBMC_USE_GLPK
@@ -232,6 +228,7 @@ static MipPtr mipModel(
 		return lp;
 	std::uint64_t nonzeros = 0;
 	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 		if (i == excluded) continue;
 		nonzeros += rows[i].terms.size();
 		if (nonzeros > 500000000) return lp;
@@ -240,6 +237,7 @@ static MipPtr mipModel(
 	glp_add_rows(lp.get(), row_count);
 	int target_row = 0;
 	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 		if (i == excluded) continue;
 		++target_row;
 		glp_set_row_bnds(lp.get(), target_row, GLP_LO,
@@ -259,6 +257,7 @@ static MipPtr mipModel(
 	values.reserve(nonzeros + 1);
 	target_row = 0;
 	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 		if (i == excluded) continue;
 		++target_row;
 		for (const auto& term : rows[i].terms) {
@@ -282,13 +281,20 @@ static bool integerObjective(double value, rs::BigVal& result) {
 	return true;
 }
 
+static void stopMip(glp_tree* tree, void*) {
+	if (stopped()) glp_ios_terminate(tree);
+}
+
 static MipResult optimize(
 		glp_prob* lp, glp_smcp& simplex, glp_iocp& integer, int direction,
 		double& seconds) {
 	SimpClock clock(seconds);
+	checkStop();
+	integer.cb_func = stopMip;
 	MipResult result;
 	glp_set_obj_dir(lp, direction);
 	const int simplex_result = glp_simplex(lp, &simplex);
+	checkStop();
 	if (simplex_result == GLP_ENOPFS || simplex_result == GLP_ENOFEAS ||
 			glp_get_status(lp) == GLP_NOFEAS) {
 		result.state = MipState::INFEASIBLE;
@@ -297,6 +303,7 @@ static MipResult optimize(
 	if (simplex_result != 0 || glp_get_status(lp) != GLP_OPT) return result;
 
 	const int integer_result = glp_intopt(lp, &integer);
+	checkStop();
 	if (integer_result == GLP_ENOPFS || integer_result == GLP_ENOFEAS ||
 			glp_mip_status(lp) == GLP_NOFEAS) {
 		result.state = MipState::INFEASIBLE;
@@ -322,7 +329,7 @@ struct ExactSolver final : rs::Solver {
 
 static ExactResult exactCheck(const std::vector<PBconstraint>& rows,
 		const std::vector<rs::Lit>& trail, int variables,
-		rs::Lit assumption, double seconds, double& check_seconds, double& solve_seconds) {
+		rs::Lit assumption, double& check_seconds, double& solve_seconds) {
 	SimpClock clock(check_seconds);
 	ExactResult result;
 	if (variables <= 0 || assumption == 0 || rs::toVar(assumption) > variables)
@@ -330,21 +337,16 @@ static ExactResult exactCheck(const std::vector<PBconstraint>& rows,
 
 	struct RestoreGlobals {
 		rs::Stats stats = rs::stats;
-		double time_limit = rs::options.time_limit.get();
 		~RestoreGlobals() {
 			rs::stats = stats;
-			rs::options.time_limit.get() = time_limit;
 		}
 	} restore;
-	const double deadline = restore.stats.getTime() + seconds;
 	rs::Stats proof_stats{};
 	proof_stats.STARTTIME = restore.stats.STARTTIME;
 	proof_stats.RUNSTARTTIME = Glucose::cpuTime();
 	rs::stats = proof_stats;
-	if (restore.time_limit < 0 || deadline < restore.time_limit)
-		rs::options.time_limit.get() = deadline;
 
-	try {
+	{
 		ExactSolver proof;
 		proof.setNbVars(variables, true);
 		for (const PBconstraint& row : rows)
@@ -380,9 +382,6 @@ static ExactResult exactCheck(const std::vector<PBconstraint>& rows,
 				result.state = ExactState::BASE_UNSAT;
 			break;
 		}
-	} catch (const rs::AsynchronousInterrupt&) {
-		if (rs::asynch_interrupt) throw;
-		result.state = ExactState::UNKNOWN;
 	}
 	result.work = rs::stats.getDetTime();
 	return result;
@@ -585,7 +584,7 @@ template <typename T_data>
 void PBcounter<T_data>::backjumpTo(int level) {
 	if (level < 0 || level > decisionLevel())
 		throw std::invalid_argument("invalid PBMC backjump level");
-	if (!simp_active_ && level < decisionLevel()) simp_budget_.clear();
+	if (!simp_active_ && level < decisionLevel()) simp_node_.clear();
 	rs::Solver::backjumpTo(level);
 	simp_rows_.undo(level);
 #ifndef NDEBUG
@@ -824,14 +823,9 @@ SimpResult Simplifier<T_data>::imply(
 // BICP (AP + FLP)
 template <typename T_data>
 SimpResult Simplifier<T_data>::bicp(PBcounter<T_data>& counter) {
-	const std::uint64_t max_candidates = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::bicp_candidates, 32);
-	constexpr std::uint64_t max_probe_work = 50000;
-	const std::uint64_t max_node_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::bicp_work, 200000);
-	enum class ProbeState : std::uint8_t { COMPLETE, CONFLICT, UNKNOWN };
+	enum class ProbeState : std::uint8_t { COMPLETE, CONFLICT };
 	struct ProbeResult {
-		ProbeState state = ProbeState::UNKNOWN;
+		ProbeState state = ProbeState::COMPLETE;
 		std::vector<rs::Lit> implied;
 		std::uint64_t work = 0;
 	};
@@ -841,10 +835,6 @@ SimpResult Simplifier<T_data>::bicp(PBcounter<T_data>& counter) {
 		throw std::logic_error("BICP requires a RoundingSat propagation fixpoint");
 
 	counter.simp_stats.bicp_calls++;
-	if (max_candidates == 0 || max_node_work == 0) {
-		counter.simp_stats.optional_skips++;
-		return {SimpStatus::BUDGET};
-	}
 	Component& component = counter.cmpmgr.topComponent();
 	std::vector<rs::Var> candidates;
 	std::unordered_set<rs::Var> component_vars;
@@ -855,16 +845,8 @@ SimpResult Simplifier<T_data>::bicp(PBcounter<T_data>& counter) {
 		component_vars.insert(variable);
 		if (counter.Pos[variable] == rs::INF) candidates.push_back(variable);
 	}
-	const bool candidate_limited = candidates.size() > max_candidates;
-	if (candidate_limited) candidates.resize(max_candidates);
-
-	std::uint64_t node_work = 0;
-	bool budget_limited = candidate_limited;
 	for (rs::Var variable : candidates) {
-		if (node_work >= max_node_work) {
-			budget_limited = true;
-			break;
-		}
+		checkStop();
 		counter.simp_stats.bicp_candidates++;
 
 		auto probe = [&](rs::Lit assumption) {
@@ -947,44 +929,18 @@ SimpResult Simplifier<T_data>::bicp(PBcounter<T_data>& counter) {
 					counter.ca.at != allocator_at || counter.ca.wasted != allocator_wasted)
 				throw std::logic_error("BICP failed to restore the RoundingSat probe state");
 
-			if (result.work > max_probe_work ||
-					result.work > max_node_work - std::min(node_work, max_node_work)) {
-				result.state = ProbeState::UNKNOWN;
-				result.implied.clear();
-			} else {
-				result.state = conflict ? ProbeState::CONFLICT : ProbeState::COMPLETE;
-			}
+			result.state = conflict ? ProbeState::CONFLICT : ProbeState::COMPLETE;
 			return result;
 		};
 
 		ProbeResult negative = probe(-variable);
-		node_work += negative.work;
 		counter.simp_stats.bicp_work += negative.work;
-		if (negative.state == ProbeState::COMPLETE)
-			counter.simp_stats.bicp_complete++;
-		else if (negative.state == ProbeState::CONFLICT)
-			counter.simp_stats.bicp_conflicts++;
-		else {
-			counter.simp_stats.bicp_unknown++;
-			budget_limited = true;
-		}
-
-		ProbeResult positive;
-		if (node_work < max_node_work) {
-			positive = probe(variable);
-			node_work += positive.work;
-			counter.simp_stats.bicp_work += positive.work;
-			if (positive.state == ProbeState::COMPLETE)
-				counter.simp_stats.bicp_complete++;
-			else if (positive.state == ProbeState::CONFLICT)
-				counter.simp_stats.bicp_conflicts++;
-			else {
-				counter.simp_stats.bicp_unknown++;
-				budget_limited = true;
-			}
-		} else {
-			budget_limited = true;
-		}
+		if (negative.state == ProbeState::COMPLETE) counter.simp_stats.bicp_complete++;
+		else counter.simp_stats.bicp_conflicts++;
+		ProbeResult positive = probe(variable);
+		counter.simp_stats.bicp_work += positive.work;
+		if (positive.state == ProbeState::COMPLETE) counter.simp_stats.bicp_complete++;
+		else counter.simp_stats.bicp_conflicts++;
 
 		const bool negative_conflict = negative.state == ProbeState::CONFLICT;
 		const bool positive_conflict = positive.state == ProbeState::CONFLICT;
@@ -1013,9 +969,8 @@ SimpResult Simplifier<T_data>::bicp(PBcounter<T_data>& counter) {
 			return imply(counter, implied);
 		}
 
-		if (budget_limited && node_work >= max_node_work) break;
 	}
-	return {budget_limited ? SimpStatus::BUDGET : SimpStatus::UNCHANGED};
+	return {};
 }
 
 // SB-LP
@@ -1025,24 +980,10 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 #ifndef PBMC_USE_GLPK
 	return {};
 #else
-	const std::uint64_t max_candidates = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sblp_targets, 16, counter.config.lp_full);
-	const std::uint64_t max_mip_calls = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sblp_mip_calls, 32, counter.config.lp_full);
-	const std::uint64_t max_input_work = counter.config.lp_full ? UINT64_MAX : 50000;
-	std::uint64_t max_exact_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sblp_work, 200000, counter.config.lp_full);
-	const size_t max_exact_variables = counter.config.lp_full ? INT_MAX - 1 : 64;
-	constexpr double exact_seconds = 0.05;
 
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("SB-LP requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.sblp_calls++;
-	if (max_candidates == 0 || max_mip_calls < 2 || max_exact_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.sblp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 	SimpClock clock(counter.simp_stats.sblp_seconds);
 
 	Component& component = counter.cmpmgr.topComponent();
@@ -1085,12 +1026,7 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 	counter.simp_stats.sblp_rows += residual_rows.size();
 	counter.simp_stats.sblp_work += input_work;
 	if (residual_rows.empty()) return {};
-	if (input_work > max_input_work || input_work > max_exact_work) {
-		counter.simp_stats.sblp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
-	max_exact_work -= input_work;
 
 	std::vector<MipRow> model;
 	model.reserve(residual_rows.size());
@@ -1132,11 +1068,11 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 	auto exact = [&](rs::Lit implied) {
 		ExactResult result;
 		const auto local = local_variable.find(rs::toVar(implied));
-		if (local == local_variable.end() || local_variable.size() > max_exact_variables)
+		if (local == local_variable.end())
 			return result;
 		const rs::Lit opposite = implied > 0 ? -local->second : local->second;
 		return exactCheck(local_rows, local_trail,
-				static_cast<int>(local_variable.size()), opposite, exact_seconds,
+				static_cast<int>(local_variable.size()), opposite,
 				counter.simp_stats.sblp_check_seconds, counter.simp_stats.sblp_check_solve_seconds);
 	};
 
@@ -1153,27 +1089,16 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 	glp_smcp simplex;
 	glp_init_smcp(&simplex);
 	simplex.msg_lev = GLP_MSG_OFF;
-	simplex.tm_lim = 50;
 	glp_iocp integer;
 	glp_init_iocp(&integer);
 	integer.msg_lev = GLP_MSG_OFF;
-	integer.tm_lim = 50;
 
-	std::vector<rs::Var> candidates = variables;
-	bool budget = candidates.size() > max_candidates;
-	if (budget) candidates.resize(max_candidates);
-	std::uint64_t mip_calls = 0;
-	std::uint64_t exact_work = 0;
-	for (rs::Var variable : candidates) {
-		if (mip_calls + 2 > max_mip_calls || exact_work >= max_exact_work) {
-			budget = true;
-			break;
-		}
+	for (rs::Var variable : variables) {
+		checkStop();
 		counter.simp_stats.sblp_targets++;
 		const int column = columns.at(variable);
 		glp_set_obj_coef(lp.get(), column, 1.0);
 
-		mip_calls++;
 		counter.simp_stats.sblp_mip_calls++;
 		const MipResult minimum = optimize(lp.get(), simplex, integer, GLP_MIN,
 				counter.simp_stats.sblp_glpk_seconds);
@@ -1192,7 +1117,6 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 		if (integerObjective(minimum.objective, objective) && objective == 1) {
 			implied = variable;
 		} else {
-			mip_calls++;
 			counter.simp_stats.sblp_mip_calls++;
 			const MipResult maximum = optimize(lp.get(), simplex, integer, GLP_MAX,
 					counter.simp_stats.sblp_glpk_seconds);
@@ -1209,10 +1133,7 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 		counter.simp_stats.sblp_candidates++;
 		counter.simp_stats.sblp_exact_checks++;
 		const ExactResult checked = exact(implied);
-		exact_work += checked.work;
 		counter.simp_stats.sblp_work += checked.work;
-		if (checked.work > max_exact_work || exact_work > max_exact_work)
-			budget = true;
 		if (checked.state == ExactState::PROVED) {
 			counter.simp_stats.sblp_exact_passed++;
 			counter.simp_stats.sblp_implied++;
@@ -1222,12 +1143,7 @@ SimpResult Simplifier<T_data>::sblp(PBcounter<T_data>& counter) {
 			counter.simp_stats.sblp_exact_rejected++;
 		else {
 			counter.simp_stats.sblp_unknown++;
-			if (checked.state == ExactState::UNKNOWN) budget = true;
 		}
-	}
-	if (budget) {
-		counter.simp_stats.sblp_budgets++;
-		return {SimpStatus::BUDGET};
 	}
 	return {};
 #endif
@@ -1597,12 +1513,6 @@ SimpResult Simplifier<T_data>::card(PBcounter<T_data>& counter) {
 // SC
 template <typename T_data>
 SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
-	const std::uint64_t max_pairs = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sc_pairs, 128);
-	const std::uint64_t max_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sc_work, 200000);
-	constexpr size_t max_helpers = 8;
-	constexpr size_t max_ratios = 4;
 	struct Term {
 		rs::Lit literal = 0;
 		rs::BigCoef coefficient = 0;
@@ -1633,11 +1543,6 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("SC requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.sc_calls++;
-	if (max_pairs == 0 || max_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.sc_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
 	Component& component = counter.cmpmgr.topComponent();
 	std::unordered_set<ClID> current_rows;
@@ -1647,7 +1552,6 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 		current_rows.insert(component[i]);
 
 	std::uint64_t work = 0;
-	bool budget = false;
 	auto build = [&](const RowInfo& info, bool overlay, bool target) {
 		ResidualRow result;
 		const CurrentRow live = current(counter, info);
@@ -1659,10 +1563,7 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 		result.content = view.content;
 		result.gap = view.content.rhs;
 		for (size_t i = 0; i < view.content.lits.size(); ++i) {
-			if (++work > max_work) {
-				budget = true;
-				return ResidualRow{};
-			}
+			++work;
 			rs::BigCoef coefficient(view.content.coeffs[i]);
 			if (coefficient > result.gap) {
 				if (target) return ResidualRow{};
@@ -1682,10 +1583,8 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 		if (!current_rows.count(bind.clid)) continue;
 		RowViews views;
 		views.target = build(row, true, true);
-		if (budget) break;
 		if (views.target.version == NO_ROW_VERSION) continue;
 		views.helper = build(row, false, false);
-		if (budget) break;
 		row_index.emplace(bind.clid, rows.size());
 		rows.emplace_back(std::move(views));
 	}
@@ -1738,18 +1637,18 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 		return bound;
 	};
 
-	std::uint64_t pairs = 0;
 	Proposal proposal;
 	for (const RowViews& target_views : rows) {
+		checkStop();
 		const ResidualRow& target = target_views.target;
 		// The frozen incidence is a hypergraph index, not a proof premise.
-		// Recheck mother-residual support before ranking bounded helper pairs.
+		// Recheck mother-residual support before ranking all overlapping helpers.
 		std::unordered_map<size_t, size_t> overlap;
 		for (const Term& term : target.terms) {
 			const rs::Var variable = rs::toVar(term.literal);
 			for (const int* occurrence = counter.cmpmgr.rowOccurrences(variable - 1);
 					*occurrence != clid_Undef; ++occurrence) {
-				if (++work > max_work) { budget = true; break; }
+				++work;
 				counter.simp_stats.sc_occurrences++;
 				const auto found = row_index.find(*occurrence);
 				if (found == row_index.end()) continue;
@@ -1757,17 +1656,14 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 				if (helper.version == NO_ROW_VERSION || helper.version == target.version)
 					continue;
 				for (const Term& other : helper.terms) {
-					if (++work > max_work) { budget = true; break; }
+					++work;
 					if (rs::toVar(other.literal) == variable) {
 						++overlap[found->second];
 						break;
 					}
 				}
-				if (budget) break;
 			}
-			if (budget) break;
 		}
-		if (budget) break;
 		std::vector<std::pair<size_t, size_t>> candidates(overlap.begin(), overlap.end());
 		counter.simp_stats.sc_candidates += candidates.size();
 		auto better = [&](const auto& left, const auto& right) {
@@ -1780,17 +1676,10 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 			if (lhs != rhs) return lhs > rhs;
 			return rows[left.first].helper.version < rows[right.first].helper.version;
 		};
-		const size_t count = std::min(max_helpers, candidates.size());
-		std::partial_sort(candidates.begin(), candidates.begin() + count,
-				candidates.end(), better);
-		candidates.resize(count);
+		std::sort(candidates.begin(), candidates.end(), better);
 		for (const auto& candidate : candidates) {
+			checkStop();
 			const ResidualRow& helper = rows[candidate.first].helper;
-			if (pairs >= max_pairs || work >= max_work) {
-				budget = true;
-				break;
-			}
-			pairs++;
 			counter.simp_stats.sc_pairs++;
 
 			for (size_t excluded = 0; excluded < target.terms.size(); ++excluded) {
@@ -1799,30 +1688,22 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 				for (size_t i = 0; i < target.terms.size(); ++i) {
 					if (i == excluded) continue;
 					for (const Term& term : helper.terms) {
-						if (++work > max_work) { budget = true; break; }
+						++work;
 						if (target.terms[i].literal == term.literal)
 							add_ratio(ratios, target.terms[i].coefficient,
 									term.coefficient);
 					}
-					if (budget) break;
 				}
-				if (budget) break;
 				std::sort(ratios.begin(), ratios.end(),
 						[](const Ratio& left, const Ratio& right) {
 							return left.numerator * right.denominator <
 									right.numerator * left.denominator;
 						});
-				if (ratios.size() > max_ratios) ratios.resize(max_ratios);
 
 				rs::BigVal best = 0;
 				Ratio best_ratio;
 				bool have_bound = false;
 				for (const Ratio& ratio : ratios) {
-					if (work >= max_work ||
-							target.terms.size() + helper.terms.size() > max_work - work) {
-						budget = true;
-						break;
-					}
 					counter.simp_stats.sc_lambdas++;
 					const rs::BigVal bound = lower_bound(
 							target, excluded, helper, ratio);
@@ -1832,7 +1713,6 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 						have_bound = true;
 					}
 				}
-				if (budget) break;
 				if (best >= target.gap) continue;
 				const rs::BigVal replacement = target.gap - best;
 				if (replacement < target.terms[excluded].coefficient) {
@@ -1846,15 +1726,13 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 					break;
 				}
 			}
-			if (budget || proposal.found) break;
+			if (proposal.found) break;
 		}
-		if (budget || proposal.found) break;
+		if (proposal.found) break;
 	}
 	if (!proposal.found) {
 		counter.simp_stats.sc_work += work;
-		if (!budget) return {};
-		counter.simp_stats.sc_budgets++;
-		return {SimpStatus::BUDGET};
+		return {};
 	}
 	if (counter.cmpmgr.cache().legacy()) {
 		counter.simp_stats.sc_work += work;
@@ -1866,26 +1744,17 @@ SimpResult Simplifier<T_data>::sc(PBcounter<T_data>& counter) {
 	const RowInfo& helper_info = findRow(counter, proposal.helper);
 	ResidualRow target = build(target_info, true, true);
 	ResidualRow helper = build(helper_info, false, false);
-	if (budget || target.version == NO_ROW_VERSION ||
+	if (target.version == NO_ROW_VERSION ||
 			helper.version == NO_ROW_VERSION || target.version == helper.version) {
 		counter.simp_stats.sc_work += work;
-		if (budget) {
-			counter.simp_stats.sc_budgets++;
-			return {SimpStatus::BUDGET};
-		}
 		return {};
 	}
 
 	size_t excluded = target.terms.size();
 	for (size_t i = 0; i < target.terms.size(); ++i)
 		if (target.terms[i].literal == proposal.literal) excluded = i;
-	if (excluded == target.terms.size() ||
-			work + target.terms.size() + helper.terms.size() > max_work) {
+	if (excluded == target.terms.size()) {
 		counter.simp_stats.sc_work += work;
-		if (excluded != target.terms.size()) {
-			counter.simp_stats.sc_budgets++;
-			return {SimpStatus::BUDGET};
-		}
 		return {};
 	}
 
@@ -1942,26 +1811,10 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 #ifndef PBMC_USE_GLPK
 	return {};
 #else
-	const std::uint64_t max_targets = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sclp_targets, 8, counter.config.lp_full);
-	const std::uint64_t max_terms = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sclp_terms, 32, counter.config.lp_full);
-	const std::uint64_t max_mip_calls = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sclp_mip_calls, 32, counter.config.lp_full);
-	const std::uint64_t max_input_work = counter.config.lp_full ? UINT64_MAX : 50000;
-	std::uint64_t max_exact_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::sclp_work, 200000, counter.config.lp_full);
-	const size_t max_exact_variables = counter.config.lp_full ? INT_MAX - 1 : 64;
-	constexpr double exact_seconds = 0.05;
 
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("SC-LP requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.sclp_calls++;
-	if (max_targets == 0 || max_terms == 0 || max_mip_calls == 0 || max_exact_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.sclp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 	SimpClock clock(counter.simp_stats.sclp_seconds);
 
 	Component& component = counter.cmpmgr.topComponent();
@@ -1981,10 +1834,6 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 		variables.push_back(variable);
 	}
 	if (variables.empty()) return {};
-	if (variables.size() > max_exact_variables) {
-		counter.simp_stats.sclp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
 	struct Row {
 		RowVersionID version = NO_ROW_VERSION;
@@ -2015,11 +1864,6 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 	counter.simp_stats.sclp_rows += rows.size();
 	counter.simp_stats.sclp_work += input_work;
 	if (rows.size() < 2) return {};
-	if (input_work > max_input_work || input_work > max_exact_work) {
-		counter.simp_stats.sclp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
-	max_exact_work -= input_work;
 
 	std::vector<MipRow> model;
 	model.reserve(rows.size());
@@ -2041,20 +1885,10 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 		int previous = glp_term_out(GLP_OFF);
 		~GlpkOutput() { glp_term_out(previous); }
 	} glpk_output;
-	const bool truncated = rows.size() > max_targets;
-	bool budget = false;
-	const size_t targets = std::min<std::uint64_t>(rows.size(), max_targets);
-	std::uint64_t terms = 0;
-	std::uint64_t mip_calls = 0;
-	std::uint64_t exact_work = 0;
-	for (size_t target = 0; target < targets; ++target) {
+	for (size_t target = 0; target < rows.size(); ++target) {
+		checkStop();
 		counter.simp_stats.sclp_targets++;
 		const Row& target_row = rows[target];
-		if (target_row.residual.lits.size() > max_terms -
-				std::min<std::uint64_t>(terms, max_terms)) {
-			budget = true;
-			break;
-		}
 
 		MipPtr lp = mipModel(model, variables.size(), target);
 		if (!lp) {
@@ -2065,21 +1899,13 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 		glp_smcp simplex;
 		glp_init_smcp(&simplex);
 		simplex.msg_lev = GLP_MSG_OFF;
-		simplex.tm_lim = 50;
 		glp_iocp integer;
 		glp_init_iocp(&integer);
 		integer.msg_lev = GLP_MSG_OFF;
-		integer.tm_lim = 50;
 
 		for (size_t excluded = 0;
 				excluded < target_row.residual.lits.size(); ++excluded) {
-			terms++;
 			counter.simp_stats.sclp_terms++;
-			if (terms > max_terms || mip_calls >= max_mip_calls ||
-					exact_work >= max_exact_work) {
-				budget = true;
-				break;
-			}
 
 			for (size_t column = 0; column < variables.size(); ++column)
 				glp_set_obj_coef(lp.get(), column + 1, 0.0);
@@ -2116,7 +1942,6 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 				glp_set_obj_coef(lp.get(), term.first,
 						term.second.template convert_to<double>());
 
-			mip_calls++;
 			counter.simp_stats.sclp_mip_calls++;
 			const MipResult minimum = optimize(lp.get(), simplex, integer, GLP_MIN,
 					counter.simp_stats.sclp_glpk_seconds);
@@ -2167,24 +1992,16 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 			std::uint64_t check_cost = counter.trail.size();
 			for (const PBconstraint& row : proof_rows)
 				check_cost += row.lits.size();
-			if (check_cost > max_exact_work ||
-					exact_work > max_exact_work - check_cost) {
-				budget = true;
-				break;
-			}
 			counter.simp_stats.sclp_exact_checks++;
 			const ExactResult checked = exactCheck(proof_rows, counter.trail,
-					guard, guard, exact_seconds, counter.simp_stats.sclp_check_seconds,
+					guard, guard, counter.simp_stats.sclp_check_seconds,
 					counter.simp_stats.sclp_check_solve_seconds);
-			exact_work += check_cost + checked.work;
 			counter.simp_stats.sclp_work += check_cost + checked.work;
-			if (exact_work > max_exact_work) budget = true;
 			if (checked.state != ExactState::PROVED) {
 				if (checked.state == ExactState::REJECTED)
 					counter.simp_stats.sclp_exact_rejected++;
 				else
 					counter.simp_stats.sclp_unknown++;
-				if (checked.state == ExactState::UNKNOWN) budget = true;
 				continue;
 			}
 			counter.simp_stats.sclp_exact_passed++;
@@ -2238,11 +2055,6 @@ SimpResult Simplifier<T_data>::sclp(PBcounter<T_data>& counter) {
 			counter.simp_stats.sclp_commits++;
 			return {SimpStatus::ROW_CHANGED};
 		}
-		if (budget && !counter.config.lp_full) break;
-	}
-	if (budget || truncated) {
-		counter.simp_stats.sclp_budgets++;
-		return {SimpStatus::BUDGET};
 	}
 	return {};
 #endif
@@ -2434,19 +2246,10 @@ SimpResult Simplifier<T_data>::rpr(PBcounter<T_data>& counter) {
 // RSR
 template <typename T_data>
 SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
-	const std::uint64_t max_pairs = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rsr_pairs, 4096);
-	const std::uint64_t max_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rsr_work, 200000);
 	if (counter.config.disabled(SimpRule::RSR)) return {};
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("RSR requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.rsr_calls++;
-	if (max_pairs == 0 || max_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.rsr_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
 	struct Row {
 		RowVersionID version = NO_ROW_VERSION;
@@ -2471,13 +2274,9 @@ SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
 		return true;
 	};
 	auto entails = [&](const Row& helper, const Row& target,
-			std::uint64_t& work, bool& budget) {
+			std::uint64_t& work) {
 		const std::uint64_t cost = helper.content.lits.size() +
 				target.content.lits.size();
-		if (cost > max_work || work > max_work - cost) {
-			budget = true;
-			return false;
-		}
 		std::map<rs::Var, rs::BigVal> difference;
 		rs::BigVal constant = 0;
 		auto add = [&](const PBconstraint& row, int sign) {
@@ -2526,26 +2325,18 @@ SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
 	}
 
 	std::uint64_t work = 0;
-	std::uint64_t pairs = 0;
-	bool budget = false;
 	Proposal proposal;
-	for (size_t i = 0; i < rows.size() && !budget; ++i) {
+	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 		for (size_t j = i + 1; j < rows.size(); ++j) {
 			if (rows[i].group != NO_EQUALITY_GROUP &&
 					rows[i].group == rows[j].group)
 				continue;
-			if (pairs >= max_pairs) {
-				budget = true;
-				break;
-			}
-			pairs++;
 			counter.simp_stats.rsr_pairs++;
 			const bool first = rows[i].helper_safe &&
-					entails(rows[i], rows[j], work, budget);
-			if (budget) break;
+					entails(rows[i], rows[j], work);
 			const bool second = rows[j].helper_safe &&
-					entails(rows[j], rows[i], work, budget);
-			if (budget) break;
+					entails(rows[j], rows[i], work);
 			if (!first && !second) continue;
 
 			if (first && second) {
@@ -2565,11 +2356,7 @@ SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
 		if (proposal.target != NO_ROW_VERSION) break;
 	}
 	counter.simp_stats.rsr_work += work;
-	if (proposal.target == NO_ROW_VERSION) {
-		if (!budget) return {};
-		counter.simp_stats.rsr_budgets++;
-		return {SimpStatus::BUDGET};
-	}
+	if (proposal.target == NO_ROW_VERSION) return {};
 	if (counter.cmpmgr.cache().legacy()) return {};
 
 	counter.simp_stats.rsr_revalidations++;
@@ -2582,13 +2369,8 @@ SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
 			(target.group != NO_EQUALITY_GROUP && target.group == helper.group))
 		return {};
 	std::uint64_t verify_work = work;
-	bool verify_budget = false;
-	if (!entails(helper, target, verify_work, verify_budget)) {
+	if (!entails(helper, target, verify_work)) {
 		counter.simp_stats.rsr_work += verify_work - work;
-		if (verify_budget) {
-			counter.simp_stats.rsr_budgets++;
-			return {SimpStatus::BUDGET};
-		}
 		return {};
 	}
 	counter.simp_stats.rsr_work += verify_work - work;
@@ -2602,19 +2384,10 @@ SimpResult Simplifier<T_data>::rsr(PBcounter<T_data>& counter) {
 // RUP
 template <typename T_data>
 SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
-	const std::uint64_t max_targets = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rup_targets, 32);
-	const std::uint64_t max_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rup_work, 200000);
 	if (counter.config.disabled(SimpRule::RUP)) return {};
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("RUP requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.rup_calls++;
-	if (max_targets == 0 || max_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.rup_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
 	struct Row {
 		RowVersionID version = NO_ROW_VERSION;
@@ -2686,10 +2459,8 @@ SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
 	auto cost = [&](const std::vector<Row>& rows, size_t target) {
 		std::uint64_t result = counter.trail.size() + rows[target].target.lits.size();
 		for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 			if (i == target || !rows[i].helper_safe) continue;
-			if (rows[i].mother.lits.size() > max_work ||
-					result > max_work - rows[i].mother.lits.size())
-				return max_work + 1;
 			result += rows[i].mother.lits.size();
 		}
 		return result;
@@ -2706,6 +2477,7 @@ SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
 					rs::ID_Unsat)
 				throw std::logic_error("RUP copied an inconsistent current trail");
 		for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 			if (i == target || !rows[i].helper_safe) continue;
 			if (proof.add(rows[i].mother, false))
 				throw std::logic_error("RUP helper formula is already inconsistent");
@@ -2720,16 +2492,11 @@ SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
 			counter.simp_stats.rup_equality_rows++;
 	}
 	std::uint64_t work = 0;
-	bool budget = rows.size() > max_targets;
 	RowVersionID proposal = NO_ROW_VERSION;
-	const size_t targets = std::min<std::uint64_t>(rows.size(), max_targets);
-	for (size_t i = 0; i < targets; ++i) {
+	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
 		counter.simp_stats.rup_targets++;
 		const std::uint64_t check_work = cost(rows, i);
-		if (check_work > max_work || work > max_work - check_work) {
-			budget = true;
-			break;
-		}
 		work += check_work;
 		counter.simp_stats.rup_checks++;
 		if (!prove(rows, i)) continue;
@@ -2738,11 +2505,7 @@ SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
 		break;
 	}
 	counter.simp_stats.rup_work += work;
-	if (proposal == NO_ROW_VERSION) {
-		if (!budget) return {};
-		counter.simp_stats.rup_budgets++;
-		return {SimpStatus::BUDGET};
-	}
+	if (proposal == NO_ROW_VERSION) return {};
 	if (counter.cmpmgr.cache().legacy()) return {};
 
 	rows = collect();
@@ -2754,10 +2517,6 @@ SimpResult Simplifier<T_data>::rup(PBcounter<T_data>& counter) {
 		}
 	if (target == rows.size()) return {};
 	const std::uint64_t verify_work = cost(rows, target);
-	if (verify_work > max_work || work > max_work - verify_work) {
-		counter.simp_stats.rup_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 	counter.simp_stats.rup_revalidations++;
 	counter.simp_stats.rup_checks++;
 	counter.simp_stats.rup_work += verify_work;
@@ -2777,24 +2536,10 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 #ifndef PBMC_USE_GLPK
 	return {};
 #else
-	const std::uint64_t max_targets = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rirlp_targets, 8, counter.config.lp_full);
-	const std::uint64_t max_mip_calls = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rirlp_mip_calls, 8, counter.config.lp_full);
-	const std::uint64_t max_input_work = counter.config.lp_full ? UINT64_MAX : 50000;
-	std::uint64_t max_exact_work = counter.simp_budget_.left(
-			counter.simp_stats, &SimpStats::rirlp_work, 200000, counter.config.lp_full);
-	const size_t max_exact_variables = counter.config.lp_full ? INT_MAX - 1 : 64;
-	constexpr double exact_seconds = 0.05;
 
 	if (counter.qhead != static_cast<int>(counter.trail.size()))
 		throw std::logic_error("RIR-LP requires a RoundingSat propagation fixpoint");
 	counter.simp_stats.rirlp_calls++;
-	if (max_targets == 0 || max_mip_calls == 0 || max_exact_work == 0) {
-		counter.simp_stats.optional_skips++;
-		counter.simp_stats.rirlp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 	SimpClock clock(counter.simp_stats.rirlp_seconds);
 
 	Component& component = counter.cmpmgr.topComponent();
@@ -2814,10 +2559,6 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 		variables.push_back(variable);
 	}
 	if (variables.empty()) return {};
-	if (variables.size() > max_exact_variables) {
-		counter.simp_stats.rirlp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 
 	struct Row {
 		RowVersionID version = NO_ROW_VERSION;
@@ -2846,11 +2587,6 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 	counter.simp_stats.rirlp_rows += rows.size();
 	counter.simp_stats.rirlp_work += input_work;
 	if (rows.size() < 2) return {};
-	if (input_work > max_input_work || input_work > max_exact_work) {
-		counter.simp_stats.rirlp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
-	max_exact_work -= input_work;
 
 	std::vector<MipRow> model;
 	model.reserve(rows.size());
@@ -2867,15 +2603,8 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 		int previous = glp_term_out(GLP_OFF);
 		~GlpkOutput() { glp_term_out(previous); }
 	} glpk_output;
-	bool budget = rows.size() > max_targets;
-	const size_t targets = std::min<std::uint64_t>(rows.size(), max_targets);
-	std::uint64_t mip_calls = 0;
-	std::uint64_t exact_work = 0;
-	for (size_t target = 0; target < targets; ++target) {
-		if (mip_calls >= max_mip_calls || exact_work >= max_exact_work) {
-			budget = true;
-			break;
-		}
+	for (size_t target = 0; target < rows.size(); ++target) {
+		checkStop();
 		counter.simp_stats.rirlp_targets++;
 		const Row& target_row = rows[target];
 
@@ -2908,13 +2637,10 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 		glp_smcp simplex;
 		glp_init_smcp(&simplex);
 		simplex.msg_lev = GLP_MSG_OFF;
-		simplex.tm_lim = 50;
 		glp_iocp integer;
 		glp_init_iocp(&integer);
 		integer.msg_lev = GLP_MSG_OFF;
-		integer.tm_lim = 50;
 
-		mip_calls++;
 		counter.simp_stats.rirlp_mip_calls++;
 		const MipResult minimum = optimize(lp.get(), simplex, integer, GLP_MIN,
 				counter.simp_stats.rirlp_glpk_seconds);
@@ -2953,24 +2679,16 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 		std::uint64_t check_cost = counter.trail.size();
 		for (const PBconstraint& row : proof_rows)
 			check_cost += row.lits.size();
-		if (check_cost > max_exact_work ||
-				exact_work > max_exact_work - check_cost) {
-			budget = true;
-			break;
-		}
 		counter.simp_stats.rirlp_exact_checks++;
 		const ExactResult checked = exactCheck(proof_rows, counter.trail,
-				guard, guard, exact_seconds, counter.simp_stats.rirlp_check_seconds,
+				guard, guard, counter.simp_stats.rirlp_check_seconds,
 				counter.simp_stats.rirlp_check_solve_seconds);
-		exact_work += check_cost + checked.work;
 		counter.simp_stats.rirlp_work += check_cost + checked.work;
-		if (exact_work > max_exact_work) budget = true;
 		if (checked.state != ExactState::PROVED) {
 			if (checked.state == ExactState::REJECTED)
 				counter.simp_stats.rirlp_exact_rejected++;
 			else
 				counter.simp_stats.rirlp_unknown++;
-			if (checked.state == ExactState::UNKNOWN) budget = true;
 			continue;
 		}
 		counter.simp_stats.rirlp_exact_passed++;
@@ -2990,10 +2708,6 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 		counter.simp_stats.rirlp_commits++;
 		return {SimpStatus::ROW_REMOVED};
 	}
-	if (budget) {
-		counter.simp_stats.rirlp_budgets++;
-		return {SimpStatus::BUDGET};
-	}
 	return {};
 #endif
 }
@@ -3001,18 +2715,15 @@ SimpResult Simplifier<T_data>::rirlp(PBcounter<T_data>& counter) {
 // simplify framework
 template <typename T_data>
 SimpResult Simplifier<T_data>::run(PBcounter<T_data>& counter) {
-	bool budget = false;
-	auto changed = [&](SimpResult result) {
-		if (result.status == SimpStatus::BUDGET) budget = true;
-		return result.status != SimpStatus::UNCHANGED &&
-				result.status != SimpStatus::BUDGET;
+	auto changed = [](const SimpResult& result) {
+		return result.status != SimpStatus::UNCHANGED;
 	};
 	const SimpResult audited = brs(counter); // BRS (BasicCheck + satisfied-row removal)
 	if (changed(audited)) return audited;
 	const SimpResult probed = bicp(counter); // BICP (AP + FLP)
 	if (changed(probed)) return probed;
-	const SimpResult bounded = sblp(counter); // SB-LP
-	if (changed(bounded)) return bounded;
+	const SimpResult bound = sblp(counter); // SB-LP
+	if (changed(bound)) return bound;
 	syncDirty(counter); // assignment/overlay events for CS, GCD and Cardinality
 	const SimpResult saturated = cs(counter); // CS
 	if (changed(saturated)) return saturated;
@@ -3032,7 +2743,7 @@ SimpResult Simplifier<T_data>::run(PBcounter<T_data>& counter) {
 	if (changed(propagated)) return propagated;
 	const SimpResult lp_removed = rirlp(counter); // RIR-LP
 	if (changed(lp_removed)) return lp_removed;
-	return {budget ? SimpStatus::BUDGET : SimpStatus::UNCHANGED};
+	return {};
 }
 
 template class Simplifier<mpz_class>;

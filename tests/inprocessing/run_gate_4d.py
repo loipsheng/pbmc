@@ -36,10 +36,10 @@ def run(
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver),
+            str(solver), "-verb=2",
             "-no-td",
             "-mode=0",
-            "-inprocess",
+
             f"-simp-cache={cache}",
             f"-ablation={ablation}",
             "-vs=0",
@@ -116,8 +116,8 @@ def check_case(
     revalidations = stat(rup.stdout, "RUP revalidations", "RUP")
     commits = stat(rup.stdout, "RUP commits", "RUP")
     removed = stat(rup.stdout, "RUP removed rows", "RUP")
-    if stat(rup.stdout, "RUP budgets", "RUP") != 0:
-        raise AssertionError(f"{instance.name}: small RUP case exhausted its budget")
+    if "RUP budgets" in rup.stdout:
+        raise AssertionError("obsolete simplification quota is still reported")
     if require_proof is True and proofs == 0:
         raise AssertionError(f"{instance.name}/{cache}: RUP found no proof")
     if require_proof is False and proofs != 0:

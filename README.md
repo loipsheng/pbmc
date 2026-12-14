@@ -80,7 +80,7 @@ LP 的 GLPK 4.65 源码包位于 `utils/archives/`，本地构建不联网、无
 
 ```bash
 make release-lp
-./bin-lp/pbmc -mode=0 -inprocess -simp-cache=residual examples/opb/weighted-terms.opb
+./bin-lp/pbmc -mode=0 -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
 系统依赖由系统包管理器提供；不要把本机 `/usr/lib` 复制进仓库。外部 GLPK 可用 `-DPBMC_USE_GLPK=ON -DPBMC_GLPK_ROOT=/path/to/glpk` 指定。
@@ -141,10 +141,34 @@ MPFR、Boost、zlib、编译工具仍需按上面的 apt 命令准备，**并非
 
 ```bash
 make run INPUT=examples/opb/two-components.opb ARGS="-mode=0 -td -vcis=on"
-./bin/pbmc -mode=0 -inprocess -simp-cache=residual examples/opb/weighted-terms.opb
+./bin/pbmc -mode=0 -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
-计数看输出中的 `c s exact arb int N`。例如 `c s exact arb int 9` 表示精确模型数为 9；不可满足时为 0。`log10-estimate` 只是数量级展示。
+默认输出为简洁的人类可读摘要。计数看 `Number of solutions: N`，例如 `Number of solutions: 9` 表示精确模型数为 9；不可满足时显示 `Status: UNSATISFIABLE` 和计数 0。未完成或错误不会作为计数零报告。
+
+### 简化技术统一消融
+
+普通精确 MC 默认开启所有可用简化技术，不再需要 `-inprocess`，也没有 `-lp-full` 或 LP 独立运行模式。只用 `-ablation` 指定关闭哪些技术；不传或传空值则全开。未编译 GLPK 时，三个 LP 技术不可用，详细日志会明确报告后端未启用。
+
+| 编号 | 技术 | 编号 | 技术 |
+|---:|---|---:|---|
+| 1 | BRS | 7 | RPR |
+| 2 | BICP | 8 | RSR |
+| 3 | CS | 9 | RUP |
+| 4 | SC | 10 | SB-LP |
+| 5 | GCD | 11 | SC-LP |
+| 6 | Cardinality | 12 | RIR-LP |
+
+```bash
+# 默认全开；关闭三个 LP；关闭全部简化
+./bin-lp/pbmc examples/opb/weighted-terms.opb
+./bin-lp/pbmc -ablation=10:11:12 examples/opb/weighted-terms.opb
+./bin-lp/pbmc -ablation=1:2:3:4:5:6:7:8:9:10:11:12 examples/opb/weighted-terms.opb
+```
+
+重复编号会去重，未知编号报错。简化技术不设候选数、配对数、work、64 变量门槛或局部求解时限；启用后完整遍历适用候选，发现有效进展仍立即回到传播再继续。精确数值、证明、Reason、Undo 与缓存安全检查保留。`-simp-cache` 只是缓存对照配置，不控制技术启停：默认 `auto` 在有简化时使用 residual，在全部消融或非 MC/d-DNNF 原生路径使用 legacy；也可显式指定 legacy/bypass/residual。legacy 下的结构改写仍仅作 proposal，不是不受限制的正式配置。
+
+预算移除范围、完整扫描与复杂度说明见[指导文档第 17.19 节](paper/PBMC_Recursive_Simplification_Codex_Implementation_Guide_v1.2_CN.md)。旧 `-inprocess`、`-no-inprocess`、`-lp-full`、`-no-lp-full` 均按未知选项拒绝，不保留隐藏兼容开关。RootK 也完整计算，不做采样或部分和回退；大 m 输入可能非常昂贵。用户指定的进程级资源上限和全局中断仍有效，分支启发式自身的资源设置不在此次简化技术修改范围内。
 
 OPB 文件头声明变量数和约束数，文字使用 `x1`、`~x1`，约束以分号结束：
 
@@ -154,6 +178,38 @@ OPB 文件头声明变量数和约束数，文字使用 `x1`、`~x1`，约束以
 ```
 
 当前解析器支持 `>=`、`<=`、`=` 和负系数；变量编号必须在头部声明范围内。
+
+### 输出档位和字段
+
+输出风格参考整理后的 `AAAI_EDPLLSim-main`，默认摘要不带 `s`、`c s`、`c o` 前缀：
+
+```bash
+./bin/pbmc examples/opb/two-components.opb           # 默认 -verb=1：约 22 行摘要
+./bin/pbmc -verb=0 examples/opb/two-components.opb   # 只打印状态、类型和计数三行
+./bin/pbmc -verb=2 examples/opb/two-components.opb   # 旧格式详细日志，用于调试和专项实验
+```
+
+最简输出：
+
+```text
+Status: SATISFIABLE
+Counting mode: mc
+Number of solutions: 9
+```
+
+默认输出分为两个区域，与整理后的 EDPLLSim 一致：运行配置使用 `[INFO]` 前缀写到 stderr，位于星号分隔线之前；输入文件名、最终结果、搜索/缓存统计、时间和峰值 RSS 写到 stdout，放在两条星号分隔线之间。输入规模、计数模式、启发式与 VCIS/相位设置、TD 实际状态、简化和 LP 后端可用性、禁用规则及缓存模式/大小设置均属于 `[INFO]` 配置区。开启简化时，结果区另显示简化耗时和占比。普通配置合计约 25 行以内。
+
+直接在终端运行可看到两个区域。保存完整日志使用 `./bin/pbmc input.opb > run.log 2>&1`；只保存结果摘要使用 `./bin/pbmc input.opb > result.txt`，配置仍显示在终端。`-verb=0` 继续只打印状态、计数模式和计数三行，不打印 `[INFO]` 或分隔线。
+
+- TD 状态明确区分 `used`、`skipped`、`ignored`、`off`、外部评分绕过，以及预处理求解后未运行。参数 `-td` 不等于实际使用了 TD 评分。
+- `Run time (s)` 和默认的 `Simplification time (s)` 使用单调墙钟计时；占比由这两项计算。`CPU time (s)` 单独报告用户态 CPU 时间。
+- `Peak RSS (MB)` 来自 `getrusage().ru_maxrss`，表示进程峰值物理内存，按 1024×1024 字节换算；不使用 Linux `VmPeak` 虚拟内存峰值。
+- 缓存摘要包含查询、命中、未命中、命中率、活跃条目峰值。峰值统计包含待完成的分量快照，排除占位记录；`bypass` 模式报告 0。无查询时命中率显示 `N/A`。
+- 输入结构特征、Root K 诊断、逐规则扫描/work 统计/验证、模板与 Overlay 细节仅在 `-verb=2` 输出。work 只计量操作，不再控制额度；Root K 仍是诊断，未改变简化阶段选择。
+- 详细日志保留原有 `c o ... = ...`、`c s exact arb int ...` 格式和分项 CPU 计时口径，便于读取旧日志；删除了 PB 主路径不递增的 `SAT starts` 字段。
+- WMC/PMC/WPMC 使用对应的加权或投影结果名称；不会把加权值标成普通精确整数解数。
+
+批量实验脚本已显式请求 `-verb=2` 获取完整统计。`scripts/pbmc_output.py` 同时解析默认摘要和历史详细日志，精确计数始终以整数字符串保存，不转成浮点数。`-verb=0` 也可用于自己的批处理。若是超时、内存不足或错误，仍须同时检查退出状态与结果是否完整。
 
 ## 4. 论文中的 VCIS 与树分解
 
@@ -184,6 +240,17 @@ TD 的原有自动退化也保留：变量少、图太密或树宽不合适时�
 
 小测例只验证参数和计数，不用于性能结论。本次保留原评分公式；已有的公式实现差异记在 [实现核查](docs/development/REPOSITORY_LAYOUT_CN.md#vcis-实现核查)，未在目录整理中修改。
 
+新增动态模式仍绑定同一个 TD 框架，统一使用 `(TD-only 分数 + 动态 PB 分数) / 2`，不同时叠加旧静态 VCIS。可选 `-vcis=gap|gap-tight|gap-p|gap-tight-p`，分别使用当前 gap 和乘以紧度 T 后的动态评分；保留原系数初始相位。要求 exact MC、`-heuristic=legacy -td -vs=1`、无外部 varscore、无 d-DNNF。
+
+```bash
+./build/pbmc -mode=0 -heuristic=legacy -td -vs=1 -vcis=gap input.opb
+./build/pbmc -mode=0 -heuristic=legacy -td -vs=1 -vcis=gap-tight input.opb
+./build/pbmc -mode=0 -heuristic=legacy -td -vs=1 -vcis=gap-p -vcis-pool-size=16 input.opb
+./build/pbmc -mode=0 -heuristic=legacy -td -vs=1 -vcis=gap-tight-p -vcis-pool-size=16 input.opb
+```
+
+非 P 模式每次决策重算，不维护候选池。P 模式按最终综合排序保存 Top-K（包括当前立即选择的变量）；池大小 1 不保留池，应与非 P 逐次选择一致。命中继承池时跳过数值行构建和评分。`-verb=2` 输出动态选择数、重算数、命中/跳过数及视图/评分时间，默认 `[INFO]` 行会显示具体动态模式名。完整定义和源码对照见 [启发式设计指南 v2](paper/PBMC_启发式设计_Codex实现指南_v2.md)。
+
 ## 5. 其他 mode 暂保留
 
 | 参数 | 功能 |
@@ -201,7 +268,7 @@ TD 的原有自动退化也保留：变量少、图太密或树宽不合适时�
 
 ```bash
 ./bin/pbmc -mode=0 -no-td -heuristic=bc examples/opb/two-components.opb
-./bin/pbmc -mode=0 -no-td -heuristic=domwdeg-p -inprocess \
+./bin/pbmc -mode=0 -no-td -heuristic=domwdeg-p \
   -simp-cache=residual examples/opb/weighted-terms.opb
 ```
 
@@ -217,6 +284,57 @@ cmake --build build-patoh -j2
 `-heuristic-fallback=legacy|dom` 控制评分失败时的回退，默认 legacy；种子使用 `-heuristic-seed=1`。P 策略继承候选队列；SHP 在根部构建静态顺序。设计见 [迁移指导](paper/EDPLLSim_to_PBMC_Heuristic_Migration_Guide_CN.md)，批量比较见 [实验说明](docs/heuristics/README.md) 和 `scripts/compare_heuristics.py`。
 
 本地大型实例位于 `benchmarks/opb/{auction,knapsack,graph}/`、`benchmarks/cost-graph/`；这些数据不随 Git 分发。`benchmarks/cnf/` 是编码后的 CNF 数据，不是这里的原生 OPB 输入。
+
+### 真实 benchmark 快速运行
+
+下面四个输入来自本机已解压的 benchmark 数据，覆盖四个数据族。先在项目根目录执行 `make`，然后复制运行：
+
+```bash
+# Auction
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/opb/auction/auction-bench-781-20-2-0.33.opb
+
+# 多维背包
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/opb/knapsack/k-dim-knapsack-bench-474-22-4.opb
+
+# Sensor placement
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/opb/graph/random-er-graph-28.mtx.opb
+
+# Cost-aware sensor placement
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/cost-graph/cost-random-er-graph-28.mtx.opb
+```
+
+| 数据族 | 变量 / 约束（文件头） | 本机复跑计数 |
+|---|---:|---:|
+| Auction | 20 / 2 | 228496 |
+| Knapsack | 22 / 4 | 527 |
+| Graph | 20 / 159 | 286157 |
+| CostGraph | 20 / 159 | 2566 |
+
+上述计数已用 VCIS 开启、关闭及 LP 构建开启递归简化的配置交叉复跑一致；这是运行回归记录，不是独立穷举证明。它们适合验证流程，不代表整个数据族的性能。这四例本次均自动 `skip td`，不能用来说明树分解带来的收益。
+
+在同一个实例上比较原有启发式与 VCIS 增强：
+
+```bash
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=off -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/opb/knapsack/k-dim-knapsack-bench-474-22-4.opb
+./bin/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on -ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
+  benchmarks/opb/knapsack/k-dim-knapsack-bench-474-22-4.opb
+```
+
+使用本地 GMP/GLPK 的复现构建，开启递归简化：
+
+```bash
+make reviewer-lp
+./build-reviewer-lp/pbmc -mode=0 -heuristic=legacy -vs=1 -td -vcis=on \
+  -simp-cache=residual \
+  benchmarks/opb/knapsack/k-dim-knapsack-bench-474-22-4.opb
+```
+
+较大实例可以在命令前加 `timeout 60s` 限制墙钟时间；若超时且未得到完整计数结果，应记录为超时，不能记作零。为便于查阅日志，可在命令后加 `> run.log 2>&1`。
 
 ## 7. 开发资料
 

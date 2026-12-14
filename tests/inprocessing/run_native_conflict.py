@@ -20,18 +20,18 @@ from run_rpr_opposite import OFF
 
 def check(solver, path, *extra):
     expected = count_models(path)
-    native = ("-no-inprocess",)
+    native = ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",)
     configurations = [native, (*native, "-no-bj"), (*native, "-bjthd=0.99")]
     configurations += [
-        ("-inprocess", f"-simp-cache={cache}", f"-ablation={OFF}")
+        (f"-simp-cache={cache}", f"-ablation={OFF}")
         for cache in ("legacy", "bypass", "residual")
     ]
-    configurations += [("-inprocess", "-simp-cache=residual"),
-                       ("-inprocess", "-simp-cache=residual", "-no-bj")]
+    configurations += [("-simp-cache=residual",),
+                       ("-simp-cache=residual", "-no-bj")]
     for options in configurations:
         label = f"{path.name}/{' '.join(options)}"
         result = subprocess.run(
-            [str(solver), "-no-td", "-mode=0", "-vs=0", *options, *extra, str(path)],
+            [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0", *options, *extra, str(path)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             timeout=15, check=False,
         )

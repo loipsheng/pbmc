@@ -123,7 +123,6 @@ public:
 
 GPMC::ReferenceKey makeKey(const std::string& formula) {
 	GPMC::Configuration config;
-	config.cntr.inprocess = true;
 	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
 	ReferenceCounter counter(config);
 	counter.init();
@@ -160,7 +159,6 @@ int main() {
 	if (equality.bytes.empty() || equality == separate_directions) return 3;
 
 	GPMC::Configuration config;
-	config.cntr.inprocess = true;
 	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
 	ReferenceCounter residual(config);
 	residual.init();
@@ -246,7 +244,6 @@ int main() {
 	if (!scoped.prepare(ordered) || !scoped.scopedRestore()) return 19;
 
 	GPMC::Configuration legacy_config;
-	legacy_config.cntr.inprocess = true;
 	legacy_config.cm.cacheMode = GPMC::CacheMode::LEGACY;
 	ReferenceCounter legacy_overlay(legacy_config);
 	legacy_overlay.init();
@@ -263,7 +260,6 @@ int main() {
 	if (!legacy_rejected) return 22;
 
 	GPMC::Configuration residual_config;
-	residual_config.cntr.inprocess = true;
 	residual_config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
 	ReferenceCounter snapshot(residual_config);
 	snapshot.init();

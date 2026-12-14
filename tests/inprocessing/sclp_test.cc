@@ -131,18 +131,17 @@ public:
 				simp_stats.sclp_check_solve_seconds == 0;
 	}
 
-	bool fullScan() {
+	bool wideScan() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_targets == 65 && simp_stats.sclp_terms == 130 &&
-				simp_stats.sclp_mip_calls == 130 && simp_stats.sclp_budgets == 0 &&
+				simp_stats.sclp_mip_calls == 130 &&
 				simp_rows_.size() == 0 && trail.empty();
 	}
 
-	bool budgetIsUnknown() {
-		return simplifyNode().status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.sclp_budgets == 1 && simp_stats.sclp_commits == 0 &&
-				simp_stats.sclp_targets == 8 && simp_stats.sclp_terms == 16 &&
-				simp_stats.sclp_mip_calls == 16;
+	bool scanAll() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sclp_commits == 0 && simp_stats.sclp_targets == 9 &&
+				simp_stats.sclp_terms == 18 && simp_stats.sclp_mip_calls == 18;
 	}
 
 	bool legacyProposal() {
@@ -161,7 +160,6 @@ GPMC::Configuration config(
 		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
 		bool disabled = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = mode;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
@@ -197,7 +195,7 @@ constexpr const char* kFalseOverlay =
 		"+3 x1 +1 x2 +1 x3 +1 x4 >= 3 ;\n"
 		"+1 x2 +1 x3 +1 x4 >= 1 ;\n";
 
-std::string budgetFormula(int variables = 10) {
+std::string scanFormula(int variables = 10) {
 	std::ostringstream out;
 	out << "* #variable= " << variables << " #constraint= " << variables - 1 << '\n';
 	for (int variable = 1; variable < variables; ++variable)
@@ -264,9 +262,8 @@ int main() {
 		counter.init();
 		if (!counter.prepare(kJoint) || !counter.rollback()) return 7;
 	}
-	for (bool full : {false, true}) {
+	{
 		GPMC::Configuration options = config();
-		options.cntr.lp_full = full;
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(
@@ -279,7 +276,7 @@ int main() {
 		GPMC::Configuration options = config();
 		SclpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.budgetIsUnknown()) return 9;
+		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 9;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
@@ -307,14 +304,12 @@ int main() {
 	}
 	{
 		auto options = config();
-		options.cntr.lp_full = true;
 		SclpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula(66)) || !counter.fullScan()) return 13;
+		if (!counter.prepare(scanFormula(66)) || !counter.wideScan()) return 13;
 	}
 	{
 		auto options = config();
-		options.cntr.lp_full = true;
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kFalseOverlay) || !counter.rejectsUnprovedOverlay()) return 14;

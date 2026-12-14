@@ -25,7 +25,7 @@ _EQ_STATS = re.compile(
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -112,9 +112,9 @@ def main() -> int:
     results = {}
     for filename in fixed_cases:
         instance = cases / filename
-        for switch in ("-no-inprocess", "-inprocess"):
+        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-ablation="):
             result = check_count(solver, instance, switch)
-            if switch == "-inprocess":
+            if switch == "-ablation=":
                 results[filename] = result
 
     check_stats(results["equality_one.opb"], (1, 2, 0), "two attached directions")
@@ -135,7 +135,7 @@ def main() -> int:
     )
 
     overflow = run_solver(
-        solver, cases / "overflow_less_equal.opb", "-mode=0", "-inprocess"
+        solver, cases / "overflow_less_equal.opb", "-mode=0"
     )
     if overflow.returncode == 0 or "integer overflow while canonicalizing <=" not in overflow.stdout:
         raise AssertionError(f"<= overflow was not rejected precisely\n{overflow.stdout}")
@@ -148,7 +148,7 @@ def main() -> int:
         malformed = directory_path / "malformed.opb"
         malformed.write_text("* #variable= 1 #constraint= 1\n+1 x1 0 ;\n")
         malformed_result = run_solver(
-            solver, malformed, "-mode=0", "-inprocess"
+            solver, malformed, "-mode=0"
         )
         if malformed_result.returncode == 0 or "malformed PB row" not in malformed_result.stdout:
             raise AssertionError(
@@ -163,7 +163,7 @@ def main() -> int:
             if oracle in (0, 1 << variable_count):
                 continue
             result = run_solver(
-                solver, instance, "-mode=0", "-inprocess", "-vs=0"
+                solver, instance, "-mode=0", "-vs=0"
             )
             actual = exact_count(result, f"random Gate 0E case {accepted}")
             if actual != oracle:

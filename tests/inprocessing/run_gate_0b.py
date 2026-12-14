@@ -26,7 +26,7 @@ _CHRONOLOGICAL = re.compile(r"chronological backs\s+=\s+(\d+)")
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-no-td", *options, str(instance)],
+        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -93,7 +93,7 @@ def main() -> int:
         oracle = count_models(instance)
         if oracle != expected:
             raise AssertionError(f"{filename}: oracle {oracle}, expected {expected}")
-        for switch in ("-no-inprocess", "-inprocess"):
+        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-ablation="):
             result = run_solver(solver, instance, "-mode=0", switch)
             actual = exact_count(result, f"{filename} {switch}")
             if actual != oracle:
@@ -104,26 +104,26 @@ def main() -> int:
     le_instance = cases / "less_equal.opb"
     if count_models(le_instance) != 3:
         raise AssertionError("less_equal.opb: oracle regression")
-    le_result = run_solver(solver, le_instance, "-mode=0", "-inprocess")
+    le_result = run_solver(solver, le_instance, "-mode=0")
     if exact_count(le_result, "<= canonicalization") != 3:
         raise AssertionError("less_equal.opb: exact <= canonicalization regression")
 
     base = cases / "or_ge.opb"
     for mode in (1, 2, 3):
         expect_rejected(
-            run_solver(solver, base, f"-mode={mode}", "-inprocess"),
-            "-inprocess currently supports only exact MC",
+            run_solver(solver, base, f"-mode={mode}", "-ablation=1"),
+            "-ablation currently supports only exact MC",
             f"mode {mode} rejection",
         )
     expect_rejected(
-        run_solver(solver, base, "-mode=0", "-inprocess", "-ddnnf"),
-        "-inprocess currently supports only exact MC",
+        run_solver(solver, base, "-mode=0", "-ddnnf", "-ablation=1"),
+        "-ablation currently supports only exact MC",
         "d-DNNF rejection",
     )
 
     backjump_case = cases / "backjump_without_lit.opb"
     backjump_result = run_solver(
-        solver, backjump_case, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
         "-vs=0", "-bjthd=0.99"
     )
     if exact_count(backjump_result, "ResolveWithoutLit backjump") != 19:
@@ -139,7 +139,7 @@ def main() -> int:
         raise AssertionError("backjump case did not execute ordinary backtrack")
 
     no_backjump_result = run_solver(
-        solver, backjump_case, "-mode=0", "-inprocess", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
         "-vs=0", "-no-bj"
     )
     if exact_count(no_backjump_result, "backjump disabled") != 19:
@@ -157,7 +157,7 @@ def main() -> int:
             variable_count, _ = parse_opb(instance)
             if oracle == 0 or oracle == 1 << variable_count:
                 continue
-            result = run_solver(solver, instance, "-mode=0", "-inprocess", "-vs=0")
+            result = run_solver(solver, instance, "-mode=0", "-vs=0")
             actual = exact_count(result, f"random case {accepted_random_cases}")
             if actual != oracle:
                 raise AssertionError(

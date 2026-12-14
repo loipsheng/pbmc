@@ -160,9 +160,9 @@ if(BUILD_TESTING)
   add_executable(simplify-result-test tests/inprocessing/simplify_result_test.cc)
   add_test(NAME gate_1_simplify_result COMMAND simplify-result-test)
 
-  add_executable(budget-test tests/inprocessing/budget_test.cc)
-  target_link_libraries(budget-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
-  add_test(NAME revision_node_budget_unit COMMAND budget-test)
+  add_executable(scan-test tests/inprocessing/scan_test.cc)
+  target_link_libraries(scan-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
+  add_test(NAME revision_full_scan_unit COMMAND scan-test)
 
   add_executable(root-input-test tests/inprocessing/root_input_test.cc)
   target_link_libraries(root-input-test pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx)
@@ -247,7 +247,7 @@ if(BUILD_TESTING)
   add_test(NAME gate_4d_rup_unit COMMAND rup-test)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME revision_rup_memory COMMAND rup-test --memory)
-    set_tests_properties(revision_rup_memory PROPERTIES TIMEOUT 30)
+    set_tests_properties(revision_rup_memory PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
   endif()
 
   if(PBMC_USE_GLPK)
@@ -278,6 +278,9 @@ if(BUILD_TESTING)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
+    add_test(NAME output_contract
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_output.py
+        --solver $<TARGET_FILE:pbmc-bin>)
     add_test(NAME examples_exact_mc
       COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_examples.py
         --solver $<TARGET_FILE:pbmc-bin>)
@@ -397,9 +400,9 @@ if(BUILD_TESTING)
               --solver $<TARGET_FILE:pbmc-bin>
     )
     add_test(
-      NAME revision_lp_full
+      NAME revision_ablation
       COMMAND ${PYTHON_EXECUTABLE}
-              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_lp_full.py
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_ablation.py
               --solver $<TARGET_FILE:pbmc-bin>
     )
     add_test(

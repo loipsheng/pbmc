@@ -276,7 +276,6 @@ constexpr const char* kEquality =
 
 GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rpr = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);

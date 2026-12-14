@@ -234,9 +234,6 @@ public:
 		simp_active_ = true;
 		require(reject(), "accepted conflict during simplification/probe");
 		simp_active_ = false;
-		config.inprocess = false;
-		require(reject(), "accepted disabled inprocessing");
-		config.inprocess = true;
 		config.mode = GPMC::WMC;
 		require(reject(), "accepted weighted conflict");
 		config.mode = GPMC::MC;
@@ -294,7 +291,6 @@ int main() {
 		for (auto cache : {GPMC::CacheMode::LEGACY, GPMC::CacheMode::BYPASS,
 				GPMC::CacheMode::RESIDUAL}) {
 			GPMC::Configuration options;
-			options.cntr.inprocess = true;
 			options.cm.cacheMode = cache;
 			for (bool first : {false, true}) {
 				ConflictCounter counter(options);
@@ -310,7 +306,6 @@ int main() {
 			counter.rootConflict();
 		}
 		GPMC::Configuration options;
-		options.cntr.inprocess = true;
 		options.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
 		{
 			ConflictCounter counter(options);

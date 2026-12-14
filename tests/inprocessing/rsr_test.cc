@@ -160,7 +160,6 @@ constexpr const char* kBridge =
 
 GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rsr = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);

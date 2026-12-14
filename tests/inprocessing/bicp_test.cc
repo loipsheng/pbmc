@@ -86,16 +86,14 @@ public:
 				validGroup(groups_.front(), rows_);
 	}
 
-	bool candidateBudget() {
-		const GPMC::SimpResult result = simplifyNode();
-		return result.status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.budgets == 1 && simp_stats.bicp_candidates == 32;
+	bool scanAll() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.bicp_candidates == 40 && simp_stats.bicp_probes == 80;
 	}
 };
 
 GPMC::Configuration bicpConfig() {
 	GPMC::Configuration config;
-	config.cntr.inprocess = true;
 	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::CS);
 	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
@@ -153,7 +151,7 @@ int main() {
 		for (int variable = 1; variable <= 40; ++variable)
 			formula << "+1 x" << variable << ' ';
 		formula << ">= 1 ;\n";
-		if (!counter.prepare(formula.str()) || !counter.candidateBudget()) return 4;
+		if (!counter.prepare(formula.str()) || !counter.scanAll()) return 4;
 	}
 	return 0;
 }

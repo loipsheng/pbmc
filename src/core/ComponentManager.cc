@@ -93,6 +93,7 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 		const vector<RowInfo>& rows, const SimpRows* simp_rows) {
 	simp_rows_ = simp_rows;
 	heuristic_.reset();
+	dynamic_stats_ = {};
 	heuristic_solver_rows_.clear();
 	for (const RowInfo& row : rows)
 		if (heuristic_.needsWeights() && row.state == RowState::ATTACHED)
@@ -778,7 +779,8 @@ void ComponentManager<T_data>::bumpHeuristicConflict(uint64_t solver_id) {
 }
 
 template <typename T_data>
-HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& assigns, bool root) {
+HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& assigns, bool root,
+		bool numeric) {
 	const auto start = std::chrono::steady_clock::now();
 	Component& component = topComponent();
 	HeuristicView view;
@@ -815,6 +817,24 @@ HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& ass
 		}
 		if (gap <= 0) continue;
 		if (available < gap) throw logic_error("heuristic reached an unhandled residual conflict");
+		if (numeric) {
+			vector<pair<Var, mpz_class>> ordered;
+			for (const auto& term : terms) {
+				const Var v = rs::toVar(term.first) - 1;
+				if (assigns[v] == l_Undef)
+					ordered.emplace_back(v, mpz_class(term.second.template convert_to<std::string>()));
+			}
+			std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+				return a.first < b.first;
+			});
+			Var previous = var_Undef;
+			for (const auto& term : ordered) {
+				if (term.first == previous) throw logic_error("non-canonical duplicate numeric PB variable");
+				previous = term.first;
+				row.coefficients.push_back(term.second);
+			}
+			row.gap = mpz_class(gap.template convert_to<std::string>());
+		}
 		std::sort(row.support.begin(), row.support.end());
 		row.support.erase(std::unique(row.support.begin(), row.support.end()), row.support.end());
 		for (Var v : row.support)
@@ -830,6 +850,37 @@ HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& ass
 template <typename T_data>
 Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 		const vec<double>& exscore, const vec<lbool>& assigns) {
+	if (config.dynamicVCIS != DynamicVCISMode::Off) {
+		HeuristicView view;
+		Component& component = topComponent();
+		for (int i = 0; i < component.nVars(); ++i) {
+			const Var v = component[i];
+			if (v < 0 || v >= assigns.size() || assigns[v] != l_Undef)
+				throw logic_error("invalid dynamic VCIS component candidate");
+			view.variables.push_back(v);
+			if (isPVar(v)) view.eligible.push_back(v);
+		}
+		std::sort(view.variables.begin(), view.variables.end());
+		std::sort(view.eligible.begin(), view.eligible.end());
+		if (!dynamicVCISPersistent(config.dynamicVCIS) ||
+				!hasDynamicPoolCandidate(view, component.heuristic_inherited))
+			view = buildHeuristicView(assigns, false, true);
+		vector<double> td, frequency, acts;
+		for (Var v : view.variables) {
+			if (static_cast<size_t>(v) >= dynamic_td_.size())
+				throw logic_error("dynamic VCIS TD snapshot was not initialized");
+			td.push_back(dynamic_td_[v]); frequency.push_back(var_frequency_[v]);
+			// Preserve the current legacy PB overload's activity indexing.
+			acts.push_back(static_cast<double>(activity[v]));
+		}
+		auto result = selectDynamicVCIS(view, td, frequency, acts, config.dynamicVCIS,
+			config.vcisScale, config.vcisPoolSize, component.heuristic_inherited, dynamic_stats_);
+		if (result.status != HeuristicStatus::Selected ||
+				!std::binary_search(view.eligible.begin(), view.eligible.end(), result.variable))
+			throw logic_error("dynamic VCIS did not return an eligible variable");
+		component.heuristic_child = result.child_state;
+		return result.variable;
+	}
 	if (config.heuristic == BranchHeuristic::Legacy) return pickBranchVar(activity, exscore);
 	const HeuristicView view = buildHeuristicView(assigns);
 	if (view.eligible.empty()) throw logic_error("counting component has no heuristic candidates");

@@ -1,3 +1,4 @@
+#include "utils/Output.h"
 /*
  * IFlowCutter.cpp
  *   This file is a degraded copy of pace.cpp in flow-cutter-pace17.
@@ -84,6 +85,7 @@ S& access_internal_vector(std::priority_queue<T, S, C>& q) {
 }
 
 void print_comment(std::string msg){
+	if(!GPMC::detailedOutput()) return;
 	msg = "c o "+std::move(msg) + "\n";
 	ignore_return_value(write(STDOUT_FILENO, msg.data(), msg.length()));
 }
@@ -471,7 +473,7 @@ TreeDecomposition IFlowCutter::output_tree_decompostion_of_order(ArrayIDIDFunc t
 	better_td.init(bag_count);
 	better_td.setWidth(maximum_bag_size-1);
 	better_td.setNumGraphNodes(node_count);
-	cout << "c o td: #bags " << bag_count << ", tw " << maximum_bag_size
+	if(GPMC::detailedOutput()) cout << "c o td: #bags " << bag_count << ", tw " << maximum_bag_size
 			<< ", elapsed " << Glucose::cpuTime()  << " s"<< endl; // << endl;// << ", #vars " << node_count << endl;
 	better_td.initBags();
 
@@ -557,7 +559,7 @@ TreeDecomposition IFlowCutter::output_tree_decompostion_of_multilevel_partition(
 	better_td.init(bag_count);
 	better_td.setWidth(get_treewidth_of_multilevel_partition(cell_list)-1);
 	better_td.setNumGraphNodes(get_node_count_of_multilevel_partition(cell_list));
-	cout << "c o td: #bags " << bag_count << ", tw " << get_treewidth_of_multilevel_partition(cell_list)-1
+	if(GPMC::detailedOutput()) cout << "c o td: #bags " << bag_count << ", tw " << get_treewidth_of_multilevel_partition(cell_list)-1
 			<< ", elapsed " << Glucose::cpuTime()  << " s"<< endl; // << ", #vars " << get_node_count_of_multilevel_partition(cell_list) << endl;
 	better_td.initBags();
 

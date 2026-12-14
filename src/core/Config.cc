@@ -18,17 +18,16 @@ static const char* omain = "PBMC -- MAIN";
 static IntOption		opt_mode		(omain, "mode", "Counting mode (0=mc, 1=wmc, 2=pmc, 3=wpmc).", 0, IntRange(0, 3));
 static IntOption		opt_precision	(omain, "prec", "Precision of output of weighted model counting", 15, IntRange(15,INT32_MAX));
 static IntOption		opt_vs			(omain, "vs", "Variable Selection Heuristics", 1, IntRange(0,1));
-static StringOption opt_vcis(omain, "vcis", "VCIS added to TD: auto (original behavior), on (requires TD), off (also disables coefficient phases)", "auto");
+static StringOption opt_vcis(omain, "vcis", "TD coefficient score: auto, on, off, gap, gap-tight, gap-p, gap-tight-p", "auto");
+static IntOption opt_vcis_pool(omain, "vcis-pool-size", "Dynamic VCIS P pool size, including immediate choice", 16, IntRange(1, INT32_MAX));
 static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", "legacy");
 static IntOption opt_heuristic_seed(omain, "heuristic-seed", "Branch heuristic random seed", 1, IntRange(0, INT32_MAX));
 static StringOption opt_heuristic_fallback(omain, "heuristic-fallback", "Branch heuristic fallback: legacy or dom", "legacy");
 static IntOption		opt_cachesize	(omain, "cs", "Maximum component cache size (MB) (not strict)", 4000, IntRange(1, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
-static BoolOption		opt_inprocess	(omain, "inprocess", "Enable recursive PB simplification (exact MC only)", false);
-static BoolOption		opt_lpfull	(omain, "lp-full", "Experimental untruncated LP scan; retains per-solve deadlines and exact checks", false);
 static StringOption	opt_ablation	(omain, "ablation", "Disabled simplification IDs separated by ':' (1=BRS, 2=BICP, 3=CS, 4=SC, 5=GCD, 6=Cardinality, 7=RPR, 8=RSR, 9=RUP, 10=SB-LP, 11=SC-LP, 12=RIR-LP)", "");
-static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache used by recursive simplification (legacy, bypass, or residual)", "legacy");
+static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache (auto: residual with simplification, legacy otherwise; or legacy/bypass/residual)", "auto");
 static DoubleOption	opt_coef		(omain, "coef", "TDscore coefficient", 100, DoubleRange(0, true, 10000000, true));
 static BoolOption		opt_natw		(omain, "natw", "Natural number weight. If off, real number weight ([0, 1])", false);
 static BoolOption		opt_ddnnf		(omain, "ddnnf", "Constructing a d-DNNF", false);
@@ -110,8 +109,9 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 	return result;
 }
 
-static CacheMode parseCacheMode(const char* value) {
+static CacheMode parseCacheMode(const char* value, bool simplify) {
 	const std::string mode = value == nullptr ? "" : value;
+	if (mode == "auto") return simplify ? CacheMode::RESIDUAL : CacheMode::LEGACY;
 	if (mode == "legacy") return CacheMode::LEGACY;
 	if (mode == "bypass") return CacheMode::BYPASS;
 	if (mode == "residual") return CacheMode::RESIDUAL;
@@ -125,15 +125,6 @@ Configuration::Configuration() {
 	cntr.coef_tdscore = opt_coef;
 	cntr.backjump = opt_bj;
 	cntr.bj_threshold = opt_bj_thd;
-	cntr.inprocess = opt_inprocess;
-	cntr.lp_full = opt_lpfull;
-	if (cntr.lp_full) {
-		if (!cntr.inprocess || cntr.mode != MC || cntr.ddnnf)
-			throw std::invalid_argument("-lp-full requires -inprocess, exact MC, and -no-ddnnf");
-#ifndef PBMC_USE_GLPK
-		throw std::invalid_argument("-lp-full requires a GLPK-enabled build");
-#endif
-	}
 	cntr.ablation = parseAblation(opt_ablation);
 	cntr.natw = opt_natw;
 	cntr.pp_outfile = opt_ppout;
@@ -143,11 +134,13 @@ Configuration::Configuration() {
 	cntr.doTD = opt_td || opt_alwtd;
 	cntr.alwTD = opt_alwtd;
 	const std::string vcis = static_cast<const char*>(opt_vcis);
-	if (vcis != "auto" && vcis != "on" && vcis != "off")
-		throw std::invalid_argument("-vcis must be auto, on, or off");
+	for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight, DynamicVCISMode::GapP, DynamicVCISMode::GapTightP})
+		if (vcis == dynamicVCISName(mode)) cntr.dynamicVCIS = mode;
+	if (vcis != "auto" && vcis != "on" && vcis != "off" && cntr.dynamicVCIS == DynamicVCISMode::Off)
+		throw std::invalid_argument("-vcis must be auto, on, off, gap, gap-tight, gap-p, or gap-tight-p");
 	if (vcis == "on" && !cntr.doTD)
 		throw std::invalid_argument("-vcis=on requires -td; standalone VCIS is not supported");
-	cntr.useVCIS = cntr.doTD && vcis != "off";
+	cntr.useVCIS = cntr.doTD && vcis != "off" && cntr.dynamicVCIS == DynamicVCISMode::Off;
 	cntr.useCoeffPhase = vcis != "off";
 	cntr.watchCand = (opt_mode == WMC || opt_mode == WPMC || opt_ddnnf);
 	cntr.vs_infile = opt_varscore;
@@ -158,6 +151,13 @@ Configuration::Configuration() {
 	cm.ddnnf = opt_ddnnf;
 	cm.varSelectionHueristics = opt_vs;
 	cm.heuristic = parseBranchHeuristic(static_cast<const char*>(opt_heuristic));
+	cm.dynamicVCIS = cntr.dynamicVCIS;
+	cm.vcisPoolSize = opt_vcis_pool;
+	cm.vcisScale = cntr.coef_tdscore;
+	if (cm.dynamicVCIS != DynamicVCISMode::Off &&
+			(cm.heuristic != BranchHeuristic::Legacy || !cntr.doTD || opt_vs != 1 ||
+			 cntr.vs_infile != "NULL" || cntr.mode != MC || cntr.ddnnf))
+		throw std::invalid_argument("dynamic -vcis requires -heuristic=legacy, -td, -vs=1, exact MC, no external varscore and -no-ddnnf");
 	if (cm.heuristic != BranchHeuristic::Legacy && (cntr.mode != MC || cntr.ddnnf))
 		throw std::invalid_argument("migrated heuristics currently require exact MC and -no-ddnnf");
 	cm.heuristicSeed = opt_heuristic_seed;
@@ -169,11 +169,11 @@ Configuration::Configuration() {
 		throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(cm.heuristic) +
 				" requires PBMC_USE_PATOH=ON");
 	cm.cachesize = opt_cachesize;
-	cm.cacheMode = parseCacheMode(opt_simpcache);
+	cm.cacheMode = parseCacheMode(opt_simpcache, cntr.simplify());
 	if (cm.cacheMode != CacheMode::LEGACY &&
-			(!cntr.inprocess || cntr.mode != MC || cntr.ddnnf))
+			(cntr.mode != MC || cntr.ddnnf))
 		throw std::invalid_argument(
-				"non-legacy -simp-cache requires -inprocess, exact MC, and -no-ddnnf");
+				"non-legacy -simp-cache requires exact MC and -no-ddnnf");
 
 	pp.varlimit = opt_varlimit;
 	pp.timelim = opt_pptimelim;
@@ -193,4 +193,20 @@ Configuration::Configuration() {
 	td.ratiolim = opt_td_rlim;
 	td.twvarlim = opt_td_twvar;
 	td.timelim = opt_td_to;
+}
+
+std::string GPMC::disabledSimplificationNames(const ConfigCounter& config) {
+    const std::pair<SimpRule, const char*> rules[] = {
+        {SimpRule::BRS, "BRS"}, {SimpRule::BICP, "BICP"}, {SimpRule::CS, "CS"},
+        {SimpRule::GCD, "GCD"}, {SimpRule::CARD, "Cardinality"}, {SimpRule::SC, "SC"},
+        {SimpRule::RPR, "RPR"}, {SimpRule::RSR, "RSR"}, {SimpRule::RUP, "RUP"},
+        {SimpRule::SBLP, "SB-LP"}, {SimpRule::SCLP, "SC-LP"}, {SimpRule::RIRLP, "RIR-LP"}
+    };
+    std::string result;
+    for(const auto& rule : rules) {
+        if(!config.disabled(rule.first)) continue;
+        if(!result.empty()) result += ", ";
+        result += rule.second;
+    }
+    return result.empty() ? "none (all enabled)" : result;
 }

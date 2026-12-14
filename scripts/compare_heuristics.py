@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from pbmc_output import parse_count, parse_stats
 import platform
 import re
 import statistics
@@ -14,8 +15,6 @@ import subprocess
 import time
 
 MODES = ("legacy", "dhp", "dhp-p", "bc", "bc-p", "shp")
-COUNT = re.compile(r"^c s exact arb int (\d+)$", re.M)
-STATS = re.compile(r"^c o (.*?)\s+=\s+(.*?)\s*$", re.M)
 
 
 def digest(path):
@@ -57,11 +56,11 @@ def sample(root, per_family, minimum, maximum):
 
 
 def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
-    command = [str(solver), "-no-td", "-mode=0", "-no-ddnnf", "-vs=1",
+    command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-no-ddnnf", "-vs=1",
                f"-heuristic={mode}", f"-heuristic-seed={seed}",
                "-heuristic-fallback=legacy", f"-cs={cache_mb}", f"-mem-lim={memory}"]
-    command += (["-inprocess", "-simp-cache=residual"] if profile == "residual"
-                else ["-no-inprocess", "-simp-cache=legacy"])
+    command += (["-simp-cache=residual"] if profile == "residual"
+                else ["-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-simp-cache=legacy"])
     command.append(str(instance))
     result = {"mode": mode, "seed": seed, "command": command}
     start = time.perf_counter()
@@ -70,10 +69,10 @@ def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
                                  text=True, timeout=timeout, check=False)
         output = process.stdout
         result["returncode"] = process.returncode
-        match = COUNT.search(output)
-        result["status"] = "ok" if process.returncode == 0 and match else "error"
+        count = parse_count(output)
+        result["status"] = "ok" if process.returncode == 0 and count is not None else "error"
         if result["status"] == "ok":
-            result["count"] = match[1]  # preserve arbitrary-precision integer text
+            result["count"] = count  # preserve arbitrary-precision integer text
         elif "INDETERMINATE (out of memory)" in output or "OutOfMemoryException" in output:
             result["status"] = "memory_limit"
     except subprocess.TimeoutExpired as error:
@@ -85,7 +84,7 @@ def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
         result["status"] = "error"
         output = str(error)
     result["wall_seconds"] = time.perf_counter() - start
-    result["stats"] = dict(STATS.findall(output))
+    result["stats"] = parse_stats(output)
     return result, output
 
 

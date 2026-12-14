@@ -138,7 +138,6 @@ public:
 
 GPMC::Configuration config(GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
 	GPMC::Configuration options;
-	options.cntr.inprocess = true;
 	options.cm.cacheMode = mode;
 	for (int id = 1; id <= 12; ++id)
 		options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));

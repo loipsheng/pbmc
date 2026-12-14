@@ -61,8 +61,6 @@ public:
 		const auto original_constraints = constraints;
 		const auto original_at = ca.at;
 		for (unsigned i = 0; i < iterations; ++i) {
-			// Start a new visit budget so this exercises real proofs each time.
-			simp_budget_.clear();
 			if (!noFalseDelete()) return false;
 		}
 		return simp_stats.rup_checks >= 2 * iterations &&
@@ -147,9 +145,9 @@ public:
 		return noFalseDelete();
 	}
 
-	bool budgetIsUnknown() {
-		return simplifyNode().status == GPMC::SimpStatus::BUDGET &&
-				simp_stats.rup_budgets == 1 && simp_stats.rup_proofs == 0 &&
+	bool scanAll() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rup_targets == 33 && simp_stats.rup_proofs == 0 &&
 				simp_stats.rup_commits == 0 && simp_rows_.size() == 0;
 	}
 
@@ -201,7 +199,7 @@ constexpr const char* kReason =
 		"+1 x2 +1 x8 >= 1 ;\n"
 		"+1 x2 +1 ~x8 >= 1 ;\n";
 
-std::string budgetFormula() {
+std::string scanFormula() {
 	std::ostringstream formula;
 	formula << "* #variable= 35 #constraint= 33\n";
 	for (int variable = 2; variable <= 34; ++variable)
@@ -211,7 +209,6 @@ std::string budgetFormula() {
 
 GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 	GPMC::Configuration result;
-	result.cntr.inprocess = true;
 	result.cm.cacheMode = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
@@ -230,6 +227,19 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 
 static int memoryRegression() {
 #ifdef __linux__
+	constexpr bool address_sanitized =
+#if defined(__SANITIZE_ADDRESS__)
+		true;
+#elif defined(__has_feature)
+		__has_feature(address_sanitizer);
+#else
+		false;
+#endif
+	if (address_sanitized) {
+		std::cout << "SKIP: 256 MiB RLIMIT_AS is incompatible with ASan shadow memory; "
+				<< "run this address-space regression in an unsanitized build\n";
+		return 77;
+	}
 	// A leaking 4+ MiB arena per proof hits this limit within a few dozen
 	// checks. The fixed path completes thousands of real proof attempts.
 	rlimit limit;
@@ -317,7 +327,7 @@ int main(int argc, char** argv) {
 		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
 		RupCounter counter(options);
 		counter.init();
-		if (!counter.prepare(budgetFormula()) || !counter.budgetIsUnknown()) return 8;
+		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 8;
 	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);

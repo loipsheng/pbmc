@@ -324,7 +324,11 @@ void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration
             cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
         const char* cache = options.cm.cacheMode == CacheMode::RESIDUAL ? "residual" :
                             (options.cm.cacheMode == CacheMode::BYPASS ? "bypass" : "legacy");
-        cerr << "[INFO] Cache mode: " << cache << " (limit " << options.cm.cachesize << " MB)\n";
+        cerr << "[INFO] Cache mode: " << cache << " (limit " << options.cm.cachesize << " MB)";
+        if(options.cm.cacheMode == CacheMode::RESIDUAL)
+            cerr << "; key order="
+                 << (options.cm.cacheKeySingleSort ? "single-sort" : "two-sort");
+        cerr << '\n';
     }
     const bool done = infeasible_or_error;
     bool success = true;

@@ -267,6 +267,12 @@ if(BUILD_TESTING)
     target_link_libraries(rirlp-test
       pbmc roundingsat flowcutter ZLIB::ZLIB mpfr gmp gmpxx
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_include_directories(rirlp-test PRIVATE ${PBMC_GLPK_INCLUDE_DIR})
+      target_compile_definitions(rirlp-test PRIVATE PBMC_TEST_GLPK_BOUNDS=1)
+      set_property(TARGET rirlp-test APPEND_STRING PROPERTY LINK_FLAGS
+        " -Wl,--wrap=glp_simplex -Wl,--wrap=glp_intopt")
+    endif()
     add_test(NAME gate_5_lp3_rirlp_unit COMMAND rirlp-test)
   endif()
 

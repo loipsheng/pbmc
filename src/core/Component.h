@@ -583,10 +583,13 @@ class ComponentCache {
 	unsigned long num_occupied_buckets_ = 0;
 	unsigned long my_time_ = 0;
 	CacheMode mode_ = CacheMode::LEGACY;
+	bool single_sort_ = true;
+	bool profile_keys_ = false;
 	RowTemplatePool templates_;
 
 public:
-	void init(int cachesize, CacheMode mode);
+	void init(int cachesize, CacheMode mode, bool single_sort = true,
+			bool profile_keys = false);
 	bool bypass() const { return mode_ == CacheMode::BYPASS; }
 	bool residual() const { return mode_ == CacheMode::RESIDUAL; }
 	bool legacy() const { return mode_ == CacheMode::LEGACY; }
@@ -652,6 +655,14 @@ public:
 	void printStats() const {
 		const char* name = bypass() ? "bypass" : (residual() ? "residual" : "legacy");
 		printf("c o Cache mode            = %s\n", name);
+		if (residual()) {
+			printf("c o Cache key order       = %s\n", single_sort_ ? "single-sort" : "two-sort");
+			printf("c o Cache key profiling   = %s\n", profile_keys_ ? "on" : "off");
+			if (profile_keys_) {
+				printf("c o Cache key builds      = %"PRIu64"\n", key_build_calls_);
+				printf("c o Cache key time        = %.9f s\n", key_build_seconds_);
+			}
+		}
 		printf("c o Cache lookup          = %"PRIu64"\n", num_cache_look_ups_);
 		printf("c o Cache hit             = %"PRIu64"\n", num_cache_hits_);
 		printf("c o Cache insert          = %"PRIu64"\n", num_cache_inserts_);
@@ -673,6 +684,8 @@ public:
 	// --- Added by k-hasimt --- END
 
 private:
+	uint64_t key_build_calls_ = 0;
+	double key_build_seconds_ = 0;
 	uint64_t num_cache_hits_ = 0;
 	uint64_t num_cache_look_ups_ = 0;
 	uint64_t num_cache_inserts_ = 0;
@@ -808,7 +821,10 @@ public:
 		return &occ_pool_[offset + 1];
 	}
 	bool validRowBind(RowVersionID version, uint64_t solver_id) const;
-	ReferenceKey referenceKey(Component& component, const vec<lbool>& assigns) const;
+	// Canonical by default. Unsorted records are only a transient snapshot for
+	// the cache, whose compactKey() supplies the final canonical record order.
+	ReferenceKey referenceKey(Component& component, const vec<lbool>& assigns,
+			bool sort_records = true) const;
 
 	int splitComponent(const vec<lbool>& assigns, const vec<T_data>& lit_weight = {});
 

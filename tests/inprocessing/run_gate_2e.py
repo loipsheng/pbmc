@@ -93,6 +93,17 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
         "Template reclaim",
     ):
         stat(residual, name, "residual")
+    baseline = run(solver, instance, "residual", *options,
+                   "-no-cache-key-single-sort", "-cache-key-profile")
+    if count(baseline, "two-sort") != expected:
+        raise AssertionError(f"{instance.name}: two-sort count differs from oracle")
+    if "c o Cache key order       = two-sort" not in baseline.stdout:
+        raise AssertionError("two-sort baseline was not selected")
+    # Hits/inserts must agree when these small cases do not force eviction.
+    # Probe counts may differ: the first missing template stops a lookup.
+    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache reduce"):
+        if stat(residual, name, "single-sort") != stat(baseline.stdout, name, "two-sort"):
+            raise AssertionError(f"{instance.name}: {name} differs between sort modes")
 
 
 def random_opb(rng: random.Random, index: int) -> str:

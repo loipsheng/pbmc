@@ -245,6 +245,7 @@ static MipPtr mipModel(
 	}
 	glp_add_cols(lp.get(), variables);
 	for (size_t column = 0; column < variables; ++column) {
+		// Assigned variables were substituted into the residual RHS.
 		glp_set_col_bnds(lp.get(), column + 1, GLP_DB, 0.0, 1.0);
 		glp_set_col_kind(lp.get(), column + 1, GLP_IV);
 	}
@@ -294,6 +295,8 @@ static MipResult optimize(
 	MipResult result;
 	glp_set_obj_dir(lp, direction);
 	const int simplex_result = glp_simplex(lp, &simplex);
+	if (simplex_result == GLP_EBOUND)
+		throw std::logic_error("GLPK glp_simplex: GLP_EBOUND (invalid model bounds)");
 	checkStop();
 	if (simplex_result == GLP_ENOPFS || simplex_result == GLP_ENOFEAS ||
 			glp_get_status(lp) == GLP_NOFEAS) {
@@ -303,6 +306,8 @@ static MipResult optimize(
 	if (simplex_result != 0 || glp_get_status(lp) != GLP_OPT) return result;
 
 	const int integer_result = glp_intopt(lp, &integer);
+	if (integer_result == GLP_EBOUND)
+		throw std::logic_error("GLPK glp_intopt: GLP_EBOUND (invalid model bounds)");
 	checkStop();
 	if (integer_result == GLP_ENOPFS || integer_result == GLP_ENOFEAS ||
 			glp_mip_status(lp) == GLP_NOFEAS) {

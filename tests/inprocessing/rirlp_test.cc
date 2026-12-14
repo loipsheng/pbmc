@@ -2,19 +2,59 @@
 
 #include <gmpxx.h>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
+
+#ifdef PBMC_TEST_GLPK_BOUNDS
+#include <glpk.h>
+
+static int boundFault = 0;
+static int boundError = 0;
+static int lpColumns = 0;
+static bool inInteger = false;
+
+extern "C" int __real_glp_simplex(glp_prob*, const glp_smcp*);
+extern "C" int __real_glp_intopt(glp_prob*, const glp_iocp*);
+
+extern "C" int __wrap_glp_simplex(glp_prob* lp, const glp_smcp* options) {
+	// GLPK may fix columns inside its own branch-and-bound subproblems.
+	if (inInteger) return __real_glp_simplex(lp, options);
+	lpColumns = glp_get_num_cols(lp);
+	for (int column = 1; column <= lpColumns; ++column)
+		if (glp_get_col_type(lp, column) != GLP_DB ||
+				glp_get_col_lb(lp, column) != 0 || glp_get_col_ub(lp, column) != 1 ||
+				glp_get_col_kind(lp, column) == GLP_CV)
+			throw std::logic_error("RIR-LP retained a fixed or nonbinary column");
+	if (boundFault == 1 || boundFault == 2) {
+		const double fixed = boundFault - 1;
+		glp_set_col_bnds(lp, 1, GLP_DB, fixed, fixed);
+	}
+	const int result = __real_glp_simplex(lp, options);
+	if (result == GLP_EBOUND) ++boundError;
+	return result;
+}
+
+extern "C" int __wrap_glp_intopt(glp_prob* lp, const glp_iocp* options) {
+	if (boundFault == 3) glp_set_col_bnds(lp, 1, GLP_DB, 1, 1);
+	inInteger = true;
+	const int result = __real_glp_intopt(lp, options);
+	inInteger = false;
+	if (result == GLP_EBOUND) ++boundError;
+	return result;
+}
+#endif
 
 class RirlpCounter final : public GPMC::PBcounter<mpz_class> {
 public:
 	explicit RirlpCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
-	bool prepare(const std::string& formula) {
+	bool prepare(const std::string& formula, bool preprocess = true) {
 		std::istringstream input(formula);
 		load(input);
 		pbins.renumberVar();
 		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		if (preprocess) pbins.simplifyRenumberedConstraint();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
@@ -112,6 +152,9 @@ public:
 		if (removed == nullptr || removed->active || Reason != reasons ||
 				Reason[1] != attached || ca.at != allocator || ca[attached].id != id)
 			return false;
+#ifdef PBMC_TEST_GLPK_BOUNDS
+		if (lpColumns != nVars() - static_cast<int>(trail.size())) return false;
+#endif
 		backjumpTo(0);
 		return simp_rows_.find(target) == nullptr && solverRef(target) == attached &&
 				ca[attached].id == id;
@@ -161,6 +204,46 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rirlp_calls == 0 && simp_rows_.size() == 0;
 	}
+
+	bool initiallyFixed(rs::Lit fixed) {
+		if (!rs::isTrue(Level, fixed) || !removesTarget() ||
+				simp_stats.rirlp_mip_calls == 0) return false;
+#ifdef PBMC_TEST_GLPK_BOUNDS
+		if (lpColumns != 4) return false;
+#endif
+		return true;
+	}
+
+	bool allFixed() {
+		for (rs::Var variable = 1; variable <= nVars(); ++variable)
+			if (Pos[variable] == rs::INF) return false;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED && noLp();
+	}
+
+	bool noLp() const {
+		return simp_stats.rirlp_mip_calls == 0 && simp_stats.rirlp_unknown == 0 &&
+				simp_stats.rirlp_commits == 0;
+	}
+
+#ifdef PBMC_TEST_GLPK_BOUNDS
+	bool rejectsBadBounds(int fault, const char* phase) {
+		const auto before = trail;
+		const auto reasons = Reason;
+		boundFault = fault;
+		bool diagnosed = false;
+		try {
+			simplifyNode();
+		} catch (const std::logic_error& error) {
+			const std::string message(error.what());
+			diagnosed = message.find("GLP_EBOUND") != std::string::npos &&
+					message.find(phase) != std::string::npos;
+		}
+		boundFault = 0;
+		return diagnosed && boundError == 1 && trail == before && Reason == reasons &&
+				simp_stats.rirlp_unknown == 0 && simp_stats.rirlp_exact_checks == 0 &&
+				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
+	}
+#endif
 };
 
 GPMC::Configuration config(
@@ -335,5 +418,47 @@ int main() {
 				"+1 x1 +1 x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n") ||
 				!counter.rejectsUnprovedOverlay()) return 14;
 	}
+	for (bool value : {false, true}) {
+		const std::string literal = value ? "x5" : "~x5";
+		std::string formula(kFullSearch);
+		formula.replace(0, formula.find('\n') + 1,
+				"* #variable= 5 #constraint= 6\n");
+		const std::string replacement = "+1 " + literal + " >= 2";
+		size_t at = 0;
+		while ((at = formula.find(">= 1", at)) != std::string::npos) {
+			formula.replace(at, 4, replacement);
+			at += replacement.size();
+		}
+		formula += "+1 " + literal + " >= 1 ;\n";
+		auto options = config();
+		RirlpCounter counter(options);
+		counter.init();
+		// Bypass root preprocessing so the native trail contains the fixed variable.
+		if (!counter.prepare(formula, false) || !counter.initiallyFixed(value ? 5 : -5))
+			return 15;
+	}
+	for (bool sat : {false, true}) {
+		auto options = config();
+		RirlpCounter counter(options);
+		counter.init();
+		const std::string formula =
+				"* #variable= 2 #constraint= 3\n"
+				"+1 x1 >= 1 ;\n+1 ~x2 >= 1 ;\n+1 x1 +1 x2 >= " +
+				std::string(sat ? "1" : "2") + " ;\n";
+		const bool ready = counter.prepare(formula, false);
+		if (ready != sat || !counter.noLp() || (ready && !counter.allFixed())) return 18;
+	}
+#ifdef PBMC_TEST_GLPK_BOUNDS
+	if (boundError != 0) return 16;
+	for (int fault : {1, 2, 3}) {
+		auto options = config();
+		RirlpCounter counter(options);
+		counter.init();
+		boundError = 0;
+		if (!counter.prepare(kFullSearch) ||
+				!counter.rejectsBadBounds(fault, fault == 3 ? "glp_intopt" : "glp_simplex"))
+			return 17;
+	}
+#endif
 	return 0;
 }

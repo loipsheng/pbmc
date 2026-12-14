@@ -28,6 +28,8 @@ static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static StringOption	opt_ablation	(omain, "ablation", "Disabled simplification IDs separated by ':' (1=BRS, 2=BICP, 3=CS, 4=SC, 5=GCD, 6=Cardinality, 7=RPR, 8=RSR, 9=RUP, 10=SB-LP, 11=SC-LP, 12=RIR-LP)", "");
 static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache (auto: residual with simplification, legacy otherwise; or legacy/bypass/residual)", "auto");
+static BoolOption opt_cache_key_single_sort(omain, "cache-key-single-sort", "Skip the redundant residual record sort before template encoding", true);
+static BoolOption opt_cache_key_profile(omain, "cache-key-profile", "Measure residual cache key construction time", false);
 static DoubleOption	opt_coef		(omain, "coef", "TDscore coefficient", 100, DoubleRange(0, true, 10000000, true));
 static BoolOption		opt_natw		(omain, "natw", "Natural number weight. If off, real number weight ([0, 1])", false);
 static BoolOption		opt_ddnnf		(omain, "ddnnf", "Constructing a d-DNNF", false);
@@ -170,6 +172,8 @@ Configuration::Configuration() {
 				" requires PBMC_USE_PATOH=ON");
 	cm.cachesize = opt_cachesize;
 	cm.cacheMode = parseCacheMode(opt_simpcache, cntr.simplify());
+	cm.cacheKeySingleSort = opt_cache_key_single_sort;
+	cm.cacheKeyProfile = opt_cache_key_profile;
 	if (cm.cacheMode != CacheMode::LEGACY &&
 			(cntr.mode != MC || cntr.ddnnf))
 		throw std::invalid_argument(

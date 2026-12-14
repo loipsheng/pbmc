@@ -140,6 +140,30 @@ def main() -> int:
             (root / filename).write_text(formula)
             check_case(solver, root / filename)
 
+        for fixed in ("x5", "~x5"):
+            instance = root / f"fixed_{fixed}.opb"
+            formula = formulas["redundant.opb"].replace(
+                "#variable= 4 #constraint= 5", "#variable= 5 #constraint= 6"
+            ).replace(">= 1", f"+1 {fixed} >= 2")
+            instance.write_text(formula + f"+1 {fixed} >= 1 ;\n")
+            check_case(solver, instance)
+
+        for sat in (False, True):
+            instance = root / f"all_fixed_{sat}.opb"
+            instance.write_text(
+                "* #variable= 2 #constraint= 3\n"
+                "+1 x1 >= 1 ;\n+1 ~x2 >= 1 ;\n"
+                f"+1 x1 +1 x2 >= {1 if sat else 2} ;\n"
+            )
+            expected = count_models(instance)
+            if expected != int(sat):
+                raise AssertionError("all-fixed fixture has the wrong model count")
+            for cache in ("legacy", "bypass", "residual"):
+                for ablation in (_OFF, _RIRLP):
+                    result = run(solver, instance, cache, ablation)
+                    if count(result, "all fixed") != expected or "GLP_EBOUND" in result.stdout:
+                        raise AssertionError(f"{instance.name}: {result.stdout}")
+
         for cache in ("legacy", "bypass", "residual"):
             check_case(solver, root / "redundant.opb", cache=cache)
 

@@ -6,6 +6,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 #include <iostream>
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <gmpxx.h>
 #include "mpfr/mpreal.h"
@@ -20,6 +21,26 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 using namespace GPMC;
 using namespace std;
+
+namespace {
+// Opt-in so ordinary solves pay no clock-read overhead. Both the residual
+// snapshot and each compact encoding attempt (including misses) are measured.
+class CacheKeyTimer {
+	using Clock = std::chrono::steady_clock;
+	bool enabled_;
+	double& seconds_;
+	Clock::time_point start_;
+public:
+	CacheKeyTimer(bool enabled, double& seconds, uint64_t& calls)
+			: enabled_(enabled), seconds_(seconds) {
+		if (enabled_) { ++calls; start_ = Clock::now(); }
+	}
+	~CacheKeyTimer() {
+		if (enabled_)
+			seconds_ += std::chrono::duration<double>(Clock::now() - start_).count();
+	}
+};
+}
 
 static uint64_t cacheHash(const vector<uint8_t>& bytes) {
 	uint64_t hash = 14695981039346656037ULL;
@@ -220,8 +241,13 @@ int availableRAMSize(){
 #endif
 
 template <class T_data>
-void ComponentCache<T_data>::init(int cachesize, CacheMode mode) {
+void ComponentCache<T_data>::init(int cachesize, CacheMode mode,
+		bool single_sort, bool profile_keys) {
 	mode_ = mode;
+	single_sort_ = single_sort;
+	profile_keys_ = profile_keys;
+	key_build_calls_ = 0;
+	key_build_seconds_ = 0;
 	templates_ = RowTemplatePool();
 	table_.clear();
 	entry_base_.clear();
@@ -317,6 +343,7 @@ template <class T_data>
 bool ComponentCache<T_data>::compactKey(
 		const PendingComponentKey& pending, bool take_references,
 		CompactComponentKey& compact, vector<RowTemplateID>& references) {
+	CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
 	vector<vector<uint8_t>> records;
 	records.reserve(pending.records.size());
 	for (const ResidualRecordKey& source : pending.records) {
@@ -488,8 +515,11 @@ CacheEntryID ComponentCache<T_data>::createEntryFor(Component &comp, unsigned st
 				? new CachedComponent<T_data>(comp, manager, assigns)
 				: new CachedComponent<T_data>();
 	}
-	if (residual())
-		entry_base_[id]->setPendingKey(pendingKey(manager.referenceKey(comp, assigns)));
+	if (residual()) {
+		CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
+		entry_base_[id]->setPendingKey(pendingKey(
+				manager.referenceKey(comp, assigns, !single_sort_)));
+	}
 	entry_base_[id]->setComponentStackID(stack_id);
 	entry_base_[id]->set_creation_time(my_time_);
 

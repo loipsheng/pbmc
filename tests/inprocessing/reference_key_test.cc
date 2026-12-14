@@ -119,6 +119,49 @@ public:
 		}
 		return duplicate_store_rejected && cache.templateReferences() == 1;
 	}
+
+	bool cacheRecordOrder() {
+		syncAssign();
+		auto& cache = cmpmgr.cache();
+		auto& component = cmpmgr.topComponent();
+		const auto root = component.id();
+		const auto& pending = cache.entry(root).pendingKey();
+		if (pending.records.size() < 2) return false;
+		bool has_equality = false;
+		for (const auto& record : pending.records) has_equality |= record.kind == 2;
+		if (!has_equality) return false;
+		bool shared_lhs = false;
+		for (const auto& left : pending.records)
+			for (const auto& right : pending.records)
+				shared_lhs |= left.kind == 1 && right.kind == 1 &&
+						left.lower.row_template == right.lower.row_template &&
+						left.lower.gap != right.lower.gap;
+		if (!shared_lhs) return false;
+		uint64_t references = 0;
+		for (const auto& record : pending.records)
+			references += record.lower.active + record.upper.active;
+		cmpmgr.cacheModelCountOf(root, mpz_class(11), UNDEF_NODE);
+		const auto frozen = cache.entry(root).compactKey();
+		if (cache.templateReferences() != references) return false;
+
+		GPMC::Component reversed(component.nVars(), component.nlongCls(), true);
+		for (int i = 0; i < component.nVars(); ++i) reversed.pushVar(component[i]);
+		reversed.closeVar();
+		for (int i = component.nVars() + component.nlongCls(); i > component.nVars(); --i)
+			reversed.pushClID(component[i]);
+		reversed.closeClID();
+		if (cmpmgr.referenceKey(component, assigns) != cmpmgr.referenceKey(reversed, assigns) ||
+				cmpmgr.referenceKey(component, assigns, false) ==
+				cmpmgr.referenceKey(reversed, assigns, false)) return false;
+		const auto temporary = cache.createEntryFor(reversed, 0, cmpmgr, assigns);
+		reversed.set_id(temporary);
+		mpz_class count = 0;
+		NodeIndex node = UNDEF_NODE;
+		const bool hit = cache.requestValueOf(reversed, count, node);
+		cache.eraseEntry(temporary);
+		return hit && count == 11 && cache.templateReferences() == references &&
+				cache.entry(root).compactKey() == frozen;
+	}
 };
 
 GPMC::ReferenceKey makeKey(const std::string& formula) {
@@ -264,5 +307,16 @@ int main() {
 	ReferenceCounter snapshot(residual_config);
 	snapshot.init();
 	if (!snapshot.prepare(ordered) || !snapshot.cacheSnapshot()) return 23;
+	for (bool single_sort : {false, true}) {
+		residual_config.cm.cacheKeySingleSort = single_sort;
+		ReferenceCounter records(residual_config);
+		records.init();
+		if (!records.prepare(
+				"* #variable= 5 #constraint= 3\n"
+				"+2 x1 +2 ~x2 +1 x3 +1 x4 >= 2 ;\n"
+				"+1 x2 +1 x3 +1 x4 +1 x5 = 2 ;\n"
+				"+2 x1 +2 ~x2 +1 x3 +1 x4 >= 3 ;\n") ||
+				!records.cacheRecordOrder()) return 24;
+	}
 	return 0;
 }

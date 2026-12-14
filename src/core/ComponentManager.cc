@@ -70,7 +70,8 @@ void ComponentManager<T_data>::init(int nvars, int npvars, const vec<CRef>& scla
 	npvars_ = npvars;
 
 #ifdef CACHE
-	cache_.init(config.cachesize, config.cacheMode);
+	cache_.init(config.cachesize, config.cacheMode,
+			config.cacheKeySingleSort, config.cacheKeyProfile);
 	CachedComponent<T_data>::adjustPackSize(nvars, clauses_.size());
 #endif
 
@@ -185,7 +186,8 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 	npvars_ = npvars;
 
 #ifdef CACHE
-	cache_.init(config.cachesize, config.cacheMode);
+	cache_.init(config.cachesize, config.cacheMode,
+			config.cacheKeySingleSort, config.cacheKeyProfile);
 	CachedComponent<T_data>::adjustPackSize(nvars, constraints_.size());
 #endif
 
@@ -263,7 +265,7 @@ bool ComponentManager<T_data>::effectiveRow(ClID clid,
 
 template <typename T_data>
 ReferenceKey ComponentManager<T_data>::referenceKey(
-		Component& component, const vec<lbool>& assigns) const {
+		Component& component, const vec<lbool>& assigns, bool sort_records) const {
 	struct ResidualRow {
 		bool active = false;
 		vector<uint8_t> bytes;
@@ -412,7 +414,7 @@ ReferenceKey ComponentManager<T_data>::referenceKey(
 		records.emplace_back(std::move(record));
 	}
 
-	sort(records.begin(), records.end());
+	if (sort_records) sort(records.begin(), records.end());
 	ReferenceKey result;
 	appendNumber(2, result.bytes);
 	appendNumber(variables.size(), result.bytes);

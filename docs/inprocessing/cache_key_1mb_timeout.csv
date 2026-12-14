@@ -1,0 +1,3 @@
+instance,mode,profile,status,count,wall_seconds,key_seconds,key_builds,template_requests,lookups,hits,hit_rate,inserts,reductions,peak_rss_kb,repetition
+/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/ba-random-graph-205.mtx.opb,two-sort,0,timeout,,15.016386990,,,,0,0,,,,,1
+/home/experimenter/Desktop/lyc/PB/pbmc/benchmarks/opb/graph/ba-random-graph-205.mtx.opb,single-sort,0,timeout,,15.015184159,,,,0,0,,,,,1

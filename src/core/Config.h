@@ -76,6 +76,8 @@ struct ConfigComponentManager {
 	int varSelectionHueristics;
 	int cachesize;
 	CacheMode cacheMode;
+	bool cacheKeySingleSort = true;
+	bool cacheKeyProfile = false;
 };
 
 std::string disabledSimplificationNames(const ConfigCounter& config);

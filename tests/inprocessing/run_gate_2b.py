@@ -74,18 +74,19 @@ def check_case(
     solver: Path, instance: Path, require_probe: bool = False
 ) -> subprocess.CompletedProcess:
     expected = count_models(instance)
-    off = run(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0")
+    off = run(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
     empty = run(
-        solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+        solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
     )
-    bicp = run(solver, instance, "-mode=0", "-ablation=1:3:4:5:6:7:8:9:10:11:12", "-vs=0")
+    bicp = run(solver, instance, "-mode=0", "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0")
     values = (count(off, "off"), count(empty, "empty"), count(bicp, "BICP"))
     if any(value != expected for value in values):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
     baseline = stats(off.stdout, "off")
     if stats(empty.stdout, "empty") != baseline:
         raise AssertionError(f"{instance.name}: empty framework changed search statistics")
-    if stat(bicp.stdout, "BICP calls", "BICP") == 0:
+    if (stat(bicp.stdout, "BICP calls", "BICP") == 0 and
+            stat(bicp.stdout, "BRS open", "BICP") > 0):
         raise AssertionError(f"{instance.name}: BICP was not called")
     if require_probe and stat(bicp.stdout, "BICP probes", "BICP") == 0:
         raise AssertionError(f"{instance.name}: BICP did not probe")

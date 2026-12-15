@@ -105,7 +105,8 @@ public:
 		const uint32_t allocator_before = ca.at;
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
 		const GPMC::SimpRow* view = simp_rows_.find(rows_.front().version);
-		if (view == nullptr || view->transaction != 0 || view->content.rhs != 4)
+		if (view == nullptr || view->transaction != 0 || view->content.rhs != 1 ||
+				view->content.coeffs != std::vector<Int>({1, 1}))
 			return false;
 		if (Reason != reasons_before || ca.at != allocator_before ||
 				solverRef(rows_.front().version) != cref)
@@ -130,9 +131,7 @@ GPMC::Configuration csConfig(
 		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
 	GPMC::Configuration config;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
@@ -202,7 +201,7 @@ int main() {
 	}
 	{
 		GPMC::Configuration config = csConfig();
-		config.cntr.ablation.insert(GPMC::SimpRule::CS);
+		config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 		CSTestCounter counter(config);
 		counter.init();
 		const std::string formula =

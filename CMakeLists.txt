@@ -270,6 +270,9 @@ if(BUILD_TESTING)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
+    add_test(NAME revision_main_loop_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_main_loop.py
+        --solver $<TARGET_FILE:pbmc-bin>)
     add_test(NAME revision_simplify_design_exact_mc
       COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_simplify_design.py
         --solver $<TARGET_FILE:pbmc-bin>)

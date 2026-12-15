@@ -11,7 +11,7 @@ python3 scripts/compare_heuristics.py --solver build/pbmc \
   --timeout 2 --seeds 1 2 3
 ```
 
-`--profile plain` 关闭递归化简、使用 Legacy 缓存；`--profile residual` 开启递归化简、使用残余缓存。默认缓存预算 128 MiB，虚拟地址空间上限 4096 MiB。输出目录必须不存在。所有进程串行执行；墙钟超时由外层终止当前求解器，不把未完成结果记为计数零。
+`--profile plain` 关闭全部可选递归化简、保留固定 BRS，使用 Legacy 缓存；`--profile residual` 开启递归化简、使用残余缓存。默认缓存预算 128 MiB，虚拟地址空间上限 4096 MiB。输出目录必须不存在。所有进程串行执行；墙钟超时由外层终止当前求解器，不把未完成结果记为计数零。
 
 默认 profile 为 plain。显式指定实例时，将实例参数放在选项之前，或用 `--` 与 `--seeds` 这样的可变长选项分隔。
 

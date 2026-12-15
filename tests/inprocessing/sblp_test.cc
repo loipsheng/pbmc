@@ -121,11 +121,9 @@ public:
 GPMC::Configuration config(bool disabled = false) {
 	GPMC::Configuration result;
 	result.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
-	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	result.cntr.ablation.insert(GPMC::SimpRule::CS);
+	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
-	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);

@@ -26,9 +26,22 @@ public:
 
 	bool scPairs() {
 		simp_stats.sc_work = 200000;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+		if (!(simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sc_pairs == 65 * 64 && simp_stats.sc_work > 200000 &&
-				simp_stats.sc_commits == 0;
+				simp_stats.sc_commits == 0)) return false;
+		const auto lambdas = simp_stats.sc_lambdas;
+		const auto occurrences = simp_stats.sc_occurrences;
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.sc_pairs != 65 * 64 || simp_stats.sc_lambdas != lambdas ||
+				simp_stats.sc_occurrences != occurrences) return false;
+		PBconstraint scaled = rows_[10].content;
+		for (Int& coefficient : scaled.coeffs) coefficient *= 2;
+		scaled.rhs *= 2;
+		if (!simp_rows_.set(rows_[10], scaled, true, decisionLevel()) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.sc_pairs != 65 * 64 + 64) return false;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sc_pairs == 65 * 64 + 64;
 	}
 
 	bool rsrPairs() {
@@ -74,7 +87,7 @@ int main() {
 	for (auto rule : {GPMC::SimpRule::SC, GPMC::SimpRule::RSR}) {
 		GPMC::Configuration options;
 		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
-		for (int id = 1; id <= 12; ++id)
+		for (int id = 1; id <= 10; ++id)
 			if (id != static_cast<int>(rule))
 				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
 		ScanCounter counter(options);
@@ -87,7 +100,7 @@ int main() {
 	{
 		GPMC::Configuration options;
 		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
-		for (int id = 1; id <= 12; ++id)
+		for (int id = 1; id <= 10; ++id)
 			if (id != static_cast<int>(GPMC::SimpRule::SC))
 				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
 		ScanCounter counter(options);

@@ -90,7 +90,7 @@ def main() -> int:
         oracle = count_models(instance)
         if oracle != expected:
             raise AssertionError(f"{filename}: oracle {oracle}, expected {expected}")
-        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-ablation="):
+        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10", "-ablation="):
             result = run_solver(solver, instance, "-mode=0", switch)
             actual = exact_count(result, f"{filename} {switch}")
             if actual != oracle:
@@ -120,7 +120,7 @@ def main() -> int:
 
     backjump_case = cases / "backjump_without_lit.opb"
     backjump_result = run_solver(
-        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10",
         "-vs=0", "-bjthd=0.99"
     )
     if exact_count(backjump_result, "ResolveWithoutLit backjump") != 19:
@@ -136,7 +136,7 @@ def main() -> int:
         raise AssertionError("backjump case did not execute ordinary backtrack")
 
     no_backjump_result = run_solver(
-        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        solver, backjump_case, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10",
         "-vs=0", "-no-bj"
     )
     if exact_count(no_backjump_result, "backjump disabled") != 19:

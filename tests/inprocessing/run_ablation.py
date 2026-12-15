@@ -58,7 +58,7 @@ def main():
                     assert stat(result["output"], f"{name} calls", rule) == 0
                 off = run(solver, path, "off", 30, cache)
                 verify(off, expected)
-                assert stat(off["output"], "simplification calls", "all off") == 0
+                assert stat(off["output"], "simplification calls", "all off") > 0
                 assert "Root K state" not in off["stats"]
                 for label in ("SB-LP", "SC-LP", "RIR-LP"):
                     assert stat(off["output"], f"{label} calls", "off") == 0
@@ -73,12 +73,12 @@ def main():
         assert default.returncode == 0 and parse_count(default.stdout) == str(count_models(path))
         assert parse_stats(default.stdout)["Cache mode"] == "residual"
         assert stat(default.stdout, "BICP calls", "default") > 0
-        lp_off = cli("-ablation=10:11:12")
+        lp_off = cli("-ablation=2:6:10")
         assert lp_off.returncode == 0 and parse_count(lp_off.stdout) == parse_count(default.stdout)
         for label in ("SB-LP", "SC-LP", "RIR-LP"):
             assert stat(lp_off.stdout, f"{label} calls", "LP off") == 0
-        off_default = cli("-ablation=1:2:3:4:5:6:7:8:9:10:11:12")
-        assert off_default.returncode == 0 and parse_stats(off_default.stdout)["Cache mode"] == "legacy"
+        off_default = cli("-ablation=1:2:3:4:5:6:7:8:9:10")
+        assert off_default.returncode == 0 and parse_stats(off_default.stdout)["Cache mode"] == "residual"
         for flag in ("-inprocess", "-no-inprocess", "-lp-full", "-no-lp-full"):
             rejected = cli(flag)
             assert rejected.returncode != 0 and "Unknown flag" in rejected.stdout + rejected.stderr

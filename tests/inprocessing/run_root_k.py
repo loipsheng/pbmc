@@ -46,9 +46,9 @@ def expected(path):
 def check(solver, path, large=False):
     features = expected(path)
     models = count_models(path)
-    options = [("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",)]
+    options = [("-ablation=1:2:3:4:5:6:7:8:9:10",)]
     for cache in ("legacy", "bypass", "residual"):
-        for ablation in (("1:3:4:5:6:7:8:9:10:11:12",) if large else (OFF, "")):
+        for ablation in (("2:3:4:5:6:7:8:9:10",) if large else (OFF, "")):
             options.append((f"-simp-cache={cache}", f"-ablation={ablation}"))
     for extra in options:
         label = f"{path.name}/{extra}"

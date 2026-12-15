@@ -143,6 +143,7 @@ protected:
 	SimpRows simp_rows_;
 	SimpNode simp_node_;
 	SimpDirty simp_dirty_;
+	SimpSC simp_sc_;
 	bool simp_active_ = false;
 
 

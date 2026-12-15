@@ -31,13 +31,13 @@ def seconds(output, label):
 
 
 def check(solver, path, rule, cache, disabled=False):
-    ablation = OFF if disabled else ":".join(str(i) for i in range(1, 13) if i != rule)
+    ablation = OFF if disabled else ":".join(str(i) for i in range(1, 11) if i != rule)
     result = run(solver, path, cache, ablation)
     label = f"{path.name}/{cache}/{ablation}"
     if count(result, label) != count_models(path):
         raise AssertionError(f"{label}: timing changed exact MC")
     compiled = re.search(r"^c o LP backend\s+=\s+GLPK$", result.stdout, re.MULTILINE) is not None
-    for name, identifier in (("SB-LP", 10), ("SC-LP", 11), ("RIR-LP", 12)):
+    for name, identifier in (("SB-LP", 2), ("SC-LP", 6), ("RIR-LP", 10)):
         total = seconds(result.stdout, f"{name} time")
         glpk = seconds(result.stdout, f"{name} GLPK time")
         exact = seconds(result.stdout, f"{name} exact time")
@@ -65,9 +65,9 @@ def main():
     parser.add_argument("--solver", required=True, type=Path)
     solver = parser.parse_args().solver.resolve()
     formulas = {
-        10: backbone_formula(False, False, 0),
-        11: joint_formula((False, False, False, False)),
-        12: redundant_formula((False, False, False, False)),
+        2: backbone_formula(False, False, 0),
+        6: joint_formula((False, False, False, False)),
+        10: redundant_formula((False, False, False, False)),
     }
     with tempfile.TemporaryDirectory(prefix="pbmc-lp-time-") as directory:
         root = Path(directory)

@@ -217,9 +217,7 @@ GPMC::Configuration cardConfig(
 		bool gcd = false) {
 	GPMC::Configuration config;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	config.cntr.ablation.insert(GPMC::SimpRule::CS);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
@@ -227,7 +225,7 @@ GPMC::Configuration cardConfig(
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
 	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-	if (!gcd) config.cntr.ablation.insert(GPMC::SimpRule::GCD);
+	if (!gcd) config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	return config;
 }
 
@@ -268,7 +266,7 @@ int main() {
 		counter.init();
 		const std::string formula =
 				"* #variable= 4 #constraint= 1\n"
-				"+4 x1 +2 x2 +1 x3 +1 x4 >= 5 ;\n";
+				"+4 x1 +3 x2 +2 x3 +1 x4 >= 4 ;\n";
 		if (!counter.prepare(formula) || !counter.nonCardinality()) return 4;
 	}
 	{

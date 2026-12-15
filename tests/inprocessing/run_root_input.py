@@ -58,7 +58,7 @@ def expected_features(path):
 def check(solver, path):
     expected = expected_features(path)
     models = count_models(path)
-    for options in (("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",),
+    for options in (("-ablation=1:2:3:4:5:6:7:8:9:10",),
                     ("-simp-cache=legacy",),
                     ("-simp-cache=bypass",),
                     ("-simp-cache=residual",)):

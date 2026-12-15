@@ -26,8 +26,8 @@ static StringOption opt_heuristic_fallback(omain, "heuristic-fallback", "Branch 
 static IntOption		opt_cachesize	(omain, "cs", "Maximum component cache size (MB) (not strict)", 4000, IntRange(1, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
-static StringOption	opt_ablation	(omain, "ablation", "Disabled simplification IDs separated by ':' (1=BRS, 2=BICP, 3=CS, 4=SC, 5=GCD, 6=Cardinality, 7=RPR, 8=RSR, 9=RUP, 10=SB-LP, 11=SC-LP, 12=RIR-LP)", "");
-static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache (auto: residual with simplification, legacy otherwise; or legacy/bypass/residual)", "auto");
+static StringOption opt_ablation (omain, "ablation", "Disabled IDs separated by ':' (1=BICP, 2=SB-LP, 3=CS+GCD, 4=Cardinality, 5=SC, 6=SC-LP, 7=RPR, 8=RSR, 9=RUP, 10=RIR-LP)", "");
+static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache: auto/residual (default), legacy or bypass; BRS is always enabled", "auto");
 static BoolOption opt_cache_key_single_sort(omain, "cache-key-single-sort", "Skip the redundant residual record sort before template encoding", true);
 static BoolOption opt_cache_key_profile(omain, "cache-key-profile", "Measure residual cache key construction time", false);
 static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=unlimited)", 0, IntRange(0, INT32_MAX));
@@ -71,7 +71,7 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 		if (parsed != token.size())
 			throw std::invalid_argument("invalid -ablation rule ID: " + token);
 		// Rule IDs are consecutive; keep this range in sync with SimpRule.
-		if (id < static_cast<int>(SimpRule::BRS) ||
+		if (id < static_cast<int>(SimpRule::BICP) ||
 				id > static_cast<int>(SimpRule::RIRLP))
 			throw std::invalid_argument("unknown -ablation rule ID: " + token);
 		result.insert(static_cast<SimpRule>(id));
@@ -82,9 +82,9 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 	return result;
 }
 
-static CacheMode parseCacheMode(const char* value, bool simplify) {
+static CacheMode parseCacheMode(const char* value) {
 	const std::string mode = value == nullptr ? "" : value;
-	if (mode == "auto") return simplify ? CacheMode::RESIDUAL : CacheMode::LEGACY;
+	if (mode == "auto") return CacheMode::RESIDUAL;
 	if (mode == "legacy") return CacheMode::LEGACY;
 	if (mode == "bypass") return CacheMode::BYPASS;
 	if (mode == "residual") return CacheMode::RESIDUAL;
@@ -132,7 +132,7 @@ Configuration::Configuration() {
 		throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(cm.heuristic) +
 				" requires PBMC_USE_PATOH=ON");
 	cm.cachesize = opt_cachesize;
-	cm.cacheMode = parseCacheMode(opt_simpcache, cntr.simplify());
+	cm.cacheMode = parseCacheMode(opt_simpcache);
 	cm.cacheKeySingleSort = opt_cache_key_single_sort;
 	cm.cacheKeyProfile = opt_cache_key_profile;
 	cm.cacheMaxCells = opt_cache_max_cells;
@@ -146,10 +146,11 @@ Configuration::Configuration() {
 
 std::string GPMC::disabledSimplificationNames(const ConfigCounter& config) {
     const std::pair<SimpRule, const char*> rules[] = {
-        {SimpRule::BRS, "BRS"}, {SimpRule::BICP, "BICP"}, {SimpRule::CS, "CS"},
-        {SimpRule::GCD, "GCD"}, {SimpRule::CARD, "Cardinality"}, {SimpRule::SC, "SC"},
-        {SimpRule::RPR, "RPR"}, {SimpRule::RSR, "RSR"}, {SimpRule::RUP, "RUP"},
-        {SimpRule::SBLP, "SB-LP"}, {SimpRule::SCLP, "SC-LP"}, {SimpRule::RIRLP, "RIR-LP"}
+        {SimpRule::BICP, "BICP"}, {SimpRule::SBLP, "SB-LP"},
+        {SimpRule::CSGCD, "CS+GCD"}, {SimpRule::CARD, "Cardinality"},
+        {SimpRule::SC, "SC"}, {SimpRule::SCLP, "SC-LP"},
+        {SimpRule::RPR, "RPR"}, {SimpRule::RSR, "RSR"},
+        {SimpRule::RUP, "RUP"}, {SimpRule::RIRLP, "RIR-LP"}
     };
     std::string result;
     for(const auto& rule : rules) {

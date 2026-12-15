@@ -89,20 +89,21 @@ def check_case(
     require_commit: bool = False,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12")
-    cs = run(solver, instance, cache, "1:2:4:5:6:7:8:9:10:11:12")
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10")
+    cs = run(solver, instance, cache, "1:2:4:5:6:7:8:9:10")
     values = (count(empty, "empty"), count(cs, "CS"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
     if cache == "legacy" and stable(empty.stdout, "empty") != stable(cs.stdout, "CS"):
         raise AssertionError(f"{instance.name}: legacy view-only CS changed the search")
-    if "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in empty.stdout:
+    if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in empty.stdout:
         raise AssertionError("empty simplifier ablation was not reported")
-    if "c o simplification ablation = BRS, BICP, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in cs.stdout:
+    if "c o simplification ablation = BICP, SB-LP, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in cs.stdout:
         raise AssertionError("CS-only ablation was not reported")
     if stat(empty.stdout, "CS calls", "empty") != 0:
         raise AssertionError("ablated CS was called")
-    if stat(cs.stdout, "CS calls", "CS") == 0:
+    if (stat(cs.stdout, "CS calls", "CS") == 0 and
+            stat(cs.stdout, "BRS open", "CS") > 0):
         raise AssertionError("enabled CS was not called")
     commits = stat(cs.stdout, "CS commits", "CS")
     if cache == "legacy" and commits != 0:

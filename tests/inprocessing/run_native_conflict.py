@@ -20,7 +20,7 @@ from run_rpr_opposite import OFF
 
 def check(solver, path, *extra):
     expected = count_models(path)
-    native = ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",)
+    native = ("-ablation=1:2:3:4:5:6:7:8:9:10",)
     configurations = [native, (*native, "-no-bj"), (*native, "-bjthd=0.99")]
     configurations += [
         (f"-simp-cache={cache}", f"-ablation={OFF}")

@@ -90,12 +90,12 @@ def main() -> int:
     )
     for filename in filenames:
         instance = cases / filename
-        off = run_solver(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0")
+        off = run_solver(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
         ablated = run_solver(
-            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         expected = count_models(instance)
         counts = (
@@ -112,10 +112,10 @@ def main() -> int:
         if stable_stats(enabled.stdout, f"{filename} enabled") != baseline:
             raise AssertionError(f"{filename}: read-only BRS changed search statistics")
 
-        if "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in ablated.stdout:
+        if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in ablated.stdout:
             raise AssertionError(f"{filename}: empty framework ablation was not reported")
-        if stat(ablated.stdout, "BRS calls", f"{filename} ablated") != 0:
-            raise AssertionError(f"{filename}: ablated BRS was called")
+        if stat(ablated.stdout, "BRS calls", f"{filename} ablated") == 0:
+            raise AssertionError(f"{filename}: fixed BRS did not run")
         calls = stat(enabled.stdout, "BRS calls", f"{filename} enabled")
         rows = stat(enabled.stdout, "BRS rows", f"{filename} enabled")
         opened = stat(enabled.stdout, "BRS open", f"{filename} enabled")
@@ -127,7 +127,7 @@ def main() -> int:
             )
 
     base = cases / "or_ge.opb"
-    if exact_count(run_solver(solver, base, "-mode=0", "-ablation=10:11:12"),
+    if exact_count(run_solver(solver, base, "-mode=0", "-ablation=2:6:10"),
                    "standalone ablation") != count_models(base):
         raise AssertionError("standalone ablation changed exact MC")
     for value, message in (
@@ -143,7 +143,7 @@ def main() -> int:
         )
 
     duplicate = run_solver(
-        solver, base, "-mode=0", "-ablation=1:1:2:10:11:12", "-vs=0"
+        solver, base, "-mode=0", "-ablation=1:1:2:6:10", "-vs=0"
     )
     if exact_count(duplicate, "duplicate ablation") != count_models(base):
         raise AssertionError("duplicate ablation ID changed the count")

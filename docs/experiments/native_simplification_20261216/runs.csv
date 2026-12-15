@@ -1,0 +1,13 @@
+instance,profile,repeat,wall_seconds,count,decisions,rirlp_removed_rows,rirlp_exact_passed,log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS,1,46.24432201124728,15775294,1461062,0,0,k-dim-knapsack-bench-556-74-10-1-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS+RIR-LP,1,19.249629139900208,15775294,74946,44193,44193,k-dim-knapsack-bench-556-74-10-1-BRS_RIR-LP.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS+RIR-LP,2,19.45039331074804,15775294,74946,44193,44193,k-dim-knapsack-bench-556-74-10-2-BRS_RIR-LP.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS,2,46.060102712363005,15775294,1461062,0,0,k-dim-knapsack-bench-556-74-10-2-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS,3,45.96045124344528,15775294,1461062,0,0,k-dim-knapsack-bench-556-74-10-3-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb,BRS+RIR-LP,3,19.171936463564634,15775294,74946,44193,44193,k-dim-knapsack-bench-556-74-10-3-BRS_RIR-LP.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS,1,1.236241489648819,156340626,16324,0,0,k-dim-knapsack-bench-590-249-4-1-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS+RIR-LP,1,0.29353171214461327,156340626,980,2,2,k-dim-knapsack-bench-590-249-4-1-BRS_RIR-LP.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS+RIR-LP,2,0.29299374017864466,156340626,980,2,2,k-dim-knapsack-bench-590-249-4-2-BRS_RIR-LP.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS,2,1.2222831035032868,156340626,16324,0,0,k-dim-knapsack-bench-590-249-4-2-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS,3,1.227398562245071,156340626,16324,0,0,k-dim-knapsack-bench-590-249-4-3-BRS.log
+benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb,BRS+RIR-LP,3,0.2934596072882414,156340626,980,2,2,k-dim-knapsack-bench-590-249-4-3-BRS_RIR-LP.log

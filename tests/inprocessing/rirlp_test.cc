@@ -215,7 +215,8 @@ public:
 	bool allFixed() {
 		for (rs::Var variable = 1; variable <= nVars(); ++variable)
 			if (Pos[variable] == rs::INF) return false;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED && noLp();
+		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+				simplifyNode().status == GPMC::SimpStatus::UNCHANGED && noLp();
 	}
 
 	bool noLp() const {
@@ -249,10 +250,8 @@ GPMC::Configuration config(
 		bool disabled = false) {
 	GPMC::Configuration result;
 	result.cm.cacheMode = mode;
-	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	result.cntr.ablation.insert(GPMC::SimpRule::CS);
-	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
+	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);

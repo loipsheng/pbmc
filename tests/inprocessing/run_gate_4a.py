@@ -89,8 +89,8 @@ def check_case(
     require_proposal: bool = False,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12")
-    brs = run(solver, instance, cache, "2:3:4:5:6:7:8:9:10:11:12")
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10")
+    brs = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10")
     full = run(solver, instance, cache, "")
     values = (count(empty, "empty"), count(brs, "BRS"), count(full, "full"))
     if values != (expected, expected, expected):
@@ -98,17 +98,17 @@ def check_case(
     if stable(empty.stdout, "empty") != stable(brs.stdout, "BRS"):
         raise AssertionError(f"{instance.name}: scoped BRS changed the search topology")
     if (
-        "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
+        "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP"
         not in empty.stdout
     ):
         raise AssertionError("empty simplifier ablation was not reported")
     if (
-        "c o simplification ablation = BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
+        "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP"
         not in brs.stdout
     ):
         raise AssertionError("BRS-only ablation was not reported")
-    if stat(empty.stdout, "BRS calls", "empty") != 0:
-        raise AssertionError("ablated BRS was called")
+    if stat(empty.stdout, "BRS calls", "empty") == 0:
+        raise AssertionError("fixed BRS did not run")
     if stat(brs.stdout, "BRS calls", "BRS") == 0:
         raise AssertionError("enabled BRS was not called")
     proposals = stat(brs.stdout, "BRS proposals", "BRS")

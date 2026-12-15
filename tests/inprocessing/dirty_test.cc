@@ -27,7 +27,8 @@ public:
 		for (int round = 0; round < 12; ++round) {
 			const auto result = simplifyNode();
 			if (result.status == GPMC::SimpStatus::UNCHANGED) return true;
-			if (result.status != GPMC::SimpStatus::ROW_CHANGED ||
+			if ((result.status != GPMC::SimpStatus::ROW_CHANGED &&
+					result.status != GPMC::SimpStatus::ROW_REMOVED) ||
 					runPropagationWithoutLearnt(true)) return false;
 		}
 		return false;
@@ -59,15 +60,16 @@ public:
 	}
 
 	bool stageIndependence() {
-		config.ablation.insert(GPMC::SimpRule::GCD);
+		config.ablation.insert(GPMC::SimpRule::CSGCD);
 		config.ablation.insert(GPMC::SimpRule::CARD);
 		decide(3);
 		if (runPropagationWithoutLearnt(true) || !stable()) return false;
 		const auto clid = cmpmgr.rowBind(rows_.front().version).clid;
-		if (simp_dirty_.rows[clid].pending != (GPMC::SimpDirty::GCD | GPMC::SimpDirty::CARD))
+		if (simp_dirty_.rows[clid].pending != GPMC::SimpDirty::ALL)
 			return false;
-		config.ablation.erase(GPMC::SimpRule::GCD);
-		if (!stable() || simp_stats.gcd_commits != 1) return false;
+		config.ablation.erase(GPMC::SimpRule::CSGCD);
+		if (!stable() || simp_stats.cs_commits != 1 || simp_stats.gcd_commits != 1 ||
+				simp_dirty_.rows[clid].pending != GPMC::SimpDirty::CARD) return false;
 		config.ablation.erase(GPMC::SimpRule::CARD);
 		return stable() && simp_stats.card_rows > 0 && simp_dirty_.rows[clid].pending == 0;
 	}
@@ -137,10 +139,9 @@ public:
 GPMC::Configuration config(GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
 	GPMC::Configuration options;
 	options.cm.cacheMode = mode;
-	for (int id = 1; id <= 12; ++id)
+	for (int id = 1; id <= 10; ++id)
 		options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
-	options.cntr.ablation.erase(GPMC::SimpRule::CS);
-	options.cntr.ablation.erase(GPMC::SimpRule::GCD);
+	options.cntr.ablation.erase(GPMC::SimpRule::CSGCD);
 	options.cntr.ablation.erase(GPMC::SimpRule::CARD);
 	return options;
 }

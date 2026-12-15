@@ -207,7 +207,7 @@ void main_pbmc(PBcounter& S, const string& filename, const Configuration& option
              << " variables, " << S.pbins.root.rows << " constraints\n";
         if(S.config.vs_infile != "NULL")
             cerr << "[INFO] External variable scores: " << S.config.vs_infile << '\n';
-        cerr << "[INFO] Simplification: " << (S.config.simplify() ? "enabled" : "disabled")
+        cerr << "[INFO] Simplification: fixed BRS; optional rules " << (S.config.optionalSimplification() ? "enabled" : "disabled")
              << " (LP backend: " << S.lpBackendName() << ")\n";
         cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
         const char* cache = options.cm.cacheMode == CacheMode::RESIDUAL ? "residual" :

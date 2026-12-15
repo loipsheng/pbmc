@@ -12,7 +12,7 @@ from pathlib import Path
 from pbmc_output import parse_count, parse_stats
 
 
-RULES = {"sblp": 10, "sclp": 11, "rirlp": 12, "all": None, "off": 0}
+RULES = {"sblp": 2, "sclp": 6, "rirlp": 10, "all": None, "off": 0}
 
 
 def digest(path):
@@ -25,7 +25,7 @@ def digest(path):
 
 def run(solver, instance, rule, timeout, cache="residual"):
     identifier = RULES[rule]
-    disabled = [] if identifier is None else [i for i in range(1, 13) if i != identifier]
+    disabled = [] if identifier is None else [i for i in range(1, 11) if i != identifier]
     command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0",
                f"-simp-cache={cache}", "-ablation=" + ":".join(map(str, disabled)),
                str(instance)]

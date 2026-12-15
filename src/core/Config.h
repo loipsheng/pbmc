@@ -19,19 +19,18 @@ enum class CacheMode : std::uint8_t {
 	RESIDUAL
 };
 
+// Optional stages in execution order. BRS is a fixed prerequisite.
 enum class SimpRule : std::uint8_t {
-	BRS = 1,
-	BICP = 2,
-	CS = 3,
-	SC = 4,
-	GCD = 5,
-	CARD = 6,
+	BICP = 1,
+	SBLP = 2,
+	CSGCD = 3,
+	CARD = 4,
+	SC = 5,
+	SCLP = 6,
 	RPR = 7,
 	RSR = 8,
 	RUP = 9,
-	SBLP = 10,
-	SCLP = 11,
-	RIRLP = 12
+	RIRLP = 10
 };
 
 struct ConfigCounter {
@@ -41,9 +40,7 @@ struct ConfigCounter {
 	double bj_threshold;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
-	bool simplify() const {
-		return ablation.size() < static_cast<std::size_t>(SimpRule::RIRLP);
-	}
+	bool optionalSimplification() const { return ablation.size() < 10; }
 	std::string td_outfile;
 	bool doTD;
 	// VCIS is an addition to the original TD heuristic, never a standalone mode.

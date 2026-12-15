@@ -35,6 +35,7 @@ enum class SimpStatus : std::uint8_t {
 struct SimpResult {
 	SimpStatus status = SimpStatus::UNCHANGED;
 	std::vector<RowVersionID> conflict_rows; // real-node conflict premises only
+	bool solved = false; // no open row; the counter still accounts for free variables
 };
 
 struct SimpRow {
@@ -259,11 +260,26 @@ struct SimpDirty {
 	struct Row {
 		std::uint64_t revision = 0;
 		unsigned pending = 0; // attached input already passed postProcess()
+		bool brs_pending = true; // satisfaction needs its own first check
+		bool brs_satisfied = false;
 	};
 	std::vector<Row> rows; // frozen ComponentManager ClID, not solver CRef
 	std::vector<int> trail;
 	std::uint64_t undos = 0;
 	void clear() { rows.clear(); trail.clear(); undos = 0; }
+};
+
+// SC remembers completed target sweeps, not an O(rows^2) table of row pairs.
+struct SimpSC {
+	struct Row {
+		PBconstraint target{}, helper{};
+		bool target_open = false, helper_open = false;
+		std::uint64_t checked = 0, helper_epoch = 0;
+	};
+	std::vector<RowVersionID> scope;
+	std::unordered_map<RowVersionID, Row> rows;
+	std::uint64_t epoch = 1;
+	void clear() { scope.clear(); rows.clear(); epoch = 1; }
 };
 
 class PBcounter;
@@ -277,6 +293,8 @@ class Simplifier {
 
 public:
 	static SimpResult run(PBcounter& counter);
+	// Read-only full audit, called automatically only in debug builds.
+	static void auditPropagation(PBcounter& counter);
 
 private:
 	static void syncDirty(PBcounter& counter);

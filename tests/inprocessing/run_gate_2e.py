@@ -57,7 +57,7 @@ def stat(output: str, name: str, label: str) -> int:
 
 def check_case(solver: Path, instance: Path, *options: str) -> None:
     if not any(option.startswith("-ablation=") for option in options):
-        options = ("-ablation=1:3:4:5:6:7:8:9:10:11:12", *options)
+        options = ("-ablation=2:3:4:5:6:7:8:9:10", *options)
     expected = count_models(instance)
     results = {
         mode: run(solver, instance, mode, *options)
@@ -69,6 +69,16 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
     for mode, result in results.items():
         if f"c o Cache mode            = {mode}" not in result.stdout:
             raise AssertionError(f"{mode}: cache mode was not reported")
+        if mode != "legacy":
+            # Mandatory BRS publishes reversible satisfied-row removals.
+            changes = stat(result.stdout, "Overlay changes", mode)
+            undos = stat(result.stdout, "Overlay undos", mode)
+            rows = stat(result.stdout, "Overlay rows", mode)
+            if undos > changes or rows > changes - undos:
+                raise AssertionError(f"{mode}: invalid BRS overlay lifetime")
+            if stat(result.stdout, "Overlay next revision", mode) != changes + 1:
+                raise AssertionError(f"{mode}: invalid BRS overlay revision")
+            continue
         for name in (
             "Overlay rows",
             "Overlay undo depth",
@@ -157,14 +167,14 @@ def main() -> int:
     check_case(
         solver,
         cases / "backjump_without_lit.opb",
-        "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        "-ablation=1:2:3:4:5:6:7:8:9:10",
         "-vs=0",
         "-bjthd=0.99",
     )
     check_case(
         solver,
         cases / "backjump_without_lit.opb",
-        "-ablation=1:2:3:4:5:6:7:8:9:10:11:12",
+        "-ablation=1:2:3:4:5:6:7:8:9:10",
         "-vs=0",
         "-no-bj",
     )
@@ -197,7 +207,7 @@ def main() -> int:
 
     two_components = run(
         solver, cases / "two_components.opb", "residual", "-cs=1",
-        "-ablation=1:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+        "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0"
     )
     if stat(two_components.stdout, "Cache insert", "two-components") == 0:
         raise AssertionError("residual cache did not store a component")

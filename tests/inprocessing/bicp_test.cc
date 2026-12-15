@@ -60,8 +60,10 @@ public:
 		if (runPropagationWithoutLearnt(true)) return false;
 		if (!rs::isTrue(Level, 4)) return false;
 
-		// Repeating the engine after the committed implication must remain safe.
-		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		// The fixed baseline now removes all three satisfied rows together.
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.bicp_implied != 1 || simp_stats.brs_removed_rows != 3) return false;
 		return rs::isTrue(Level, 4) && Reason[4] != rs::CRef_Undef;
 	}
 
@@ -102,9 +104,7 @@ public:
 
 GPMC::Configuration bicpConfig() {
 	GPMC::Configuration config;
-	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
-	config.cntr.ablation.insert(GPMC::SimpRule::CS);
-	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
+	config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);

@@ -89,8 +89,8 @@ def check_case(
     require_commit: bool = False,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12")
-    card = run(solver, instance, cache, "1:2:3:4:5:7:8:9:10:11:12")
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10")
+    card = run(solver, instance, cache, "1:2:3:5:6:7:8:9:10")
     values = (count(empty, "empty"), count(card, "Cardinality"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
@@ -101,15 +101,16 @@ def check_case(
             f"{instance.name}: legacy view-only cardinality changed the search"
         )
     if (
-        "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP"
+        "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP"
         not in empty.stdout
     ):
         raise AssertionError("empty simplifier ablation was not reported")
-    if "c o simplification ablation = BRS, BICP, CS, GCD, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in card.stdout:
+    if "c o simplification ablation = BICP, SB-LP, CS+GCD, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in card.stdout:
         raise AssertionError("Cardinality-only ablation was not reported")
     if stat(empty.stdout, "Cardinality calls", "empty") != 0:
         raise AssertionError("ablated Cardinality was called")
-    if stat(card.stdout, "Cardinality calls", "Cardinality") == 0:
+    if (stat(card.stdout, "Cardinality calls", "Cardinality") == 0 and
+            stat(card.stdout, "BRS open", "Cardinality") > 0):
         raise AssertionError("enabled Cardinality was not called")
     commits = stat(card.stdout, "Cardinality commits", "Cardinality")
     if cache == "legacy" and commits != 0:

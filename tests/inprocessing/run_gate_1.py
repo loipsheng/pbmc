@@ -71,12 +71,14 @@ def simplification_stats(output: str, label: str) -> None:
         if match is None:
             raise AssertionError(f"{label}: missing simplification {key}\n{output}")
         values[key] = int(match.group(1))
-    if values["calls"] != 0:
-        raise AssertionError(f"{label}: fully ablated framework was called")
-    if any(values[key] != 0 for key in ("changed", "conflict")):
-        raise AssertionError(f"{label}: empty framework changed state: {values}")
-    if "c o Cache mode            = legacy" not in output:
-        raise AssertionError(f"{label}: legacy cache mode was not reported\n{output}")
+    if values["calls"] == 0 or values["conflict"] != 0:
+        raise AssertionError(f"{label}: invalid fixed baseline statistics: {values}")
+    for rule in ("BICP", "CS", "GCD", "Cardinality", "SC", "RPR", "RSR", "RUP",
+                 "SB-LP", "SC-LP", "RIR-LP"):
+        if re.search(rf"^c o {re.escape(rule)} calls\s+=\s+[1-9]", output, re.MULTILINE):
+            raise AssertionError(f"{label}: ablated {rule} ran")
+    if "c o Cache mode            = residual" not in output:
+        raise AssertionError(f"{label}: residual cache mode was not reported\n{output}")
 
 
 def main() -> int:
@@ -98,10 +100,10 @@ def main() -> int:
     for filename in filenames:
         instance = cases / filename
         disabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=12:11:10:9:8:7:6:5:4:3:2:1:1", "-vs=0"
+            solver, instance, "-mode=0", "-ablation=10:9:8:7:6:5:4:3:2:1:3", "-vs=0"
         )
         oracle = count_models(instance)
         off_count = exact_count(disabled, f"{filename} disabled")
@@ -127,7 +129,7 @@ def main() -> int:
             raise AssertionError(f"legacy option {option} was not rejected\n{result.stdout}")
 
     print(
-        "Gate 1 empty framework (-ablation=1:2:3:4:5:6:7:8:9:10:11:12) counts and search statistics match; "
+        "Fixed BRS baseline counts and search statistics match; "
         "legacy rmvsatcl options are rejected"
     )
     return 0

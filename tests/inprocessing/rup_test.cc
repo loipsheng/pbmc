@@ -208,11 +208,9 @@ std::string scanFormula() {
 GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
 	GPMC::Configuration result;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	result.cntr.ablation.insert(GPMC::SimpRule::CS);
+	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
-	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);

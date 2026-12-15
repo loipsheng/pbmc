@@ -45,7 +45,7 @@ def main():
             expected = count_models(case)
             dynamic_decisions = {}
             for vcis in ("gap", "gap-tight", "gap-p", "gap-tight-p"):
-                for switches in (("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",),
+                for switches in (("-ablation=1:2:3:4:5:6:7:8:9:10",),
                                  ("-simp-cache=bypass", "-no-bj"), ("-simp-cache=residual",)):
                     for pool in ((1, 3) if vcis.endswith("-p") else (1,)):
                         result = subprocess.run([str(args.solver.resolve()), "-verb=2", "-td", "-vs=1",
@@ -94,7 +94,7 @@ def main():
                 checks += 1
             base_decisions = {}
             for mode in modes:
-                for switches in (("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",),
+                for switches in (("-ablation=1:2:3:4:5:6:7:8:9:10",),
                                  ("-simp-cache=bypass", "-no-bj"),
                                  ("-simp-cache=residual",)):
                     result = subprocess.run([str(args.solver.resolve()), "-verb=2", "-no-td", "-mode=0",

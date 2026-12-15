@@ -112,7 +112,7 @@ def main() -> int:
     results = {}
     for filename in fixed_cases:
         instance = cases / filename
-        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-ablation="):
+        for switch in ("-ablation=1:2:3:4:5:6:7:8:9:10", "-ablation="):
             result = check_count(solver, instance, switch)
             if switch == "-ablation=":
                 results[filename] = result

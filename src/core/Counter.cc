@@ -64,7 +64,7 @@ void PBcounter::load(std::istream& in)
 {
 	pbins.load(in);
 	root_k = {};
-	if (config.simplify())
+	if (config.optionalSimplification())
 		root_k.compute(pbins.root, pbins.clauses);
 
 	if(config.vs_infile != "NULL") {
@@ -491,6 +491,7 @@ void PBcounter::count_main()
 	simp_rows_.clear();
 	simp_node_.clear();
 	simp_dirty_.clear();
+	simp_sc_.clear();
 	validateRows(false);
 	cmpmgr.init(nVars(), this->constraints, this->ca, rows_, &simp_rows_);
 	validateRows(true);
@@ -502,13 +503,13 @@ void PBcounter::count_main()
 		rs::CeSuper confl = runPropagationWithoutLearnt(true);
 
 		SimpResult simplified;
-		if(!confl && config.simplify()) {
+		if(!confl) {
 			simplified = simplifyNode();
-			if(simplified.status == SimpStatus::IMPLIED ||
+			if(!simplified.solved && (simplified.status == SimpStatus::IMPLIED ||
 					simplified.status == SimpStatus::ROW_CHANGED ||
-					simplified.status == SimpStatus::ROW_REMOVED)
+					simplified.status == SimpStatus::ROW_REMOVED))
 				continue;
-			if(simplified.status != SimpStatus::UNCHANGED &&
+			if(!simplified.solved && simplified.status != SimpStatus::UNCHANGED &&
 					simplified.status != SimpStatus::CONFLICT)
 				throw std::logic_error("simplification returned an unhandled search state");
 		}
@@ -567,7 +568,7 @@ void PBcounter::count_main()
 		// cleanup from rs solver
 		if (rs::stats.NCONFL >= (rs::stats.NCLEANUP + 1) * nconfl_to_reduce) {
 			++rs::stats.NCLEANUP;
-			reduceDB(config.simplify());
+			reduceDB(true); // fixed BRS/row identities keep original formula reasons alive
 			while (rs::stats.NCONFL >= rs::stats.NCLEANUP * nconfl_to_reduce) nconfl_to_reduce += rs::options.dbCleanInc.get();
 		}
 
@@ -789,6 +790,7 @@ void PBcounter::printStats() const
 			printf("c o equality groups        = %zu (attached dirs %zu, root-true dirs %zu)\n",
 					groups_.size(), equality_attached, equality_root_true);
 			{
+				printf("c o simplification baseline = BRS (native propagation + RIR)\n");
 				printf("c o simplification ablation = %s\n", disabledSimplificationNames(config).c_str());
 				printf("c o simplification calls    = %-11"PRIu64"\n", simp_stats.calls);
 				printf("c o simplification changed  = %-11"PRIu64"\n", simp_stats.changed);
@@ -963,12 +965,10 @@ void PBcounter::printSummaryStats(double wall_seconds) const {
     printf("Decisions: %" PRIu64 "\n", decisions);
     printf("Conflicts: %" PRIu64 "\n", conflicts);
     cmpmgr.printSummaryStats();
-    if(config.simplify()) {
-        printf("Simplification time (s): %.6f\n", simp_stats.wall_seconds);
-        if(wall_seconds > 0)
-            printf("Simplification time ratio: %.2f%%\n", 100.0 * simp_stats.wall_seconds / wall_seconds);
-        else printf("Simplification time ratio: N/A\n");
-    }
+    printf("Simplification time (s): %.6f\n", simp_stats.wall_seconds);
+    if(wall_seconds > 0)
+        printf("Simplification time ratio: %.2f%%\n", 100.0 * simp_stats.wall_seconds / wall_seconds);
+    else printf("Simplification time ratio: N/A\n");
 }
 
 //=================================================================================================

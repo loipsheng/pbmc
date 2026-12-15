@@ -60,7 +60,7 @@ def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
                f"-heuristic={mode}", f"-heuristic-seed={seed}",
                "-heuristic-fallback=legacy", f"-cs={cache_mb}", f"-mem-lim={memory}"]
     command += (["-simp-cache=residual"] if profile == "residual"
-                else ["-ablation=1:2:3:4:5:6:7:8:9:10:11:12", "-simp-cache=legacy"])
+                else ["-ablation=1:2:3:4:5:6:7:8:9:10", "-simp-cache=legacy"])
     command.append(str(instance))
     result = {"mode": mode, "seed": seed, "command": command}
     start = time.perf_counter()

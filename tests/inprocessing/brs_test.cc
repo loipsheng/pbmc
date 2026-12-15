@@ -119,11 +119,8 @@ public:
 				simp_stats.brs_removed_rows == 0 && simp_stats.brs_commits == 0;
 	}
 
-	bool ablationSkipsBrs(rs::Lit literal) {
-		decide(literal);
-		if (runPropagationWithoutLearnt(true)) return false;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_rows_.size() == 0 && simp_stats.brs_calls == 0;
+	bool brsCannotBeAblated(rs::Lit literal) {
+		return singleCommitAndRollback(literal);
 	}
 
 	bool sharedChecks() const {
@@ -154,9 +151,11 @@ public:
 			return false;
 		return stronger
 				? result.status == GPMC::SimpStatus::UNCHANGED && overlay->active &&
-					simp_stats.brs_satisfied == 1 && simp_stats.brs_commits == 0
+					simp_stats.brs_open == 1 && simp_stats.brs_satisfied == 0 &&
+					simp_stats.brs_commits == 0
 				: result.status == GPMC::SimpStatus::ROW_REMOVED && !overlay->active &&
-					simp_stats.brs_open == 1 && simp_stats.brs_commits == 1;
+					simp_stats.brs_open == 0 && simp_stats.brs_satisfied == 1 &&
+					simp_stats.brs_commits == 1;
 	}
 
 	bool implicationStartsNewCheck() {
@@ -181,6 +180,50 @@ public:
 				simp_stats.brs_open == 1 && simp_stats.brs_satisfied == 1 &&
 				sharedChecks();
 	}
+
+	bool incrementalChecks() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows != 2) return false;
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows != 2) return false;
+		decide(5); // No incident input row.
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows != 2) return false;
+		decide(1);
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simp_stats.brs_rows != 3) return false; // Only the first row changed.
+		backjumpTo(0);
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows <= 3) return false;
+		const auto scans = simp_stats.brs_rows;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.brs_rows == scans && simp_stats.norm_wakes == 0 &&
+				simp_stats.cs_calls == 0 && simp_stats.gcd_calls == 0 && simp_stats.card_calls == 0;
+	}
+
+	bool rewriteWakesCheck() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows != 1) return false;
+		PBconstraint changed = rows_.front().content;
+		for (Int& coefficient : changed.coeffs) coefficient *= 2;
+		changed.rhs *= 2;
+		if (!simp_rows_.set(rows_.front(), changed, true, decisionLevel()) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.brs_rows != 2 || simp_stats.brs_scans != 1) return false;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED && simp_stats.brs_rows == 2;
+	}
+
+	bool pendingSatisfiedRows() {
+		decide(1);
+		decide(3);
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		return simp_stats.brs_rows == 2 && simp_stats.brs_commits == 2;
+	}
 };
 
 constexpr const char* kPositive =
@@ -196,15 +239,13 @@ constexpr const char* kEquality =
 		"* #variable= 2 #constraint= 1\n"
 		"+1 x1 +1 x2 = 1 ;\n";
 
-GPMC::Configuration config(GPMC::CacheMode cache, bool disable_brs = false) {
+GPMC::Configuration config(GPMC::CacheMode cache) {
 	GPMC::Configuration result;
 	result.cm.cacheMode = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	result.cntr.ablation.insert(GPMC::SimpRule::CS);
+	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
-	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
-	if (disable_brs) result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RUP);
@@ -250,10 +291,10 @@ int main() {
 		if (!counter.prepare(kPositive) || !counter.legacyProposal(1)) return 5;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS, true);
+		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
 		BrsCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kPositive) || !counter.ablationSkipsBrs(1)) return 6;
+		if (!counter.prepare(kPositive) || !counter.brsCannotBeAblated(1)) return 6;
 	}
 	for (GPMC::CacheMode cache : {GPMC::CacheMode::BYPASS,
 			GPMC::CacheMode::RESIDUAL, GPMC::CacheMode::LEGACY}) {
@@ -294,6 +335,23 @@ int main() {
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kOpen) || !counter.siblingStartsNewCheck()) return 11;
+	}
+	const std::string disjoint = "* #variable= 5 #constraint= 2\n"
+			"+1 x1 +1 x2 >= 1 ;\n+1 x3 +1 x4 >= 1 ;\n";
+	{
+		auto options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options); counter.init();
+		if (!counter.prepare(disjoint) || !counter.incrementalChecks()) return 12;
+	}
+	{
+		auto options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options); counter.init();
+		if (!counter.prepare(kOpen) || !counter.rewriteWakesCheck()) return 13;
+	}
+	{
+		auto options = config(GPMC::CacheMode::RESIDUAL);
+		BrsCounter counter(options); counter.init();
+		if (!counter.prepare(disjoint) || !counter.pendingSatisfiedRows()) return 14;
 	}
 	return 0;
 }

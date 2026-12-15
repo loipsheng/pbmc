@@ -133,16 +133,10 @@ public:
 		decide(4);
 		if (runPropagationWithoutLearnt(true)) return false;
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simp_stats.cs_commits != 1 || simp_stats.gcd_calls != 0)
+				simp_stats.cs_commits != 1 || simp_stats.gcd_calls != 1 ||
+				simp_stats.gcd_commits != 1 || simp_rows_.changes() != 1)
 			return false;
 		const GPMC::SimpRow* view = simp_rows_.find(rows_.front().version);
-		if (view == nullptr || view->content.rhs != 6 ||
-				view->content.coeffs != std::vector<Int>({6, 4, 2}))
-			return false;
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simp_stats.gcd_commits != 1)
-			return false;
-		view = simp_rows_.find(rows_.front().version);
 		if (view == nullptr || view->content.rhs != 3 ||
 				view->content.coeffs != std::vector<Int>({3, 2, 1}))
 			return false;
@@ -160,10 +154,9 @@ public:
 };
 
 GPMC::Configuration gcdConfig(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL, bool cs = false) {
+		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
 	GPMC::Configuration config;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -173,7 +166,6 @@ GPMC::Configuration gcdConfig(
 	config.cntr.ablation.insert(GPMC::SimpRule::SBLP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SCLP);
 	config.cntr.ablation.insert(GPMC::SimpRule::RIRLP);
-	if (!cs) config.cntr.ablation.insert(GPMC::SimpRule::CS);
 	return config;
 }
 
@@ -228,7 +220,7 @@ int main() {
 		if (!counter.prepare(formula) || !counter.reasonPinned()) return 5;
 	}
 	{
-		GPMC::Configuration config = gcdConfig(GPMC::CacheMode::RESIDUAL, true);
+		GPMC::Configuration config = gcdConfig(GPMC::CacheMode::RESIDUAL);
 		GCDTestCounter counter(config);
 		counter.init();
 		const std::string formula =
@@ -245,7 +237,7 @@ int main() {
 	}
 	{
 		GPMC::Configuration config = gcdConfig();
-		config.cntr.ablation.insert(GPMC::SimpRule::GCD);
+		config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 		GCDTestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(simple) || !counter.ablationSkipsGCD()) return 8;

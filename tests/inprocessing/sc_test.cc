@@ -167,16 +167,64 @@ public:
 		decide(4);
 		return !runPropagationWithoutLearnt(true) && commit(1, 3, false);
 	}
+
+	bool unsaturatedTarget(bool positive_bound) {
+		decide(4);
+		if (runPropagationWithoutLearnt(true)) return false;
+		// The target becomes 3*x1 + x2 + x3 >= 2. CS remains ablated.
+		const bool result = positive_bound ? commit(1, 1) : unchanged();
+		return result && simp_stats.cs_calls == 0 && simp_stats.gcd_calls == 0 &&
+				simp_stats.card_calls == 0;
+	}
+
+	bool helperChangeAndRollback() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_stats.sc_pairs != 2) return false;
+		decide(-4); // Only the helper changes; the first target contains no x4.
+		if (runPropagationWithoutLearnt(true) || !commit(1, 3)) return false;
+		backjumpTo(0);
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED || simp_rows_.size() != 0)
+			return false;
+		decide(-4);
+		if (runPropagationWithoutLearnt(true) ||
+				simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
+		const auto* row = simp_rows_.find(rows_.front().version);
+		return row != nullptr && coefficient(*row, 1) == 3 && simp_stats.sc_commits == 2;
+	}
+
+	bool pendingTargets() {
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
+				simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		const auto* first = simp_rows_.find(rows_[0].version);
+		const auto* second = simp_rows_.find(rows_[2].version);
+		return first && second && coefficient(*first, 1) == 3 && coefficient(*second, 4) == 3 &&
+				simp_stats.sc_commits == 2;
+	}
+
+	bool reactivatedHelper() {
+		const auto& helper = rows_.back();
+		if (!simp_rows_.set(helper, helper.content, false, decisionLevel()) ||
+				simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		if (!simp_rows_.set(helper, helper.content, true, decisionLevel())) return false;
+		return commit(1, 3);
+	}
+
+	bool changedScope() {
+		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+				simp_sc_.scope.size() != 2) return false;
+		syncAssign();
+		if (cmpmgr.splitComponent(assigns) != 2) return false;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED && simp_sc_.scope.size() == 1;
+	}
 };
 
 GPMC::Configuration scConfig(
 		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
 	GPMC::Configuration config;
 	config.cm.cacheMode = mode;
-	config.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	config.cntr.ablation.insert(GPMC::SimpRule::CS);
-	config.cntr.ablation.insert(GPMC::SimpRule::GCD);
+	config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	config.cntr.ablation.insert(GPMC::SimpRule::RSR);
@@ -333,6 +381,38 @@ int main() {
 				"+5 x1 +3 x2 +2 x3 >= 5 ;\n"
 				"+5 x2 +3 x3 +2 x4 >= 5 ;\n") || !counter.unsaturatedHelper())
 			return 15;
+	}
+	for (bool positive_bound : {false, true}) {
+		auto config = scConfig();
+		SCTestCounter counter(config);
+		counter.init();
+		const std::string helper = positive_bound ?
+				"+1 x2 +1 x3 >= 1 ;\n" : "+1 x1 +1 x2 >= 1 ;\n";
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+3 x1 +1 x2 +1 x3 +1 x4 >= 3 ;\n" + helper) ||
+				!counter.unsaturatedTarget(positive_bound)) return 16;
+	}
+	{
+		auto config = scConfig(); SCTestCounter counter(config); counter.init();
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+5 x1 +3 x2 +2 x3 >= 5 ;\n+1 x2 +1 x3 +1 x4 >= 1 ;\n") ||
+				!counter.helperChangeAndRollback()) return 17;
+	}
+	{
+		auto config = scConfig(); SCTestCounter counter(config); counter.init();
+		if (!counter.prepare("* #variable= 6 #constraint= 4\n"
+				"+8 x1 +3 x2 +2 x3 >= 5 ;\n+1 x2 +1 x3 >= 1 ;\n"
+				"+8 x4 +3 x5 +2 x6 >= 5 ;\n+1 x5 +1 x6 >= 1 ;\n") ||
+				!counter.pendingTargets()) return 18;
+	}
+	{
+		auto config = scConfig(); SCTestCounter counter(config); counter.init();
+		if (!counter.prepare(positive) || !counter.reactivatedHelper()) return 19;
+	}
+	{
+		auto config = scConfig(); SCTestCounter counter(config); counter.init();
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+1 x1 +1 x2 >= 1 ;\n+1 x3 +1 x4 >= 1 ;\n") || !counter.changedScope()) return 20;
 	}
 	return 0;
 }

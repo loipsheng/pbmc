@@ -42,8 +42,8 @@ def main() -> int:
     parser.add_argument("--solver", required=True, type=Path)
     args = parser.parse_args()
     solver = str(args.solver.resolve())
-    profiles = {"RPR": {7}, "RSR": {8}, "SC": {6}, "normalize": {3, 4, 5},
-                "all": set(range(1, 13))}
+    profiles = {"RPR": {7}, "RSR": {8}, "SC": {5}, "normalize": {3, 4},
+                "all": set(range(1, 11))}
     rng = random.Random(0x20261215)
     checked = 0
     with tempfile.TemporaryDirectory(prefix="pbmc-simplify-design-") as directory:
@@ -53,7 +53,7 @@ def main() -> int:
             expected = count_models(path)
             for cache in ("legacy", "bypass", "residual"):
                 for name, enabled in profiles.items():
-                    disabled = ":".join(str(rule) for rule in range(1, 13) if rule not in enabled)
+                    disabled = ":".join(str(rule) for rule in range(1, 11) if rule not in enabled)
                     result = subprocess.run(
                         [solver, "-verb=2", "-no-td", "-mode=0", "-vs=0",
                          f"-simp-cache={cache}", f"-ablation={disabled}", str(path)],

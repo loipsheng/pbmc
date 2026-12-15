@@ -90,20 +90,21 @@ def check_case(
     require_commit: bool = False,
 ) -> None:
     expected = count_models(instance)
-    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10:11:12")
-    sc = run(solver, instance, cache, "1:2:3:5:6:7:8:9:10:11:12")
+    empty = run(solver, instance, cache, "1:2:3:4:5:6:7:8:9:10")
+    sc = run(solver, instance, cache, "1:2:3:4:6:7:8:9:10")
     values = (count(empty, "empty"), count(sc, "SC"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
     if cache == "legacy" and stable(empty.stdout, "empty") != stable(sc.stdout, "SC"):
         raise AssertionError(f"{instance.name}: legacy view-only SC changed the search")
-    if "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, SC, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in empty.stdout:
+    if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in empty.stdout:
         raise AssertionError("empty simplifier ablation was not reported")
-    if "c o simplification ablation = BRS, BICP, CS, GCD, Cardinality, RPR, RSR, RUP, SB-LP, SC-LP, RIR-LP" not in sc.stdout:
+    if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC-LP, RPR, RSR, RUP, RIR-LP" not in sc.stdout:
         raise AssertionError("SC-only ablation was not reported")
     if stat(empty.stdout, "SC calls", "empty") != 0:
         raise AssertionError("ablated SC was called")
-    if stat(sc.stdout, "SC calls", "SC") == 0:
+    if (stat(sc.stdout, "SC calls", "SC") == 0 and
+            stat(sc.stdout, "BRS open", "SC") > 0):
         raise AssertionError("enabled SC was not called")
     if "SC budgets" in sc.stdout:
         raise AssertionError("obsolete simplification quota is still reported")

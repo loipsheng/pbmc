@@ -16,8 +16,8 @@ from mc_oracle import count_models
 from run_gate_4b import count, stat
 
 
-OFF = "1:2:3:4:5:6:7:8:9:10:11:12"
-RPR = "1:2:3:4:5:6:8:9:10:11:12"
+OFF = "1:2:3:4:5:6:7:8:9:10"
+RPR = "1:2:3:4:5:6:8:9:10"
 
 
 def run(solver, path, cache, ablation, *options):

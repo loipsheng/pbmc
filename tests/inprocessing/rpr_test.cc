@@ -224,16 +224,19 @@ public:
 		const auto assigned = trail;
 		const auto allocator = ca.at;
 		const auto revision = simp_rows_.nextRevision();
+		const auto baseline_removed = simp_stats.brs_removed_rows;
 		const auto conflicts = simp_stats.rpr_conflicts;
 		const auto all_conflicts = simp_stats.conflicts;
 		const auto result = simplifyNode();
 		return result.status == (conflict ? GPMC::SimpStatus::CONFLICT :
-				GPMC::SimpStatus::UNCHANGED) &&
+				(simp_stats.brs_removed_rows > baseline_removed ? GPMC::SimpStatus::ROW_REMOVED :
+				 GPMC::SimpStatus::UNCHANGED)) &&
 				simp_stats.rpr_conflicts == conflicts + unsigned(conflict) &&
 				simp_stats.conflicts == all_conflicts + unsigned(conflict) &&
 				(conflict ? before.empty() && simp_stats.rpr_opposite_pairs > 0 : !before.empty()) &&
 				models() == before && Reason == reasons && trail == assigned &&
-				ca.at == allocator && simp_rows_.nextRevision() == revision;
+				ca.at == allocator && simp_rows_.nextRevision() ==
+					revision + simp_stats.brs_removed_rows - baseline_removed;
 	}
 
 	bool scopedConflict() {
@@ -291,11 +294,9 @@ constexpr const char* kEquality =
 GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rpr = false) {
 	GPMC::Configuration result;
 	result.cm.cacheMode = cache;
-	result.cntr.ablation.insert(GPMC::SimpRule::BRS);
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
-	result.cntr.ablation.insert(GPMC::SimpRule::CS);
+	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
-	result.cntr.ablation.insert(GPMC::SimpRule::GCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	if (disable_rpr) result.cntr.ablation.insert(GPMC::SimpRule::RPR);
 	result.cntr.ablation.insert(GPMC::SimpRule::RSR);

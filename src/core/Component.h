@@ -7,17 +7,14 @@ Use of this source code is governed by an MIT-style license that can be found in
 #ifndef COMPONENT_H_
 #define COMPONENT_H_
 
-#include "mtl/Alloc.h"
+#include "mtl/Vec.h"
 #include "core/SolverTypes.h"
 #include "core/Config.h"
 #include "core/pbconstraint.h"
-#include "ddnnf/DecisionTree.h"
 
 #include <gmpxx.h>
-#include "mpfr/mpreal.h"
 #include <vector>
 #include <unordered_map>
-#include <deque>
 #include <utility>
 #include <stdexcept>
 #include <math.h>
@@ -30,6 +27,8 @@ using namespace std;
 namespace GPMC {
 
 class SimpRows;
+class ComponentManager;
+class ComponentCache;
 
 typedef int ClID;
 #define clid_Undef (-1)
@@ -98,11 +97,15 @@ class RowTemplatePool {
 		uint64_t references = 0;
 		bool alive = false;
 		bool queued = false;
+		// Intrusive links: a queued live entry or a reclaimed free slot.
+		RowTemplateID next = 0;
 	};
 
 	vector<Entry> entries_;
 	unordered_map<uint64_t, vector<RowTemplateID>> index_;
-	deque<RowTemplateID> unused_;
+	RowTemplateID unused_head_ = 0, unused_tail_ = 0, free_head_ = 0;
+	size_t unused_count_ = 0;
+	uint64_t key_bytes_ = 0, index_bytes_ = 0, references_ = 0;
 	uint64_t requests_ = 0;
 	uint64_t reuses_ = 0;
 	uint64_t wakes_ = 0;
@@ -121,12 +124,12 @@ public:
 	uint64_t reuses() const { return reuses_; }
 	uint64_t wakes() const { return wakes_; }
 	uint64_t reclaimed() const { return reclaimed_; }
-	uint64_t references() const;
+	uint64_t references() const { return references_; }
+	bool checkMemoryAccounting() const;
 };
 
 typedef unsigned CacheEntryID;
 
-template <class T_data>
 class Decision {
 	int trail_pos_;
 	bool cur_branch_;
@@ -137,11 +140,9 @@ class Decision {
 
 	int num_cur_branch_comps;
 
-	T_data models_[2];
+	mpz_class models_[2];
 	bool hasmodel_[2];
 
-	T_data branch_weight_;
-	NodeIndex nodes[2];
 
 public:
 	// Seed for both value branches, never consumed by descendants.
@@ -149,8 +150,6 @@ public:
 	Decision(int trail_pos, unsigned basecomp) :
 		trail_pos_(trail_pos), cur_branch_(false), basecomp_(basecomp),
 		splitcompFrom_(basecomp + 1), splitcompEnd_(basecomp + 1), num_cur_branch_comps(0), models_{ 0, 0 }, hasmodel_{false, false} {
-		branch_weight_ = 1;
-		nodes[0] = nodes[1] = BOTTOM_NODE;
 	}
 
 	int trailPos() {
@@ -192,7 +191,7 @@ public:
 		return num_cur_branch_comps;
 	}
 	// Methods on models
-	const T_data totalModels() const {
+	const mpz_class totalModels() const {
 		return models_[0] + models_[1];
 	}
 
@@ -200,7 +199,7 @@ public:
 		return hasmodel_[false] || hasmodel_[true];
 	}
 
-	const T_data currentBranchModels() const {
+	const mpz_class currentBranchModels() const {
 		return models_[cur_branch_];
 	}
 
@@ -209,7 +208,7 @@ public:
 		return !hasmodel_[cur_branch_];
 	}
 
-	void increaseModels(const T_data &nmodels, bool found = true) {
+	void increaseModels(const mpz_class &nmodels, bool found = true) {
 		if(found) {
 			if(hasmodel_[cur_branch_])
 				models_[cur_branch_] *= nmodels;
@@ -221,29 +220,7 @@ public:
 		hasmodel_[cur_branch_] = found;
 	}
 
-	void setBranchWeight(const T_data &w) {
-		branch_weight_ = w;
-	}
-	void mulBranchWeight(const T_data &w) {
-		// cout << w << endl;
-		branch_weight_ *= w;
-	}
-	void mulLitsWeights() {
-		if(hasmodel_[cur_branch_])
-			models_[cur_branch_] *= branch_weight_;
-	}
 
-	NodeIndex getBranchNodeIdx(int branch) {
-		return this->nodes[branch];
-	}
-	NodeIndex getNodeIdx() {
-		return this->nodes[cur_branch_];
-	}
-	void setNodeIdx(NodeIndex node) {
-		this->nodes[cur_branch_] = node;
-	}
-
-	vector<unsigned> dec_cands;
 };
 
 class Component {
@@ -251,15 +228,13 @@ class Component {
 	int nvars_;		// The number of variables in this component
 	int ncls_;		// The number of long clauses (of size > 2) in this component
 
-	bool hasPVar_;	// Whether this component has a projection var or not.
 
 	vec<int> data_;	// [vars ..] @ [var_Undef] @ [clids ..] @ [clid_Undef]
 
 public:
 	HeuristicPathState heuristic_inherited;
 	HeuristicPathState heuristic_child;
-	Component(int nvars, int ncls, bool hasPVar) :
-		hasPVar_(hasPVar) {
+	Component(int nvars, int ncls) {
 		capacity(nvars, ncls);
 	}
 
@@ -303,15 +278,6 @@ public:
 		return data_[i];
 	}
 
-	bool hasPVar() {
-		return hasPVar_;
-	}
-	int nPVars(int npvars) {
-		int num = 0;
-		for(; data_[num] != var_Undef && data_[num] < npvars; num++);
-		return num;
-	}
-
 	void set_id(CacheEntryID id) {
 		id_ = id;
 	}
@@ -321,8 +287,6 @@ public:
 
 };
 
-template <class T_data> class ComponentManager;
-template <class T_data>
 class PackedComponent {
 private:
 	static unsigned _bits_per_clause;
@@ -345,34 +309,18 @@ public:
 
 protected:
 	unsigned* data_ = nullptr;
+	unsigned allocated_words_ = 0;
 	unsigned clauses_ofs_ = 0;
 	unsigned hashkey_ = 0;
 
-	T_data model_count_;
-	unsigned creation_time_ = 0;
+	mpz_class model_count_;
+	uint64_t creation_time_ = 0;
 
-	NodeIndex node_;
 
 public:
-	PackedComponent() : node_(UNDEF_NODE){
-	}
-
-	inline PackedComponent(Component& rComp, ComponentManager<T_data> & manager);
-	inline PackedComponent(Component& rComp, ComponentManager<T_data> & manager, const vec<lbool>& assigns);
-
-	PackedComponent(Component & rComp, const T_data &model_count, unsigned long time, NodeIndex node, ComponentManager<T_data> & manager) :
-		PackedComponent(rComp, manager) {
-		model_count_ = model_count;
-		creation_time_ = time;
-		node_ = node;
-	}
-
-	PackedComponent(Component & rComp, const T_data &model_count, unsigned long time, NodeIndex node, ComponentManager<T_data> & manager, const vec<lbool>& assigns) :
-		PackedComponent(rComp, manager, assigns) {
-		model_count_ = model_count;
-		creation_time_ = time;
-		node_ = node;
-	}
+	PackedComponent() = default;
+	PackedComponent(Component& component, ComponentManager& manager);
+	PackedComponent(Component& component, ComponentManager& manager, const vec<lbool>& assigns);
 
 	~PackedComponent() {
 		if (data_)
@@ -380,34 +328,21 @@ public:
 	}
 
 	unsigned data_size() const {
-		if (!data_)
-			return 0;
-
-		unsigned *p = data_;
-		while (*p)
-			p++;
-		return (p - data_ + 2); // return (p - data_ + 1);
+		return allocated_words_;
 	}
 
-	unsigned creation_time() {
+	uint64_t creation_time() const {
 		return creation_time_;
 	}
-	void set_creation_time(unsigned time) {
+	void set_creation_time(uint64_t time) {
 		creation_time_ = time;
 	}
 
-	const T_data & model_count() const {
+	const mpz_class & model_count() const {
 		return model_count_;
 	}
-	void set_model_count(const T_data &rn) {
+	void set_model_count(const mpz_class &rn) {
 		model_count_ = rn;
-	}
-
-	NodeIndex get_DTNode() const {
-		return node_;
-	}
-	void set_DTNode(NodeIndex node) {
-		node_ = node;
 	}
 
 	unsigned hashkey() {
@@ -433,8 +368,7 @@ public:
 
 };
 
-template <class T_data>
-class CachedComponent: public PackedComponent<T_data> {
+class CachedComponent: public PackedComponent {
 
 	// the position where this
 	// component is stored in the component stack
@@ -451,29 +385,24 @@ class CachedComponent: public PackedComponent<T_data> {
 	PendingComponentKey pending_key_;
 	CompactComponentKey compact_key_;
 	vector<RowTemplateID> template_refs_;
+	bool cache_eligible_ = true;
+	// Zero means traversal-only/pending; age starts when a value is published.
+	uint64_t stored_sequence_ = 0;
 
 public:
 	CachedComponent() {
 	}
+	bool cacheEligible() const { return cache_eligible_; }
+	void setCacheEligible(bool eligible) { cache_eligible_ = eligible; }
+	uint64_t storedSequence() const { return stored_sequence_; }
+	void setStoredSequence(uint64_t sequence) { stored_sequence_ = sequence; }
 
-	CachedComponent(Component &comp, const T_data &model_count, unsigned long time, NodeIndex node) :
-		PackedComponent<T_data>(comp, model_count, time, node) {
+	CachedComponent(Component &comp, ComponentManager & manager, const vec<lbool>& assigns) :
+		PackedComponent(comp, manager, assigns) {
 	}
 
-	CachedComponent(Component &comp) :
-		PackedComponent<T_data>(comp) {
-	}
-
-	CachedComponent(Component &comp, const T_data &model_count, unsigned long time, NodeIndex node, ComponentManager<T_data> & manager, const vec<lbool>& assigns) :
-		PackedComponent<T_data>(comp, model_count, time, node, manager, assigns) {
-	}
-
-	CachedComponent(Component &comp, ComponentManager<T_data> & manager, const vec<lbool>& assigns) :
-		PackedComponent<T_data>(comp, manager, assigns) {
-	}
-
-	CachedComponent(Component &comp, ComponentManager<T_data> & manager) :
-		PackedComponent<T_data>(comp, manager) {
+	CachedComponent(Component &comp, ComponentManager & manager) :
+		PackedComponent(comp, manager) {
 	}
 
 	// a cache entry is deletable
@@ -497,17 +426,17 @@ public:
 		// we should make sure that this component is not present in the component stack anymore!
 		assert(component_stack_id_ == 0);
 		if (this->data_)
-			delete this->data_;
+			free(this->data_);
 		this->data_ = nullptr;
+		this->allocated_words_ = 0;
 	}
 	unsigned long SizeInBytes() const {
 		return sizeof(CachedComponent)
-				+ PackedComponent<T_data>::data_size() * sizeof(unsigned)
+				+ PackedComponent::data_size() * sizeof(unsigned)
 				+ pending_key_.sizeInBytes()
 				+ compact_key_.bytes.capacity()
 				+ template_refs_.capacity() * sizeof(RowTemplateID)
-				+ sizeof(T_data);
-				// ToDo: How to estimate the actual data size of mpz_class/mpfr::mpreal
+				+ valueBytes(this->model_count_);
 	}
 
 	void set_father(CacheEntryID f) {
@@ -551,45 +480,53 @@ public:
 	bool hasCompactKey() const { return !compact_key_.bytes.empty(); }
 	vector<RowTemplateID>& templateRefs() { return template_refs_; }
 	const vector<RowTemplateID>& templateRefs() const { return template_refs_; }
+
+private:
+	static uint64_t valueBytes(const mpz_class& value) {
+		return static_cast<uint64_t>(value.get_mpz_t()->_mp_alloc) * sizeof(mp_limb_t);
+	}
 };
 
-template <class T_data> class ComponentCache;
 
-template <class T_data>
 class CacheBucket: protected vector<CacheEntryID> {
-	friend class ComponentCache<T_data>;
+	friend class ComponentCache;
 
 public:
 
 	using vector<CacheEntryID>::size;
 
 	unsigned long getBytesMemoryUsage() {
-		return sizeof(CacheBucket) + size() * sizeof(CacheEntryID);
+		return sizeof(CacheBucket) + this->capacity() * sizeof(CacheEntryID);
 	}
 };
 
-template <class T_data>
 class ComponentCache {
-	vector<CachedComponent<T_data> *> entry_base_;
+	vector<CachedComponent *> entry_base_;
 	vector<CacheEntryID> free_entry_base_slots_;
 
 	// the actual hash table
 	// by means of which the cache is accessed
-	vector<CacheBucket<T_data> *> table_;
+	vector<CacheBucket *> table_;
 
 	//	  SolverConfiguration &config_;
 	//	  DataAndStatistics &statistics_;
 
 	unsigned long num_occupied_buckets_ = 0;
-	unsigned long my_time_ = 0;
+	uint64_t my_time_ = 0;
 	CacheMode mode_ = CacheMode::LEGACY;
 	bool single_sort_ = true;
 	bool profile_keys_ = false;
+	uint64_t max_cells_ = 0;
+	uint64_t admission_skips_ = 0;
+	uint64_t max_age_inserts_ = 51200;
+	uint64_t insertion_sequence_ = 0;
+	uint64_t lazy_evictions_ = 0;
 	RowTemplatePool templates_;
 
 public:
 	void init(int cachesize, CacheMode mode, bool single_sort = true,
-			bool profile_keys = false);
+			bool profile_keys = false, uint64_t max_cells = 0,
+			uint64_t max_age_inserts = 51200);
 	bool bypass() const { return mode_ == CacheMode::BYPASS; }
 	bool residual() const { return mode_ == CacheMode::RESIDUAL; }
 	bool legacy() const { return mode_ == CacheMode::LEGACY; }
@@ -614,7 +551,7 @@ public:
 
 	~ComponentCache();
 
-	CachedComponent<T_data> &entry(CacheEntryID id) {
+	CachedComponent &entry(CacheEntryID id) {
 		assert(entry_base_.size() > id);
 		assert(entry_base_[id] != nullptr);
 		return *entry_base_[id];
@@ -630,18 +567,18 @@ public:
 	// returns the id of the entry created
 	// stores in the entry the position of
 	// comp which is a part of the component stack
-	CacheEntryID createEntryFor(Component &comp, unsigned stack_id, ComponentManager<T_data> & manager);
-	CacheEntryID createEntryFor(Component &comp, unsigned stack_id, ComponentManager<T_data> & manager, const vec<lbool>& assigns);
+	CacheEntryID createEntryFor(Component &comp, unsigned stack_id, ComponentManager & manager);
+	CacheEntryID createEntryFor(Component &comp, unsigned stack_id, ComponentManager & manager, const vec<lbool>& assigns);
 
 	// unchecked erase of an entry from entry_base_
-	void eraseEntry(CacheEntryID id);
+	void eraseEntry(CacheEntryID id, bool reclaim_templates = true);
 
 	// store the number in model_count as the model count of CacheEntryID id
-	inline void storeValueOf(CacheEntryID id, const T_data &model_count, NodeIndex node=UNDEF_NODE);
+	void storeValueOf(CacheEntryID id, const mpz_class &model_count);
 
 	// check if the cache contains the modelcount of comp
 	// if so, return true and out_model_count contains that model count
-	bool requestValueOf(Component &comp, T_data &out_model_count, NodeIndex &node);
+	bool requestValueOf(Component &comp, mpz_class &out_model_count);
 
 	bool deleteEntries();
 	void deleteallentries();
@@ -650,11 +587,15 @@ public:
 	// inline void test_descendantstree_consistency();
 
 	// --- Added by k-hasimt --- BEGIN
-	inline void cleanAllDescendantsOf(CacheEntryID id, int num_comps);
+	void cleanAllDescendantsOf(CacheEntryID id, int num_comps);
 
 	void printStats() const {
 		const char* name = bypass() ? "bypass" : (residual() ? "residual" : "legacy");
 		printf("c o Cache mode            = %s\n", name);
+		printf("c o Cache max cells       = %" PRIu64 "\n", max_cells_);
+		printf("c o Cache admission skip  = %" PRIu64 "\n", admission_skips_);
+		printf("c o Cache age inserts     = %" PRIu64 "\n", max_age_inserts_);
+		printf("c o Cache lazy evict      = %" PRIu64 "\n", lazy_evictions_);
 		if (residual()) {
 			printf("c o Cache key order       = %s\n", single_sort_ ? "single-sort" : "two-sort");
 			printf("c o Cache key profiling   = %s\n", profile_keys_ ? "on" : "off");
@@ -681,6 +622,15 @@ public:
 		printf("Peak number of cache entries: %" PRIu64 "\n", peak_live_entries_);
 	}
 	uint64_t templateReferences() const { return templates_.references(); }
+	uint64_t memoryUsageBytes() const { return cache_bytes_memory_usage_; }
+	uint64_t insertionSequence() const { return insertion_sequence_; }
+	uint64_t lazyEvictions() const { return lazy_evictions_; }
+	size_t bucketCount() const { return table_.size(); }
+	// Diagnostic only; normal cache operations maintain the total incrementally.
+	bool checkMemoryAccounting() {
+		const uint64_t incremental = cache_bytes_memory_usage_;
+		return recompute_bytes_memory_usage() == incremental && templates_.checkMemoryAccounting();
+	}
 	// --- Added by k-hasimt --- END
 
 private:
@@ -707,7 +657,13 @@ private:
 	PendingComponentKey pendingKey(const ReferenceKey& key) const;
 	bool compactKey(const PendingComponentKey& pending, bool acquire,
 			CompactComponentKey& compact, vector<RowTemplateID>& references);
-	void releaseTemplates(CachedComponent<T_data>& component);
+	void releaseTemplates(CachedComponent& component);
+	void reclaimTemplates(bool all);
+	bool staleEntry(CacheEntryID id) const;
+	void cleanStalePrefix(unsigned bucket, size_t count);
+	void clearStorage();
+	CacheEntryID createEntry(Component& comp, unsigned stack_id,
+			ComponentManager& manager, const vec<lbool>* assigns);
 
 	// removes the entry id from the hash table
 	// but not from the entry base
@@ -724,10 +680,11 @@ private:
 		return ofs % table_.size();
 	}
 
-	CacheBucket<T_data> &at(unsigned int ofs) {
+	CacheBucket &at(unsigned int ofs) {
 		if (table_[ofs] == NULL) {
 			num_occupied_buckets_++;
-			table_[ofs] = new CacheBucket<T_data>();
+			table_[ofs] = new CacheBucket();
+			cache_bytes_memory_usage_ += table_[ofs]->getBytesMemoryUsage();
 		}
 		return *table_[ofs];
 	}
@@ -737,15 +694,12 @@ private:
 	}
 };
 
-template <class T_data>
 class ComponentManager {
 	enum scStateT {
 		SC_NOT_CANDIDATE, SC_CANDIDATE, SC_SEEN, SC_DONE
 	};
 
 	//
-	ClauseAllocator ca_;
-	vec<CRef> clauses_;
 	vec<uint32_t> occlists_;
 	vec<int> occ_pool_;
 
@@ -756,15 +710,13 @@ class ComponentManager {
 
 	// double cur_max_frequency_;
 
-	int npvars_;
 	uint64_t components;
 	uint64_t num_try_split;
 
-	vector<Decision<T_data>> dl_;
+	vector<Decision> dl_;
 	vector<Component*> comp_stack_;
 
-	ComponentCache<T_data> cache_;
-	DTNodeManager nodeMgr;
+	ComponentCache cache_;
 
 	ConfigComponentManager config;
 	HeuristicEngine heuristic_;
@@ -779,6 +731,12 @@ class ComponentManager {
 	unordered_map<RowVersionID, ComponentBind> row_binds_;
 	vector<ComponentBind> clid_binds_;
 	const SimpRows* simp_rows_ = nullptr;
+	HeuristicView buildHeuristicScope(const vec<lbool>& assigns, bool root);
+	void fillHeuristicRows(HeuristicView& view, const vec<lbool>& assigns, bool numeric);
+	bool usesHeuristicPath() const {
+		return isPersistentHeuristic(heuristic_.kind()) || heuristic_.kind() == BranchHeuristic::SHP ||
+				(config.heuristicPool && config.vcisPoolSize > 1 && dynamicVCISPersistent(config.dynamicVCIS));
+	}
 	// vector<int> slacks_;
 	vec<unsigned> bits_of_weights_;
 	vector<int> gaps_;
@@ -786,7 +744,7 @@ class ComponentManager {
 
 public:
 	ComponentManager() :
-		npvars_(0), components(0), num_try_split(0) {
+		components(0), num_try_split(0) {
 			// added from roundingsat
 			pbca_.capacity(1024 * 1024);  // 4MB
 	}
@@ -801,12 +759,10 @@ public:
 
 	void setConfig(ConfigComponentManager cfg) {
 		this->config = cfg;
-		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed);
+		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed, cfg.heuristicPool);
 	}
-	void init(int nvars, int npvars, const vec<CRef>& sclauses, const ClauseAllocator& sca);
 
-	// overloading for pb
-	void init(int nvars, int npvars, const vector<rs::CRef>& sconstraints,
+	void init(int nvars, const vector<rs::CRef>& sconstraints,
 			const rs::ConstraintAllocator& sca, const vector<RowInfo>& rows,
 			const SimpRows* simp_rows = nullptr);
 	bool hasRowBind(RowVersionID version) const;
@@ -816,9 +772,7 @@ public:
 	const int* rowOccurrences(Var variable) const {
 		if (variable < 0 || variable >= occlists_.size())
 			throw std::out_of_range("invalid occurrence variable");
-		uint32_t offset = occlists_[variable];
-		while (occ_pool_[offset] != var_Undef) ++offset;
-		return &occ_pool_[offset + 1];
+		return &occ_pool_[occlists_[variable]];
 	}
 	bool validRowBind(RowVersionID version, uint64_t solver_id) const;
 	// Canonical by default. Unsorted records are only a transient snapshot for
@@ -826,9 +780,8 @@ public:
 	ReferenceKey referenceKey(Component& component, const vec<lbool>& assigns,
 			bool sort_records = true) const;
 
-	int splitComponent(const vec<lbool>& assigns, const vec<T_data>& lit_weight = {});
+	int splitComponent(const vec<lbool>& assigns);
 
-	Var pickBranchVar(const vec<double>& activity, const vec<double>& exscore);
 
 	// overloading for pb
 	Glucose::Var pickBranchVar(const vector<rs::ActValV>& activity, const vec<double>& exscore);
@@ -847,33 +800,18 @@ public:
 	}
 
 	// Decision Stack
-	Decision<T_data>& topDecision() {
+	Decision& topDecision() {
 		return dl_.back();
 	}
-	Decision<T_data>& prevDecision() {
+	Decision& prevDecision() {
 		return *(dl_.end() - 2);
 	}
 	void pushDecision(int trailp) {
-		dl_.push_back(Decision<T_data>(trailp, comp_stack_.size() - 1));
-		dl_.back().heuristic_seed = topComponent().heuristic_child;
+		dl_.push_back(Decision(trailp, comp_stack_.size() - 1));
+		if (usesHeuristicPath()) dl_.back().heuristic_seed = topComponent().heuristic_child;
 	}
 	void popDecision() {
 		dl_.pop_back();
-	}
-
-	void setDecCand() {
-		vector<unsigned>& dec_cands = dl_.back().dec_cands;
-		dec_cands.resize(npvars_+1);
-		dec_cands[npvars_]++;
-
-		Component& c = topComponent();
-		int p;
-		for(p=0; isPVar(c[p]) && c[p] != var_Undef; p++) {
-			dec_cands[c[p]] = dec_cands[npvars_];
-		}
-	}
-	bool isDecCand(Var x) {
-		return dl_.back().dec_cands[x] == dl_.back().dec_cands[npvars_];
 	}
 
 	// Component Stack
@@ -888,13 +826,13 @@ public:
 		dl_.back().nextSplitComp();
 	}
 
-	ComponentCache<T_data> &cache() {
+	ComponentCache &cache() {
 		return cache_;
 	}
 
-	void cacheModelCountOf(unsigned stack_comp_id, const T_data &value, NodeIndex node) {
+	void cacheModelCountOf(unsigned stack_comp_id, const mpz_class &value) {
 		//if (config_.perform_component_caching && (config_.perform_component_caching_in_sat || !isNotCounting()))
-		cache_.storeValueOf(stack_comp_id, value, node);
+		cache_.storeValueOf(stack_comp_id, value);
 	}
 	void removeCachePollutions();
 	void eraseComponentStackID() {
@@ -904,9 +842,6 @@ public:
 
 	void backjumpTo(int level) {
 		while (dl_.size() > (unsigned) level + 1) {
-			if(config.ddnnf)
-				for(auto i : {0,1})
-					nodeMgr.deleteNodes(dl_.back().getBranchNodeIdx(i));
 			popDecision();
 		}
 		while (comp_stack_.size() > dl_.back().baseComp() + 1)
@@ -915,9 +850,13 @@ public:
 	}
 
 	// Debug
-	void printDimacs(const vec<CRef>& clauses, const ClauseAllocator& ca, const vec<lbool>& assign);
 
 	void printStats() const {
+		if (config.dynamicVCIS != DynamicVCISMode::Off || config.heuristic != BranchHeuristic::Legacy) {
+			const auto& hs = heuristic_.stats();
+			printf("c o Heuristic pool        = %s\n", usesHeuristicPath() && heuristic_.kind() != BranchHeuristic::SHP ? "on" : "off");
+			printf("c o Heuristic row views   = %" PRIu64 ", numeric %" PRIu64 "\n", hs.row_views, hs.numeric_views);
+		}
 		if (config.dynamicVCIS != DynamicVCISMode::Off) {
 			printf("c o Dynamic VCIS           = %s\n", dynamicVCISName(config.dynamicVCIS));
 			printf("c o Dynamic VCIS view time = %.6f s\n", heuristic_.stats().view_seconds);
@@ -957,16 +896,6 @@ public:
 		printf("c o activity:%lf, var_freq:%lf\n", activity, var_frequency_[v]);
 	}
 
-	void setRoot(NodeIndex node) { nodeMgr.setRoot(node); }
-	void setDecisionNode(Lit l);
-	void addNode(NodeIndex node) { addNode(node, dl_.back().getNodeIdx()); }
-	void addNode(NodeIndex node, NodeIndex to);
-	void addLitNode(Lit l) { addNode(nodeMgr.Literal(l)); }
-	NodeIndex makeBranchNode(Var x);
-	void removeChildComponentNodes();
-	DTNodeManager& NodeManager() { return nodeMgr; }
-	const DTNodeManager& NodeManagerConst() const { return nodeMgr; }
-
 	rs::CRef constraints(ClID i) {
 		return constraints_[i];
 	}
@@ -983,10 +912,6 @@ public:
 		return gaps_[i];
 	}
 protected:
-	bool isPVar(Var v) {
-		return v < npvars_;
-	}
-
 	double scoreOf(Var v, double activity) {
 		return var_frequency_[v];
 	}
@@ -994,10 +919,6 @@ protected:
 	lbool value(Var x, const vec<lbool>& assigns) const {
 		return assigns[x];
 	}	// The current value of a variable.
-
-	lbool value(Lit p, const vec<lbool>& assigns) const {
-		return assigns[var(p)] ^ sign(p);
-	}    // The current value of a literal.
 
 	void initComponentStack(int nvars, int ncls);
 	void initDecisionStack();
@@ -1008,429 +929,6 @@ protected:
 			vector<pair<rs::Lit, rs::BigCoef>>& terms, rs::BigVal& degree) const;
 };
 
-template <class T_data>
-bool PackedComponent<T_data>::equals(const PackedComponent<T_data> &comp) const {
-	if (clauses_ofs_ != comp.clauses_ofs_)
-		return false;
-
-	unsigned* p = data_;
-	unsigned* r = comp.data_;
-	while ((*p || *(p + 1)) && *p == *r) {		// modified by k-hasimt. One more 0 is added in the end of a packed component.
-		p++;
-		r++;
-	}
-	return *p == *r && *(p + 1) == *(r + 1);
-}
-
-template <class T_data>
-PackedComponent<T_data>::PackedComponent(Component &rComp, ComponentManager<T_data> & manager) {
-	int max_diff = 0;
-	Var v1, v2;
-	ClID c1, c2;
-	int i, j;
-	int s;
-
-	// Calculate the length of bits (*1) to represent difference of ids of adjacent vars
-	v2 = rComp[0];
-	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
-		int diff = v1 - v2;
-		if (diff > max_diff)
-			max_diff = diff;
-		v2 = v1;
-	}
-	unsigned bits_per_var_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
-	if (bits_per_var_diff == 0)
-		bits_per_var_diff = 1;
-	assert(bits_per_var_diff != 0);
-	assert((bits_per_var_diff & 31) != 0);
-	assert(bits_per_var_diff <= _bits_per_variable);
-
-	// Calculate the length of bits (*2) to represent difference of ids of adjacent clauses
-	max_diff = 1;
-	unsigned bits_per_clause_diff = 0;
-	if (rComp.nlongCls()) {
-		i = rComp.nVars() + 1;
-		c2 = rComp[i];
-		for (i++; (c1 = rComp[i]) != clid_Undef; i++) {
-			int diff = c1 - c2;
-			if (diff > max_diff)
-				max_diff = diff;
-			c2 = c1;
-		}
-		bits_per_clause_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
-	}
-	assert(bits_per_clause_diff <= _bits_per_clause);
-
-	// data_ : a bit sequence, packed in unsigned(32bit) containers,
-	// [length (*1) (5bits)][First var id][diffseq...][0][length (*2)][1st clauseID][diffseq...][0][0] (rough sketch of content)
-	unsigned data_size = _bits_per_variable + 5 + _bits_per_clause + 5
-			+ (rComp.nVars() - 1) * bits_per_var_diff
-			+ (rComp.nlongCls() - 1) * bits_per_clause_diff;
-	if (rComp.nlongCls()) {
-		i = rComp.nVars() + 1;
-		ClID c = rComp[i];
-		data_size += manager.nBitsOfWeight(c);
-		for (i++; (c = rComp[i]) != clid_Undef; i++) {
-			data_size += manager.nBitsOfWeight(c);
-		}
-	}
-	data_size = data_size / _bitsPerBlock + 4;
-
-	unsigned * p = data_ = (unsigned*) malloc(sizeof(unsigned) * data_size);
-	if(p == NULL)
-		throw OutOfMemoryException();
-
-	unsigned int bitpos;
-
-	*p = bits_per_var_diff;
-	bitpos = 5;
-	*p |= rComp[0] << bitpos;
-	bitpos += _bits_per_variable;
-
-	unsigned hashkey_vars = rComp[0];
-
-	v2 = rComp[0];
-	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
-		*p |= ((unsigned) (v1 - v2)) << bitpos;
-		bitpos += bits_per_var_diff;
-		hashkey_vars = hashkey_vars * 3 + (v1 - v2);
-		if (bitpos >= _bitsPerBlock) {
-			bitpos -= _bitsPerBlock;
-			*(++p) = ((v1 - v2) >> (bits_per_var_diff - bitpos));
-		}
-		v2 = v1;
-	}
-	if (bitpos > 0)
-		p++;
-
-	clauses_ofs_ = p - data_; // starting the clause part
-
-	unsigned hashkey_clauses = 0;
-	if (rComp.nlongCls()) {
-		*p = bits_per_clause_diff;
-		bitpos = 5;
-
-		hashkey_clauses = rComp[rComp.nVars() + 1];
-		*p |= rComp[rComp.nVars() + 1] << bitpos;
-		bitpos += _bits_per_clause;
-
-		i = rComp.nVars() + 1;
-		c2 = rComp[i];
-		// s = manager.slack(c2) - 1;
-		s = manager.gap(c2) - 1;
-		int bits_of_weight = manager.nBitsOfWeight(c2);
-		if ( bits_of_weight > 0 ) {
-			*p |= ((unsigned) (s)) << bitpos;
-			bitpos += bits_of_weight;
-			hashkey_clauses = hashkey_clauses * 3 + s;
-			if (bitpos >= _bitsPerBlock) {
-				bitpos -= _bitsPerBlock;
-				*(++p) = (s >> (bits_of_weight - bitpos));
-			}
-		}
-
-		j = 0;
-		for (i++, j++; (c1 = rComp[i]) != clid_Undef; i++, j++) {
-			*p |= ((unsigned) (c1 - c2)) << (bitpos);
-			bitpos += bits_per_clause_diff;
-			hashkey_clauses = hashkey_clauses * 3 + (c1 - c2);
-			if (bitpos >= _bitsPerBlock) {
-				bitpos -= _bitsPerBlock;
-				*(++p) = ((c1 - c2) >> (bits_per_clause_diff - bitpos));
-			}
-			c2 = c1;
-			// s = manager.slack(c2) - 1;
-			s = manager.gap(c2) - 1;
-			bits_of_weight = manager.nBitsOfWeight(c1);
-			if ( bits_of_weight > 0 ) {
-				*p |= ((unsigned) (s)) << (bitpos);
-				bitpos += bits_of_weight;
-				hashkey_clauses = hashkey_clauses * 3 + s;
-				if (bitpos >= _bitsPerBlock) {
-					bitpos -= _bitsPerBlock;
-					*(++p) = (s >> (bits_of_weight - bitpos));
-				}
-			}
-		}
-		if (bitpos > 0)
-			p++;
-	}
-	*p = 0;
-	*(p + 1) = 0;	// added by k-hasimt
-	hashkey_ = hashkey_vars + (((unsigned long) hashkey_clauses) << 16);
-
-	node_ = UNDEF_NODE;
-}
-
-template <class T_data>
-PackedComponent<T_data>::PackedComponent(Component &rComp, ComponentManager<T_data> & manager, const vec<lbool>& assigns ) {
-	int max_diff = 0;
-	Var v1, v2;
-	ClID c1, c2;
-	int i, j;
-	int s;
-
-	// Calculate the length of bits (*1) to represent difference of ids of adjacent vars
-	v2 = rComp[0];
-	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
-		int diff = v1 - v2;
-		if (diff > max_diff)
-			max_diff = diff;
-		v2 = v1;
-	}
-	unsigned bits_per_var_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
-	if (bits_per_var_diff == 0)
-		bits_per_var_diff = 1;
-	assert(bits_per_var_diff != 0);
-	assert((bits_per_var_diff & 31) != 0);
-	assert(bits_per_var_diff <= _bits_per_variable);
-
-	// Calculate the length of bits (*2) to represent difference of ids of adjacent clauses
-	max_diff = 1;
-	unsigned bits_per_clause_diff = 0;
-	if (rComp.nlongCls()) {
-		i = rComp.nVars() + 1;
-		c2 = rComp[i];
-		for (i++; (c1 = rComp[i]) != clid_Undef; i++) {
-			int diff = c1 - c2;
-			if (diff > max_diff)
-				max_diff = diff;
-			c2 = c1;
-		}
-		bits_per_clause_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
-	}
-	assert(bits_per_clause_diff <= _bits_per_clause);
-
-	// data_ : a bit sequence, packed in unsigned(32bit) containers,
-	// [length (*1) (5bits)][First var id][diffseq...][0][length (*2)][1st clauseID][diffseq...][0][0] (rough sketch of content)
-	unsigned data_size = _bits_per_variable + 5 + _bits_per_clause + 5
-			+ (rComp.nVars() - 1) * bits_per_var_diff
-			+ (rComp.nlongCls() - 1) * bits_per_clause_diff;
-	if (rComp.nlongCls()) {
-		i = rComp.nVars() + 1;
-		ClID c = rComp[i];
-		data_size += manager.nBitsOfWeight(c);
-		for (i++; (c = rComp[i]) != clid_Undef; i++) {
-			data_size += manager.nBitsOfWeight(c);
-		}
-	}
-	data_size = data_size / _bitsPerBlock + 4;
-
-	unsigned * p = data_ = (unsigned*) malloc(sizeof(unsigned) * data_size);
-	if(p == NULL)
-		throw OutOfMemoryException();
-
-	unsigned int bitpos;
-
-	*p = bits_per_var_diff;
-	bitpos = 5;
-	*p |= rComp[0] << bitpos;
-	bitpos += _bits_per_variable;
-
-	unsigned hashkey_vars = rComp[0];
-
-	v2 = rComp[0];
-	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
-		*p |= ((unsigned) (v1 - v2)) << bitpos;
-		bitpos += bits_per_var_diff;
-		hashkey_vars = hashkey_vars * 3 + (v1 - v2);
-		if (bitpos >= _bitsPerBlock) {
-			bitpos -= _bitsPerBlock;
-			*(++p) = ((v1 - v2) >> (bits_per_var_diff - bitpos));
-		}
-		v2 = v1;
-	}
-	if (bitpos > 0)
-		p++;
-
-	clauses_ofs_ = p - data_; // starting the clause part
-
-	unsigned hashkey_clauses = 0;
-	if (rComp.nlongCls()) {
-		*p = bits_per_clause_diff;
-		bitpos = 5;
-
-		hashkey_clauses = rComp[rComp.nVars() + 1];
-		*p |= rComp[rComp.nVars() + 1] << bitpos;
-		bitpos += _bits_per_clause;
-
-		i = rComp.nVars() + 1;
-		c2 = rComp[i];
-		// s = manager.slack(assigns, c2) - 1;
-		s = manager.gap(assigns, c2) - 1;
-		int bits_of_weight = manager.nBitsOfWeight(c2);
-		if ( bits_of_weight > 0 ) {
-			*p |= ((unsigned) (s)) << bitpos;
-			bitpos += bits_of_weight;
-			hashkey_clauses = hashkey_clauses * 3 + s;
-			if (bitpos >= _bitsPerBlock) {
-				bitpos -= _bitsPerBlock;
-				*(++p) = (s >> (bits_of_weight - bitpos));
-			}
-		}
-
-		j = 0;
-		for (i++, j++; (c1 = rComp[i]) != clid_Undef; i++, j++) {
-			*p |= ((unsigned) (c1 - c2)) << (bitpos);
-			bitpos += bits_per_clause_diff;
-			hashkey_clauses = hashkey_clauses * 3 + (c1 - c2);
-			if (bitpos >= _bitsPerBlock) {
-				bitpos -= _bitsPerBlock;
-				*(++p) = ((c1 - c2) >> (bits_per_clause_diff - bitpos));
-			}
-			c2 = c1;
-			// s = manager.slack( assigns, c2) - 1;
-			s = manager.gap(assigns, c2) - 1;
-			bits_of_weight = manager.nBitsOfWeight(c1);
-			if ( bits_of_weight > 0 ) {
-				*p |= ((unsigned) (s)) << (bitpos);
-				bitpos += bits_of_weight;
-				hashkey_clauses = hashkey_clauses * 3 + s;
-				if (bitpos >= _bitsPerBlock) {
-					bitpos -= _bitsPerBlock;
-					*(++p) = (s >> (bits_of_weight - bitpos));
-				}
-			}
-		}
-		if (bitpos > 0)
-			p++;
-	}
-	*p = 0;
-	*(p + 1) = 0;	// added by k-hasimt
-	hashkey_ = hashkey_vars + (((unsigned long) hashkey_clauses) << 16);
-
-	node_ = UNDEF_NODE;
-}
-
-template <class T_data>
-void ComponentCache<T_data>::cleanPollutionsInvolving(CacheEntryID id) {
-	CacheEntryID father = entry(id).father();
-	if (entry(father).first_descendant() == id) {
-		entry(father).set_first_descendant(entry(id).next_sibling());
-	} else {
-		CacheEntryID act_sibl = entry(father).first_descendant();
-		while (act_sibl) {
-			CacheEntryID next_sibl = entry(act_sibl).next_sibling();
-			if (next_sibl == id) {
-				entry(act_sibl).set_next_sibling(
-						entry(next_sibl).next_sibling());
-				break;
-			}
-			act_sibl = next_sibl;
-		}
-	}
-	CacheEntryID next_child = entry(id).first_descendant();
-	entry(id).set_first_descendant(0);
-	while (next_child) {
-		CacheEntryID act_child = next_child;
-		next_child = entry(act_child).next_sibling();
-		cleanPollutionsInvolving(act_child);
-	}
-	removeFromHashTable(id);
-	eraseEntry(id);
-}
-
-template <class T_data>
-void ComponentCache<T_data>::removeFromHashTable(CacheEntryID id) {
-	if (residual() && !entry(id).hasCompactKey()) return;
-	unsigned int v = clip(residual()
-			? entry(id).compactKey().hash
-			: entry(id).hashkey());
-	if (isBucketAt(v))
-		for (auto it = table_[v]->begin(); it != table_[v]->end(); it++) {
-			if (*it == id) {
-				*it = table_[v]->back();
-				table_[v]->pop_back();
-				break;
-			}
-		}
-}
-
-template <class T_data>
-void ComponentCache<T_data>::removeFromDescendantsTree(CacheEntryID id) {
-	assert(hasEntry(id));
-	// we need a father for this all to work
-	assert(entry(id).father());
-	assert(hasEntry(entry(id).father()));
-
-
-	CacheEntryID father = entry(id).father();
-	if (entry(father).first_descendant() == id) {
-		entry(father).set_first_descendant(entry(id).next_sibling());
-	} else {
-		CacheEntryID act_sibl = entry(father).first_descendant();
-		while (act_sibl) {
-			CacheEntryID next_sibl = entry(act_sibl).next_sibling();
-			if (next_sibl == id) {
-				entry(act_sibl).set_next_sibling(
-						entry(next_sibl).next_sibling());
-				break;
-			}
-			act_sibl = next_sibl;
-		}
-	}
-
-	CacheEntryID act_child = entry(id).first_descendant();
-	while (act_child) {
-		CacheEntryID next_child = entry(act_child).next_sibling();
-		entry(act_child).set_father(father);
-		entry(act_child).set_next_sibling(entry(father).first_descendant());
-		entry(father).set_first_descendant(act_child);
-		act_child = next_child;
-	}
-}
-
-template <class T_data>
-void ComponentCache<T_data>::storeValueOf(CacheEntryID id, const T_data &model_count, NodeIndex node) {
-	if (bypass()) {
-		while (entry(id).first_descendant())
-			cleanPollutionsInvolving(entry(id).first_descendant());
-		return;
-	}
-	if (residual() && (!entry(id).hasPendingKey() ||
-			entry(id).hasCompactKey() || !entry(id).templateRefs().empty()))
-		throw logic_error("residual cache entry snapshot was already stored");
-	// when storing the new model count the size of the model count
-	// and hence that of the component will change
-	cache_bytes_memory_usage_ -= entry(id).SizeInBytes();
-
-	unsigned int bucket_id;
-	if (residual()) {
-		CompactComponentKey key;
-		vector<RowTemplateID> references;
-		if (!compactKey(entry(id).pendingKey(), true, key, references))
-			throw logic_error("could not intern a residual component key");
-		entry(id).setCompactKey(std::move(key));
-		entry(id).templateRefs() = std::move(references);
-		entry(id).clearPendingKey();
-		bucket_id = clip(entry(id).compactKey().hash);
-	} else {
-		bucket_id = clip(entry(id).hashkey());
-	}
-	CacheBucket<T_data> &bucket = at(bucket_id);
-
-	entry(id).set_model_count(model_count);
-	entry(id).set_creation_time(my_time_);
-	entry(id).set_DTNode(node);
-	bucket.push_back(id);
-	num_cache_inserts_++;
-	cache_bytes_memory_usage_ = recompute_bytes_memory_usage();
-}
-
-// --- Added by k-hasimt --- BEGIN
-template <class T_data>
-void ComponentCache<T_data>::cleanAllDescendantsOf(CacheEntryID id, int comps) {
-	CacheEntryID next_child = entry(id).first_descendant();
-	int remainings = comps;
-	while (next_child && remainings > 0) {
-		CacheEntryID act_child = next_child;
-		next_child = entry(act_child).next_sibling();
-		cleanPollutionsInvolving(act_child);
-		remainings--;
-	}
-	assert(remainings == 0);
-}
-// --- Added by k-hasimt --- END
 
 }
 

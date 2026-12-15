@@ -240,6 +240,16 @@ def main() -> int:
 
         check_model_set(
             root,
+            "unsaturated_helper_under_assignment",
+            "* #variable= 4 #constraint= 3\n"
+            "+5 x1 +3 x2 +2 x3 >= 5 ;\n"
+            "+5 x2 +3 x3 +2 x4 >= 5 ;\n+1 x4 >= 1 ;\n",
+            "* #variable= 4 #constraint= 3\n"
+            "+3 x1 +3 x2 +2 x3 >= 5 ;\n"
+            "+5 x2 +3 x3 +2 x4 >= 5 ;\n+1 x4 >= 1 ;\n",
+        )
+        check_model_set(
+            root,
             "common_literals",
             formulas["positive.opb"],
             "* #variable= 3 #constraint= 2\n"

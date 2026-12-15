@@ -76,16 +76,11 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 #include "utils/Output.h"
 
 #include <signal.h>
-#include <zlib.h>
 #include <gmpxx.h>
-#include <mpfr/mpreal.h>
 
 #include "utils/System.h"
-#include "utils/ParseUtils.h"
 #include "utils/Options.h"
-#include "core/Dimacs.h"
 #include "core/Config.h"
-#include "preprocessor/Preprocessor.h"
 #include "core/Counter.h"
 
 
@@ -129,40 +124,6 @@ static void SetSigAct() {
 	signal(SIGXCPU, SIGINT_exit);
 }
 //=================================================================================================
-static mpfr::mpreal Log10(const mpz_class& num) {
-  assert(num >= 0);
-  if (num == 0) {
-    return -std::numeric_limits<double>::infinity();
-  }
-  mpfr::mpreal num1(num.get_mpz_t());
-  return mpfr::log10(num1);
-}
-static void PrintLog10(const mpz_class& num) {
-  cout<<"c s log10-estimate "<<Log10(num)<<endl;
-}
-static void PrintLog10(const mpfr::mpreal& num) {
-  cout<<"c s log10-estimate "<<mpfr::log10(num)<<endl;
-}
-static const char* modeName(Mode mode) {
-    switch(mode) {
-    case MC: return "mc";
-    case WMC: return "wmc";
-    case PMC: return "pmc";
-    case WPMC: return "wpmc";
-    }
-    return "unknown";
-}
-
-static const char* resultLabel(Mode mode) {
-    switch(mode) {
-    case MC: return "Number of solutions";
-    case WMC: return "Weighted model count";
-    case PMC: return "Number of projected solutions";
-    case WPMC: return "Weighted projected model count";
-    }
-    return "Count";
-}
-
 static double peakRSSMegabytes() {
     struct rusage usage;
     if(getrusage(RUSAGE_SELF, &usage) != 0) return -1;
@@ -173,97 +134,31 @@ static double peakRSSMegabytes() {
 #endif
 }
 
-static void printMode(Mode mode) {
-	switch(mode) {
-	case MC:	printf("c s type mc\n");break;
-	case WMC:	printf("c s type wmc\n");break;
-	case PMC:	printf("c s type pmc\n");break;
-	case WPMC:	printf("c s type wpmc\n");break;
-	}
-}
-static void printResult(bool sat, Mode mode, const mpz_class& result) {
-    if(!detailedOutput()) {
-        cout << "Status: " << (sat ? "SATISFIABLE" : "UNSATISFIABLE") << '\n';
-        if(outputVerbosity == 0) cout << "Counting mode: " << modeName(mode) << '\n';
-        cout << resultLabel(mode) << ": " << (sat ? result : mpz_class(0)) << '\n';
-        return;
-    }
-
-	printf("s %s\n", sat ? "SATISFIABLE" : "UNSATISFIABLE");
-	printMode(mode);
-	if(!sat) {
-		printf("c s exact arb int 0\n");
-		printf("c s log10-estimate -inf\n");
+static void printResult(bool sat, const mpz_class& result) {
+	const char* status = sat ? "SATISFIABLE" : "UNSATISFIABLE";
+	const mpz_class count = sat ? result : mpz_class(0);
+	if (detailedOutput()) {
+		cout << "s " << status << "\nc s type mc\nc s exact arb int " << count << '\n';
 	} else {
-		cout << "c s exact arb int " << result << endl;
-		cout.precision(15);
-		PrintLog10(result);
-	}
-}
-static void printResult(bool sat, Mode mode, const mpfr::mpreal& result) {
-    if(!detailedOutput()) {
-        const auto saved_precision = cout.precision();
-        cout.precision(mpfr::bits2digits(mpfr::mpreal::get_default_prec()));
-        cout << "Status: " << (sat ? "SATISFIABLE" : "UNSATISFIABLE") << '\n';
-        if(outputVerbosity == 0) cout << "Counting mode: " << modeName(mode) << '\n';
-        cout << resultLabel(mode) << ": " << (sat ? result : mpfr::mpreal(0)) << '\n';
-        cout.precision(saved_precision);
-        return;
-    }
-
-	printf("s %s\n", sat ? "SATISFIABLE" : "UNSATISFIABLE");
-	printMode(mode);
-	if(!sat) {
-		printf("c s exact double prec-sci 0\n");
-		printf("c s log10-estimate -inf\n");
-	} else {
-		int precision = mpfr::bits2digits(mpfr::mpreal::get_default_prec());
-		cout.precision(precision);
-		if(precision > 15) {
-			cout << "c o precision " << precision << endl;
-			cout << "c s exact double prec-sci " <<  result << endl;
-		} else {
-			cout << "c s exact double prec-sci " <<  result << endl;
-		}
-		cout.precision(15);
-		PrintLog10(result);
-	}
-}
-
-
-template <class T_data>
-static void doDNNF(PBcounter<T_data>& S) {
-#ifdef DEBUG
-    if(detailedOutput()) {
-	printf("c o Elapsed time %.2f s\nc o\n", cpuTime()); fflush(stdout);
-	cout << "c o Model counting from d-DNNF" << endl;
-	T_data result = S.mcDDNNF();
-
-	// For Debug.
-	printResult(S.sat, S.config.mode, result);
-    }
-#endif
-	if(S.config.nnf_outfile != "NULL") {
-		if(detailedOutput()) { printf("c o Elapsed time %.2f s\nc o\n", cpuTime()); fflush(stdout); }
-		S.writeNNF();
+		cout << "Status: " << status << '\n';
+		if (outputVerbosity == 0) cout << "Counting mode: mc\n";
+		cout << "Number of solutions: " << count << '\n';
 	}
 }
 
 //=================================================================================================
 // Main:
-template <class T_data>
-void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration& options,
+void main_pbmc(PBcounter& S, const string& filename, const Configuration& options,
                std::chrono::steady_clock::time_point start)
 {
 	// Loading input
-	bool infeasible_or_error = false;
+	bool solved_at_root = false;
 	if (filename.empty()) {
 		fprintf(stderr, "Error: no input filename. Use '--help' for help.\n");
 		exit((1));
 	}
 	else {
 		if(detailedOutput()) cout << "c o Reading from the file " << filename << " ..." << endl;
-		// interrupting the parsing here to use PBInstance to load and renumber before passing to rs::solver parse
 		std::ifstream inStream(filename);
 		if (inStream) {
 			S.load(inStream);
@@ -273,29 +168,20 @@ void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration
 			std::cerr << "Cannot open file:" << filename << std::endl;
 			exit(1);
 		}
-		infeasible_or_error = S.pbins.unsat;
-		S.pbins.renumberVar(); // renumbering variables in constraints to put projection set variables first.
-		S.pbins.makeRenumberedCoeffPositive(); // making all coefficients positive
-		
-		bool preprocess = true; // temp flag, to integrate into options
-		if (preprocess) {
-			S.pbins.simplifyRenumberedConstraint(); // preprocessing
-			if (S.pbins.inferredUnsat) {
-				infeasible_or_error = true;
-			}
-		}
+		S.pbins.prepareRows();
+		S.pbins.preprocessRows();
 		S.pbins.computeVarCoeffScore(S.config.coef_tdscore, S.alternativeCoeffScore);
 
-		if (!infeasible_or_error) {
+		solved_at_root = S.pbins.unsat || S.pbins.inferredUnsat;
+		if (!solved_at_root) {
 			if (S.pbins.vars == 0) {
 				S.sat = true;
 				S.npmodels = 1;
-				infeasible_or_error = true;
+				solved_at_root = true;
 			} else {
 				S.setNbVars(S.pbins.vars, true);
-				S.copyPBInsNPVar();
 				S.copyPBInsPhase();
-				infeasible_or_error = !S.addRows();
+				solved_at_root = !S.addRows();
 			}
 		}
 	}
@@ -305,11 +191,14 @@ void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration
         printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
     }
     if(S.config.verbosity == 1) {
-        cerr << "[INFO] Counting mode: " << modeName(S.config.mode) << '\n';
+        cerr << "[INFO] Counting mode: mc\n";
         cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic);
         if(options.cm.heuristic != BranchHeuristic::Legacy)
             cerr << " (seed=" << options.cm.heuristicSeed
                  << ", fallback=" << (options.cm.heuristicFallbackDom ? "dom" : "legacy") << ")";
+        if(isPersistentHeuristic(options.cm.heuristic) || dynamicVCISPersistent(options.cm.dynamicVCIS))
+            cerr << "; candidate pool=" << (options.cm.heuristicPool &&
+                (!dynamicVCISPersistent(options.cm.dynamicVCIS) || options.cm.vcisPoolSize > 1) ? "on" : "off");
         cerr << "; legacy vs=" << options.cm.varSelectionHueristics
              << ", VCIS=" << (S.config.dynamicVCIS != DynamicVCISMode::Off
                  ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "on" : "off"))
@@ -320,19 +209,21 @@ void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration
             cerr << "[INFO] External variable scores: " << S.config.vs_infile << '\n';
         cerr << "[INFO] Simplification: " << (S.config.simplify() ? "enabled" : "disabled")
              << " (LP backend: " << S.lpBackendName() << ")\n";
-        if(S.config.mode == MC && !S.config.ddnnf)
-            cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
+        cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
         const char* cache = options.cm.cacheMode == CacheMode::RESIDUAL ? "residual" :
                             (options.cm.cacheMode == CacheMode::BYPASS ? "bypass" : "legacy");
         cerr << "[INFO] Cache mode: " << cache << " (limit " << options.cm.cachesize << " MB)";
+        if(options.cm.cacheMaxCells != 0)
+            cerr << "; admission N*M<=" << options.cm.cacheMaxCells;
+        if(options.cm.cacheMode != CacheMode::BYPASS)
+            cerr << "; lazy age=" << options.cm.cacheMaxAgeInserts;
         if(options.cm.cacheMode == CacheMode::RESIDUAL)
             cerr << "; key order="
                  << (options.cm.cacheKeySingleSort ? "single-sort" : "two-sort");
         cerr << '\n';
     }
-    const bool done = infeasible_or_error;
     bool success = true;
-    if(done) {
+    if(solved_at_root) {
         if(S.config.verbosity == 1) cerr << "[INFO] Tree decomposition: " << S.td_status << '\n';
         if(detailedOutput()) printf("c o Solved by simplification.\n");
     } else {
@@ -357,9 +248,8 @@ void main_pbmc(PBcounter<T_data>& S, const string& filename, const Configuration
         printf("*************************************\n");
         cout << "Input constraints: " << filename << '\n';
     }
-    if(success) printResult(S.sat, S.config.mode, S.getMC());
+    if(success) printResult(S.sat, S.getMC());
     else printf(detailedOutput() ? "s UNKNOWN\n" : "Status: UNKNOWN\n");
-    if(success && S.config.ddnnf) doDNNF(S);
     if(S.config.verbosity == 1) {
         S.printSummaryStats(wall_seconds);
         printf("Run time (s): %.6f\n", wall_seconds);
@@ -383,7 +273,6 @@ int main(int argc, char** argv)
 		const auto start = std::chrono::steady_clock::now();
 
 		setUsageHelp("Usage: %s [options] <input-file>\n");
-		// setUsageHelp("c USAGE: %s [options] <input-file> <result-output-file>\n\n  where input may be either in plain or gzipped DIMACS.\n");
 
 #if defined(__linux__)
 		fpu_control_t oldcw, newcw;
@@ -405,21 +294,9 @@ int main(int argc, char** argv)
         if(detailedOutput()) printf("c o FPU precision set to double for repeatability.\n");
 #endif
 		string filename = (argc == 1) ? "" : argv[1];
-		if(!config.cntr.ablation.empty() &&
-				(config.cntr.mode != MC || config.cntr.ddnnf)) {
-			std::cerr << "Error: -ablation currently supports only exact MC "
-					<< "(-mode=0 with -no-ddnnf)." << std::endl;
-			return 2;
-		}
 
 		if(detailedOutput()) {
 			printf("c o "GPMC_VERSION"\n");
-			switch(config.cntr.mode) {
-			  case MC:		printf("c o Mode: Model Counting\n"); break;
-			  case WMC:	printf("c o Mode: Weighted Model Counting\n"); break;
-			  case PMC:	printf("c o Mode: Projected Model Counting\n"); break;
-			  case WPMC:	printf("c o Mode: Weighted Projected Model Counting\n"); break;
-			}
 			fflush(stdout);
 		}
 
@@ -448,18 +325,9 @@ int main(int argc, char** argv)
 					printf("c o WARNING! Could not set resource limit: Virtual memory.\n");
 			} }
 
-		if(config.cntr.mode == MC || config.cntr.mode == PMC || config.cntr.natw) {
-			PBcounter<mpz_class> S(config);
-			S.init();
-			main_pbmc(S, filename, config, start);
-		} else {
-			if(config.cntr.precision > 15)
-				mpfr::mpreal::set_default_prec(mpfr::digits2bits(config.cntr.precision));
-
-			PBcounter<mpfr::mpreal> S(config);
-			S.init();
-			main_pbmc(S, filename, config, start);
-		}
+		PBcounter counter(config);
+		counter.init();
+		main_pbmc(counter, filename, config, start);
 
 		fflush(stdout);
 		exit(0);

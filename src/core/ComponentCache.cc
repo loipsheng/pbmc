@@ -8,8 +8,8 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
+#include <memory>
 #include <gmpxx.h>
-#include "mpfr/mpreal.h"
 #include "core/Component.h"
 #include "utils/Output.h"
 
@@ -132,19 +132,30 @@ RowTemplateID RowTemplatePool::acquire(const ReferenceKey& key) {
 		reuses_++;
 		if (entry.references == 0) {
 			wakes_++;
-			entry.queued = false;
 		}
 		entry.references++;
+		++references_;
 		return id;
 	}
 
-	id = entries_.size();
-	entries_.emplace_back();
-	Entry& entry = entries_.back();
+	if (free_head_ != 0) {
+		id = free_head_;
+		free_head_ = entries_[id].next;
+		entries_[id].next = 0;
+	} else {
+		id = entries_.size();
+		entries_.emplace_back();
+	}
+	Entry& entry = entries_[id];
 	entry.key = key;
 	entry.references = 1;
 	entry.alive = true;
-	index_[key.hash].push_back(id);
+	key_bytes_ += entry.key.bytes.capacity();
+	auto& ids = index_[key.hash];
+	index_bytes_ -= ids.capacity() * sizeof(RowTemplateID);
+	ids.push_back(id);
+	index_bytes_ += ids.capacity() * sizeof(RowTemplateID);
+	++references_;
 	return id;
 }
 
@@ -154,59 +165,70 @@ void RowTemplatePool::release(RowTemplateID id) {
 		throw logic_error("invalid row-template release");
 	Entry& entry = entries_[id];
 	entry.references--;
+	--references_;
 	if (entry.references == 0 && !entry.queued) {
 		entry.queued = true;
-		unused_.push_back(id);
+		if (unused_tail_) entries_[unused_tail_].next = id;
+		else unused_head_ = id;
+		unused_tail_ = id;
+		++unused_count_;
 	}
 }
 
 void RowTemplatePool::reclaim(bool all) {
-	if (!all && unused_.size() < 256) return;
-	const size_t count = all ? unused_.size() : unused_.size() / 2;
+	if (!all && unused_count_ < 256) return;
+	const size_t count = all ? unused_count_ : unused_count_ / 2;
 	for (size_t i = 0; i < count; ++i) {
-		const RowTemplateID id = unused_.front();
-		unused_.pop_front();
-		if (id == 0 || id >= entries_.size()) continue;
+		const RowTemplateID id = unused_head_;
 		Entry& entry = entries_[id];
-		if (!entry.alive || !entry.queued || entry.references != 0) continue;
+		unused_head_ = entry.next;
+		if (!unused_head_) unused_tail_ = 0;
+		--unused_count_;
+		entry.next = 0;
+		entry.queued = false;
+		if (entry.references != 0) continue;
 		auto bucket = index_.find(entry.key.hash);
-		if (bucket != index_.end()) {
-			auto& ids = bucket->second;
-			ids.erase(remove(ids.begin(), ids.end(), id), ids.end());
-			if (ids.empty()) index_.erase(bucket);
+		assert(bucket != index_.end());
+		auto& ids = bucket->second;
+		ids.erase(remove(ids.begin(), ids.end(), id), ids.end());
+		if (ids.empty()) {
+			index_bytes_ -= ids.capacity() * sizeof(RowTemplateID);
+			index_.erase(bucket);
 		}
+		key_bytes_ -= entry.key.bytes.capacity();
 		vector<uint8_t>().swap(entry.key.bytes);
 		entry.key.hash = 0;
 		entry.alive = false;
-		entry.queued = false;
+		entry.next = free_head_;
+		free_head_ = id;
 		reclaimed_++;
 	}
 }
 
 uint64_t RowTemplatePool::sizeInBytes() const {
-	uint64_t bytes = sizeof(RowTemplatePool) + entries_.capacity() * sizeof(Entry);
-	for (const Entry& entry : entries_) bytes += entry.key.bytes.capacity();
+	// Include bucket arrays and estimated hash-node links; allocator metadata
+	// is intentionally outside this estimate, as for the component cache.
+	return sizeof(RowTemplatePool) + entries_.capacity() * sizeof(Entry)
+			+ key_bytes_ + index_bytes_
+			+ index_.bucket_count() * sizeof(void*)
+			+ index_.size() * (sizeof(decltype(index_)::value_type) + sizeof(void*));
+}
+
+bool RowTemplatePool::checkMemoryAccounting() const {
+	uint64_t keys = 0, index = 0, refs = 0;
+	for (const auto& entry : entries_) {
+		keys += entry.key.bytes.capacity();
+		refs += entry.references;
+	}
 	for (const auto& bucket : index_)
-		bytes += sizeof(bucket) + bucket.second.capacity() * sizeof(RowTemplateID);
-	bytes += unused_.size() * sizeof(RowTemplateID);
-	return bytes;
+		index += bucket.second.capacity() * sizeof(RowTemplateID);
+	return keys == key_bytes_ && index == index_bytes_ && refs == references_;
 }
 
-uint64_t RowTemplatePool::references() const {
-	uint64_t result = 0;
-	for (const Entry& entry : entries_)
-		if (entry.alive) result += entry.references;
-	return result;
-}
-
-template <typename T_data>
-unsigned PackedComponent<T_data>::_bits_per_clause = 0;
-template <typename T_data>
-unsigned PackedComponent<T_data>::_bits_per_variable = 0;
-template <typename T_data>
-unsigned PackedComponent<T_data>::_variable_mask = 0;
-template <typename T_data>
-unsigned PackedComponent<T_data>::_clause_mask = 0;
+unsigned PackedComponent::_bits_per_clause = 0;
+unsigned PackedComponent::_bits_per_variable = 0;
+unsigned PackedComponent::_variable_mask = 0;
+unsigned PackedComponent::_clause_mask = 0;
 
 #if 0
 int availableRAMSize(){
@@ -240,25 +262,34 @@ int availableRAMSize(){
 }
 #endif
 
-template <class T_data>
-void ComponentCache<T_data>::init(int cachesize, CacheMode mode,
-		bool single_sort, bool profile_keys) {
+void ComponentCache::init(int cachesize, CacheMode mode,
+		bool single_sort, bool profile_keys, uint64_t max_cells,
+		uint64_t max_age_inserts) {
+	if (cachesize <= 0) throw invalid_argument("cache size must be positive");
+	clearStorage();
 	mode_ = mode;
 	single_sort_ = single_sort;
 	profile_keys_ = profile_keys;
+	max_cells_ = max_cells;
+	admission_skips_ = 0;
+	max_age_inserts_ = max_age_inserts;
+	insertion_sequence_ = 0;
+	lazy_evictions_ = 0;
 	key_build_calls_ = 0;
 	key_build_seconds_ = 0;
 	templates_ = RowTemplatePool();
-	table_.clear();
-	entry_base_.clear();
-	entry_base_.reserve(2000000);
-	entry_base_.push_back(new CachedComponent<T_data>()); // dummy Element
-	table_.resize(bypass() ? 1 : (residual() ? 65537 : 900001), NULL);
-	free_entry_base_slots_.clear();
-	free_entry_base_slots_.reserve(10000);
+	vector<CachedComponent*>().swap(entry_base_);
+	vector<CacheEntryID>().swap(free_entry_base_slots_);
+	vector<CacheBucket*>().swap(table_);
+	entry_base_.push_back(new CachedComponent()); // dummy element
+	maximum_cache_size_bytes = static_cast<uint64_t>(cachesize) * 1048576;
+	// Leave most of a small budget for actual entries, rather than reserving
+	// two million entry pointers or a multi-megabyte empty bucket array.
+	const uint64_t bucket_count = bypass() ? 1 : min<uint64_t>(
+			residual() ? 65537 : 900001,
+			max<uint64_t>(1, maximum_cache_size_bytes / 8 / sizeof(void*)));
+	table_.resize(bucket_count, nullptr);
 
-	// maximum_cache_size_bytes = (int64_t) availableRAMSize() * 1048576;
-	maximum_cache_size_bytes = (int64_t) cachesize * 1048576;
 	my_time_ = 0;
 	num_occupied_buckets_ = 0;
 	num_cache_hits_ = 0;
@@ -273,19 +304,23 @@ void ComponentCache<T_data>::init(int cachesize, CacheMode mode,
 	recompute_bytes_memory_usage();
 }
 
-template <class T_data>
-ComponentCache<T_data>::~ComponentCache() {
-	for (CachedComponent<T_data>* entry : entry_base_) {
+ComponentCache::~ComponentCache() {
+	clearStorage();
+}
+
+void ComponentCache::clearStorage() {
+	for (CachedComponent* entry : entry_base_) {
 		if (entry == nullptr) continue;
 		releaseTemplates(*entry);
 		delete entry;
 	}
 	templates_.reclaim(true);
-	for (CacheBucket<T_data>* bucket : table_) delete bucket;
+	for (CacheBucket* bucket : table_) delete bucket;
+	entry_base_.clear();
+	table_.clear();
 }
 
-template <class T_data>
-PendingComponentKey ComponentCache<T_data>::pendingKey(
+PendingComponentKey ComponentCache::pendingKey(
 		const ReferenceKey& key) const {
 	PendingComponentKey pending;
 	const vector<uint8_t>& input = key.bytes;
@@ -339,111 +374,152 @@ PendingComponentKey ComponentCache<T_data>::pendingKey(
 	return pending;
 }
 
-template <class T_data>
-bool ComponentCache<T_data>::compactKey(
+namespace {
+// Gap is a positive arbitrary-precision integer in sign/magnitude encoding.
+// Compare numeric magnitude, not the lexicographic order of its varint length.
+int compareCacheGap(const vector<uint8_t>& left, const vector<uint8_t>& right) {
+	if (left.empty() || right.empty() || left[0] != 1 || right[0] != 1)
+		throw logic_error("residual cache gap must be positive");
+	size_t lp = 1, rp = 1;
+	const uint64_t ln = readCacheNumber(left, lp, left.size());
+	const uint64_t rn = readCacheNumber(right, rp, right.size());
+	if (ln != left.size() - lp || rn != right.size() - rp)
+		throw logic_error("invalid residual cache gap length");
+	if (ln != rn) return ln < rn ? -1 : 1;
+	for (; lp < left.size(); ++lp, ++rp)
+		if (left[lp] != right[rp]) return left[lp] < right[rp] ? -1 : 1;
+	return 0;
+}
+
+struct CompactRowReference {
+	RowTemplateID id = 0; // Zero denotes an inactive equality side.
+	const vector<uint8_t>* gap = nullptr;
+};
+
+struct CompactRecordReference {
+	uint8_t kind;
+	CompactRowReference lower, upper;
+};
+}
+
+bool ComponentCache::compactKey(
 		const PendingComponentKey& pending, bool take_references,
 		CompactComponentKey& compact, vector<RowTemplateID>& references) {
 	CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
-	vector<vector<uint8_t>> records;
+	if (!references.empty()) throw logic_error("cache references must start empty");
+	struct AcquiredReferences {
+		RowTemplatePool& pool;
+		vector<RowTemplateID> ids;
+		~AcquiredReferences() { for (auto id : ids) pool.release(id); }
+	} acquired{templates_, {}};
+	if (take_references) acquired.ids.reserve(pending.records.size() * 2);
+	vector<CompactRecordReference> records;
 	records.reserve(pending.records.size());
-	for (const ResidualRecordKey& source : pending.records) {
-		vector<uint8_t> record;
-		record.push_back(source.kind);
-		auto appendRow = [&](const ResidualRowKey& row) {
-			record.push_back(row.active ? 1 : 0);
+	for (const auto& source : pending.records) {
+		CompactRecordReference record{source.kind, {}, {}};
+		auto intern = [&](const ResidualRowKey& row, CompactRowReference& target) {
 			if (!row.active) return true;
-			const RowTemplateID id = take_references
-					? templates_.acquire(row.row_template)
+			target.id = take_references ? templates_.acquire(row.row_template)
 					: templates_.probe(row.row_template);
-			if (id == 0) return false;
-			if (take_references) references.push_back(id);
-			appendCacheNumber(id, record);
-			appendCacheNumber(row.gap.size(), record);
-			record.insert(record.end(), row.gap.begin(), row.gap.end());
+			if (target.id == 0) return false;
+			if (take_references) acquired.ids.push_back(target.id);
+			target.gap = &row.gap;
 			return true;
 		};
-		if (source.kind == 1) {
-			if (!appendRow(source.lower)) return false;
-		} else {
-			if (!appendRow(source.lower) || !appendRow(source.upper)) return false;
-		}
-		records.emplace_back(std::move(record));
+		if (!intern(source.lower, record.lower)) return false;
+		if (source.kind == 2 && !intern(source.upper, record.upper)) return false;
+		if ((source.kind != 1 && source.kind != 2) ||
+				(source.kind == 1 && record.lower.id == 0))
+			throw logic_error("invalid residual record");
+		records.push_back(record);
 	}
-	sort(records.begin(), records.end());
+	// Content-addressed TemplateID identifies the complete signed local LHS.
+	// Sorting integer IDs groups identical LHS without comparing whole rows.
+	sort(records.begin(), records.end(), [](const auto& a, const auto& b) {
+		if (a.kind != b.kind) return a.kind < b.kind;
+		if (a.lower.id != b.lower.id) return a.lower.id < b.lower.id;
+		if (a.kind == 1) return false; // max-gap selection follows this sort
+		if (a.upper.id != b.upper.id) return a.upper.id < b.upper.id;
+		const int lower = a.lower.id ? compareCacheGap(*a.lower.gap, *b.lower.gap) : 0;
+		if (lower) return lower < 0;
+		return a.upper.id && compareCacheGap(*a.upper.gap, *b.upper.gap) < 0;
+	});
+	vector<RowTemplateID> discarded;
+	if (take_references) discarded.reserve(records.size());
+	size_t kept = 0;
+	for (const auto& record : records) {
+		if (record.kind == 1 && kept != 0 && records[kept - 1].kind == 1 &&
+				records[kept - 1].lower.id == record.lower.id) {
+			auto& previous = records[kept - 1].lower;
+			if (compareCacheGap(*previous.gap, *record.lower.gap) < 0)
+				previous.gap = record.lower.gap;
+			if (take_references) discarded.push_back(record.lower.id);
+		} else {
+			records[kept++] = record;
+		}
+	}
+	records.resize(kept);
 	compact.bytes = pending.variables;
 	appendCacheNumber(records.size(), compact.bytes);
-	for (const vector<uint8_t>& record : records) {
+	if (take_references) {
+		size_t retained_references = 0;
+		for (const auto& record : records)
+			retained_references += (record.lower.id != 0) + (record.upper.id != 0);
+		references.reserve(retained_references);
+	}
+	for (const auto& source : records) {
+		vector<uint8_t> record(1, source.kind);
+		auto appendRow = [&](const CompactRowReference& row) {
+			record.push_back(row.id != 0 ? 1 : 0);
+			if (row.id == 0) return;
+			appendCacheNumber(row.id, record);
+			appendCacheNumber(row.gap->size(), record);
+			record.insert(record.end(), row.gap->begin(), row.gap->end());
+			if (take_references) references.push_back(row.id);
+		};
+		appendRow(source.lower);
+		if (source.kind == 2) appendRow(source.upper);
 		appendCacheNumber(record.size(), compact.bytes);
 		compact.bytes.insert(compact.bytes.end(), record.begin(), record.end());
 	}
 	compact.hash = cacheHash(compact.bytes);
+	for (auto id : discarded) templates_.release(id);
+	acquired.ids.clear(); // Remaining references are adopted by the caller.
 	return true;
 }
 
-template <class T_data>
-void ComponentCache<T_data>::releaseTemplates(CachedComponent<T_data>& component) {
+void ComponentCache::releaseTemplates(CachedComponent& component) {
 	for (RowTemplateID id : component.templateRefs()) templates_.release(id);
 	component.templateRefs().clear();
 }
 
-template <class T_data>
-void ComponentCache<T_data>::eraseEntry(CacheEntryID id) {
-	CachedComponent<T_data>* component = entry_base_[id];
+void ComponentCache::eraseEntry(CacheEntryID id, bool reclaim_templates) {
+	CachedComponent* component = &entry(id);
+	removeFromHashTable(id);
 	cache_bytes_memory_usage_ -= component->SizeInBytes();
-	if (legacy()) sum_size_cached_components_ -= component->num_variables();
+	if (legacy() && component->cacheEligible())
+		sum_size_cached_components_ -= component->num_variables();
+	const uint64_t pool_before = templates_.sizeInBytes();
 	releaseTemplates(*component);
-	num_cached_components_--;
-	if(!bypass()) {
+	if (reclaim_templates) templates_.reclaim(false);
+	cache_bytes_memory_usage_ -= pool_before;
+	cache_bytes_memory_usage_ += templates_.sizeInBytes();
+	--num_cached_components_;
+	if (!bypass()) {
 		assert(live_entries_ > 0);
 		--live_entries_;
 	}
 	delete component;
 	entry_base_[id] = nullptr;
+	cache_bytes_memory_usage_ -= free_entry_base_slots_.capacity() * sizeof(CacheEntryID);
 	free_entry_base_slots_.push_back(id);
-	templates_.reclaim(false);
+	cache_bytes_memory_usage_ += free_entry_base_slots_.capacity() * sizeof(CacheEntryID);
 }
 
-template <class T_data>
-CacheEntryID ComponentCache<T_data>::createEntryFor(Component &comp, unsigned stack_id, ComponentManager<T_data> & manager) {
-	my_time_++;
-	CacheEntryID id;
-
-	if (!bypass() && cache_bytes_memory_usage_ >= maximum_cache_size_bytes) {
-		if (deleteEntries()) num_cache_reduce_++;
-	}
-
-	if (free_entry_base_slots_.empty()) {
-		if (entry_base_.capacity() == entry_base_.size()) {
-			entry_base_.reserve(2 * entry_base_.size());
-		}
-		entry_base_.push_back(legacy()
-				? new CachedComponent<T_data>(comp, manager)
-				: new CachedComponent<T_data>());
-		id = entry_base_.size() - 1;
-	} else {
-		id = free_entry_base_slots_.back();
-		assert(id < entry_base_.size());
-		assert(entry_base_[id] == nullptr);
-		free_entry_base_slots_.pop_back();
-		entry_base_[id] = legacy()
-				? new CachedComponent<T_data>(comp, manager)
-				: new CachedComponent<T_data>();
-	}
-	entry_base_[id]->setComponentStackID(stack_id);
-	entry_base_[id]->set_creation_time(my_time_);
-
-	assert(entry_base_[id]->first_descendant() == 0);
-	assert(entry_base_[id]->next_sibling() == 0);
-	cache_bytes_memory_usage_ += entry_base_[id]->SizeInBytes();
-	if (legacy())
-		sum_size_cached_components_ += entry_base_[id]->num_variables();
-	num_cached_components_++;
-	if(!bypass()) {
-		++live_entries_;
-		peak_live_entries_ = std::max(peak_live_entries_, live_entries_);
-	}
-
-	return id;
+CacheEntryID ComponentCache::createEntryFor(Component& comp, unsigned stack_id,
+		ComponentManager& manager) {
+	if (residual()) throw logic_error("residual cache requires assignment snapshot");
+	return createEntry(comp, stack_id, manager, nullptr);
 }
 
 #if 0
@@ -475,10 +551,11 @@ void ComponentCache::test_descendantstree_consistency() {
 }
 #endif
 
-template <class T_data>
-uint64_t ComponentCache<T_data>::recompute_bytes_memory_usage() {
-	cache_bytes_memory_usage_ = sizeof(ComponentCache) + sizeof(CacheBucket<T_data> *) * table_.capacity();
-	cache_bytes_memory_usage_ += templates_.sizeInBytes();
+uint64_t ComponentCache::recompute_bytes_memory_usage() {
+	cache_bytes_memory_usage_ = sizeof(ComponentCache) + sizeof(CacheBucket *) * table_.capacity();
+	cache_bytes_memory_usage_ += templates_.sizeInBytes() - sizeof(RowTemplatePool);
+	cache_bytes_memory_usage_ += entry_base_.capacity() * sizeof(CachedComponent*);
+	cache_bytes_memory_usage_ += free_entry_base_slots_.capacity() * sizeof(CacheEntryID);
 	for (auto pbucket : table_)
 		if (pbucket != nullptr)
 			cache_bytes_memory_usage_ += pbucket->getBytesMemoryUsage();
@@ -489,187 +566,159 @@ uint64_t ComponentCache<T_data>::recompute_bytes_memory_usage() {
 	return cache_bytes_memory_usage_;
 }
 
-template <class T_data>
-CacheEntryID ComponentCache<T_data>::createEntryFor(Component &comp, unsigned stack_id, ComponentManager<T_data> & manager, const vec<lbool>& assigns) {
-	my_time_++;
-	CacheEntryID id;
+CacheEntryID ComponentCache::createEntryFor(Component& comp, unsigned stack_id,
+		ComponentManager& manager, const vec<lbool>& assigns) {
+	return createEntry(comp, stack_id, manager, &assigns);
+}
 
+CacheEntryID ComponentCache::createEntry(Component& comp, unsigned stack_id,
+		ComponentManager& manager, const vec<lbool>* assigns) {
+	++my_time_;
 	if (!bypass() && cache_bytes_memory_usage_ >= maximum_cache_size_bytes) {
-		if (deleteEntries()) num_cache_reduce_++;
+		if (deleteEntries()) ++num_cache_reduce_;
 	}
-
+	// Build before taking a slot, so a rejected snapshot cannot leave a live,
+	// unaccounted entry in the cache.
+	const uint64_t cells = static_cast<uint64_t>(comp.nVars()) * comp.nlongCls();
+	const bool eligible = bypass() || max_cells_ == 0 || cells <= max_cells_;
+	unique_ptr<CachedComponent> component(legacy() && eligible
+			? (assigns ? new CachedComponent(comp, manager, *assigns)
+					: new CachedComponent(comp, manager))
+			: new CachedComponent());
+	component->setCacheEligible(eligible);
+	if (!eligible) ++admission_skips_;
+	if (residual() && eligible) {
+		CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
+		component->setPendingKey(pendingKey(manager.referenceKey(comp, *assigns, !single_sort_)));
+	}
+	CacheEntryID id;
 	if (free_entry_base_slots_.empty()) {
-		if (entry_base_.capacity() == entry_base_.size()) {
-			entry_base_.reserve(2 * entry_base_.size());
-		}
-		entry_base_.push_back(legacy()
-				? new CachedComponent<T_data>(comp, manager, assigns)
-				: new CachedComponent<T_data>());
+		const auto before = entry_base_.capacity();
+		entry_base_.push_back(component.get());
+		cache_bytes_memory_usage_ += (entry_base_.capacity() - before) * sizeof(CachedComponent*);
 		id = entry_base_.size() - 1;
 	} else {
 		id = free_entry_base_slots_.back();
-		assert(id < entry_base_.size());
-		assert(entry_base_[id] == nullptr);
 		free_entry_base_slots_.pop_back();
-		entry_base_[id] = legacy()
-				? new CachedComponent<T_data>(comp, manager, assigns)
-				: new CachedComponent<T_data>();
+		entry_base_[id] = component.get();
 	}
-	if (residual()) {
-		CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
-		entry_base_[id]->setPendingKey(pendingKey(
-				manager.referenceKey(comp, assigns, !single_sort_)));
-	}
-	entry_base_[id]->setComponentStackID(stack_id);
-	entry_base_[id]->set_creation_time(my_time_);
-
-	assert(entry_base_[id]->first_descendant() == 0);
-	assert(entry_base_[id]->next_sibling() == 0);
-	cache_bytes_memory_usage_ += entry_base_[id]->SizeInBytes();
-	if (legacy())
-		sum_size_cached_components_ += entry_base_[id]->num_variables();
-	num_cached_components_++;
-	if(!bypass()) {
+	component->setComponentStackID(stack_id);
+	component->set_creation_time(my_time_);
+	cache_bytes_memory_usage_ += component->SizeInBytes();
+	if (legacy() && eligible) sum_size_cached_components_ += component->num_variables();
+	++num_cached_components_;
+	if (!bypass()) {
 		++live_entries_;
-		peak_live_entries_ = std::max(peak_live_entries_, live_entries_);
+		peak_live_entries_ = max(peak_live_entries_, live_entries_);
 	}
-
+	component.release();
 	return id;
 }
 
-template <class T_data>
-bool ComponentCache<T_data>::requestValueOf(Component &comp, T_data &rn, NodeIndex &node) {
-	if (bypass()) return false;
-	CachedComponent<T_data> &packedcomp = entry(comp.id());
-	num_cache_look_ups_++;
+void ComponentCache::reclaimTemplates(bool all) {
+	const uint64_t before = templates_.sizeInBytes();
+	templates_.reclaim(all);
+	cache_bytes_memory_usage_ -= before;
+	cache_bytes_memory_usage_ += templates_.sizeInBytes();
+}
 
+bool ComponentCache::staleEntry(CacheEntryID id) const {
+	auto* candidate = entry_base_[id];
+	return max_age_inserts_ != 0 && id > 1 && candidate->deletable() &&
+			candidate->storedSequence() != 0 &&
+			insertion_sequence_ - candidate->storedSequence() > max_age_inserts_;
+}
+
+void ComponentCache::cleanStalePrefix(unsigned bucket, size_t count) {
+	// Buckets are oldest-to-newest. Remove the old prefix backwards so vector
+	// erasure cannot invalidate the remaining indices. Root/active records
+	// remain linked even when they are inside the otherwise expired prefix.
+	uint64_t removed = 0;
+	for (size_t position = count; position != 0; --position) {
+		const CacheEntryID id = (*table_[bucket])[position - 1];
+		if (!staleEntry(id)) continue;
+		removeFromDescendantsTree(id);
+		eraseEntry(id, false);
+		++removed;
+	}
+	if (removed) {
+		lazy_evictions_ += removed;
+		reclaimTemplates(true);
+	}
+}
+
+bool ComponentCache::requestValueOf(Component &comp, mpz_class &rn) {
+	if (bypass()) return false;
+	CachedComponent& packedcomp = entry(comp.id());
+	if (!packedcomp.cacheEligible()) return false;
+	++num_cache_look_ups_;
+	CompactComponentKey key;
+	unsigned bucket;
 	if (residual()) {
 		if (!packedcomp.hasPendingKey() || packedcomp.hasCompactKey() ||
 				!packedcomp.templateRefs().empty())
 			throw logic_error("residual cache lookup lost its entry snapshot");
-		CompactComponentKey key;
 		vector<RowTemplateID> references;
 		if (!compactKey(packedcomp.pendingKey(), false, key, references)) return false;
-		const unsigned int bucket_id = clip(key.hash);
-		if (!isBucketAt(bucket_id)) return false;
-		for (CacheEntryID id : *table_[bucket_id]) {
-			CachedComponent<T_data>& candidate = entry(id);
-			if (candidate.compactKey() == key) {
-				num_cache_hits_++;
-				sum_cache_hit_sizes_ += comp.nVars();
-				rn = candidate.model_count();
-				node = candidate.get_DTNode();
-				return true;
-			}
-		}
-		return false;
-	}
-
-	unsigned int v = clip(packedcomp.hashkey());
-	if (!isBucketAt(v))
-		return false;
-
-	CachedComponent<T_data> *pcomp;
-	for (auto it = table_[v]->begin(); it != table_[v]->end(); it++) {
-		pcomp = &entry(*it);
-		if (packedcomp.hashkey() == pcomp->hashkey()
-				&& pcomp->equals(packedcomp)) {
-			num_cache_hits_++;
-
-			sum_cache_hit_sizes_ += pcomp->num_variables();
-			rn = pcomp->model_count();
-			node = pcomp->get_DTNode();
-			// pcomp->set_creation_time(my_time_);
+		bucket = clip(key.hash);
+	} else bucket = clip(packedcomp.hashkey());
+	if (!isBucketAt(bucket)) return false;
+	// Newest first, like EDPLLSim. Check exact equality before expiry: an old
+	// matching entry can still hit, but a hit never changes its insertion age.
+	for (size_t position = table_[bucket]->size(); position != 0; --position) {
+		const CacheEntryID id = (*table_[bucket])[position - 1];
+		auto& candidate = entry(id);
+		const bool equal = residual() ? candidate.compactKey() == key :
+				candidate.hashkey() == packedcomp.hashkey() && candidate.equals(packedcomp);
+		if (equal) {
+			++num_cache_hits_;
+			sum_cache_hit_sizes_ += residual() ? comp.nVars() : candidate.num_variables();
+			rn = candidate.model_count();
 			return true;
+		}
+		if (staleEntry(id)) {
+			cleanStalePrefix(bucket, position);
+			return false;
 		}
 	}
 	return false;
 }
 
-template <class T_data>
-bool ComponentCache<T_data>::deleteEntries() {
-	assert(cache_bytes_memory_usage_ >= maximum_cache_size_bytes);
-
-	vector<double> scores;
-	for (auto it = entry_base_.begin() + 1; it != entry_base_.end(); it++)
-		if (*it != nullptr && (*it)->deletable()) {
-			scores.push_back((double) (*it)->creation_time());
+bool ComponentCache::deleteEntries() {
+	// Preserve root and active snapshots. The configured size is a soft limit:
+	// active search state cannot be evicted, even if it exceeds the budget.
+	vector<uint64_t> ages;
+	for (size_t id = 2; id < entry_base_.size(); ++id)
+		if (entry_base_[id] && entry_base_[id]->deletable())
+			ages.push_back(entry_base_[id]->creation_time());
+	const uint64_t pool_before = templates_.sizeInBytes();
+	templates_.reclaim(true);
+	cache_bytes_memory_usage_ -= pool_before;
+	cache_bytes_memory_usage_ += templates_.sizeInBytes();
+	if (ages.empty()) return pool_before != templates_.sizeInBytes();
+	const auto middle = ages.begin() + ages.size() / 2;
+	nth_element(ages.begin(), middle, ages.end());
+	const uint64_t cutoff = *middle;
+	for (size_t id = 2; id < entry_base_.size(); ++id)
+		if (entry_base_[id] && entry_base_[id]->deletable() &&
+				entry_base_[id]->creation_time() <= cutoff) {
+			removeFromDescendantsTree(id);
+			eraseEntry(id, false);
 		}
-	if (scores.empty()) return false;
-	sort(scores.begin(), scores.end());
-	double cutoff = scores[scores.size() / 2];
-
-	//cout << "cutoff" << cutoff  << " entries: "<< entry_base_.size()<< endl;
-
-	// first : go through the EntryBase and mark the entries to be deleted as deleted (i.e. EMPTY
-	// note we start at index 2,
-	// since index 1 is the whole formula,
-	// should always stay here!
-	for (unsigned id = 2; id < entry_base_.size(); id++)
-		if (entry_base_[id] != nullptr && entry_base_[id]->deletable()) {
-			double as = (double) entry_base_[id]->creation_time();
-			if (as <= cutoff) {
-				removeFromDescendantsTree(id);
-				eraseEntry(id);
-			}
-		}
-	// then go through the Hash Table and erase all Links to empty entries
-	for (auto pbucket : table_)
-		if (pbucket != nullptr) {
-			for (auto bt = pbucket->rbegin(); bt != pbucket->rend(); bt++) {
-				if (entry_base_[*bt] == nullptr) {
-					*bt = pbucket->back();
-					pbucket->pop_back();
-				}
-			}
-		}
-#if 0
-	test_descendantstree_consistency();
-#endif
-
-	sum_size_cached_components_ = 0;
-	num_cached_components_ = 0;
-	for (unsigned id = 2; id < entry_base_.size(); id++)
-		if (entry_base_[id] != nullptr) {
-			if (legacy()) sum_size_cached_components_ += entry_base_[id]->num_variables();
-			num_cached_components_++;
-		}
-
-	templates_.reclaim(false);
-	cache_bytes_memory_usage_ = recompute_bytes_memory_usage();
-#ifdef DEBUG
-	if(detailedOutput()) cout << "c o Cache reduced to size " << recompute_bytes_memory_usage() / 1000000 << "MB" << endl;
-	//cout << " \t entries: "<< entry_base_.size() - free_entry_base_slots_.size()<< endl;
-#endif
+	reclaimTemplates(true);
 	return true;
 }
 
-template <class T_data>
-void ComponentCache<T_data>::deleteallentries(){
-	for (unsigned id = 2; id < entry_base_.size(); id++)
-		if (entry_base_[id] != nullptr) {
+void ComponentCache::deleteallentries() {
+	for (size_t id = 2; id < entry_base_.size(); ++id)
+		if (entry_base_[id]) {
 			removeFromDescendantsTree(id);
-			eraseEntry(id);
+			eraseEntry(id, false);
 		}
-
-	for (auto pbucket : table_)
-		if (pbucket != nullptr) {
-			for (auto bt = pbucket->rbegin(); bt != pbucket->rend(); bt++) {
-				if (entry_base_[*bt] == nullptr) {
-					*bt = pbucket->back();
-					pbucket->pop_back();
-				}
-			}
-		}
-
-	sum_size_cached_components_ = 0;
-	num_cached_components_ = entry_base_.size() > 1 && entry_base_[1] != nullptr ? 1 : 0;
-	templates_.reclaim(false);
-	cache_bytes_memory_usage_ = recompute_bytes_memory_usage();
+	reclaimTemplates(true);
 }
 
-template <class T_data>
-void PackedComponent<T_data>::adjustPackSize(unsigned int maxVarId, unsigned int maxClId) {
+void PackedComponent::adjustPackSize(unsigned int maxVarId, unsigned int maxClId) {
 	_bits_per_variable = (unsigned int) ceil(log((double) maxVarId + 1) / log(2.0));
 	_bits_per_clause = (unsigned int) ceil(log((double) maxClId + 1) / log(2.0));
 
@@ -680,7 +729,441 @@ void PackedComponent<T_data>::adjustPackSize(unsigned int maxVarId, unsigned int
 		_clause_mask = (_clause_mask << 1) + 1;
 }
 
-template class GPMC::PackedComponent<mpz_class>;
-template class GPMC::ComponentCache<mpz_class>;
-template class GPMC::PackedComponent<mpfr::mpreal>;
-template class GPMC::ComponentCache<mpfr::mpreal>;
+
+namespace GPMC {
+bool PackedComponent::equals(const PackedComponent &comp) const {
+	if (clauses_ofs_ != comp.clauses_ofs_)
+		return false;
+
+	unsigned* p = data_;
+	unsigned* r = comp.data_;
+	while ((*p || *(p + 1)) && *p == *r) {		// modified by k-hasimt. One more 0 is added in the end of a packed component.
+		p++;
+		r++;
+	}
+	return *p == *r && *(p + 1) == *(r + 1);
+}
+
+PackedComponent::PackedComponent(Component &rComp, ComponentManager & manager) {
+	int max_diff = 0;
+	Var v1, v2;
+	ClID c1, c2;
+	int i, j;
+	int s;
+
+	// Calculate the length of bits (*1) to represent difference of ids of adjacent vars
+	v2 = rComp[0];
+	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
+		int diff = v1 - v2;
+		if (diff > max_diff)
+			max_diff = diff;
+		v2 = v1;
+	}
+	unsigned bits_per_var_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
+	if (bits_per_var_diff == 0)
+		bits_per_var_diff = 1;
+	assert(bits_per_var_diff != 0);
+	assert((bits_per_var_diff & 31) != 0);
+	assert(bits_per_var_diff <= _bits_per_variable);
+
+	// Calculate the length of bits (*2) to represent difference of ids of adjacent clauses
+	max_diff = 1;
+	unsigned bits_per_clause_diff = 0;
+	if (rComp.nlongCls()) {
+		i = rComp.nVars() + 1;
+		c2 = rComp[i];
+		for (i++; (c1 = rComp[i]) != clid_Undef; i++) {
+			int diff = c1 - c2;
+			if (diff > max_diff)
+				max_diff = diff;
+			c2 = c1;
+		}
+		bits_per_clause_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
+	}
+	assert(bits_per_clause_diff <= _bits_per_clause);
+
+	// data_ : a bit sequence, packed in unsigned(32bit) containers,
+	// [length (*1) (5bits)][First var id][diffseq...][0][length (*2)][1st clauseID][diffseq...][0][0] (rough sketch of content)
+	unsigned data_size = _bits_per_variable + 5 + _bits_per_clause + 5
+			+ (rComp.nVars() - 1) * bits_per_var_diff
+			+ (rComp.nlongCls() - 1) * bits_per_clause_diff;
+	if (rComp.nlongCls()) {
+		i = rComp.nVars() + 1;
+		ClID c = rComp[i];
+		data_size += manager.nBitsOfWeight(c);
+		for (i++; (c = rComp[i]) != clid_Undef; i++) {
+			data_size += manager.nBitsOfWeight(c);
+		}
+	}
+	data_size = data_size / _bitsPerBlock + 4;
+
+	unsigned * p = data_ = (unsigned*) malloc(sizeof(unsigned) * data_size);
+	allocated_words_ = data_size;
+	if(p == NULL)
+		throw OutOfMemoryException();
+
+	unsigned int bitpos;
+
+	*p = bits_per_var_diff;
+	bitpos = 5;
+	*p |= rComp[0] << bitpos;
+	bitpos += _bits_per_variable;
+
+	unsigned hashkey_vars = rComp[0];
+
+	v2 = rComp[0];
+	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
+		*p |= ((unsigned) (v1 - v2)) << bitpos;
+		bitpos += bits_per_var_diff;
+		hashkey_vars = hashkey_vars * 3 + (v1 - v2);
+		if (bitpos >= _bitsPerBlock) {
+			bitpos -= _bitsPerBlock;
+			*(++p) = ((v1 - v2) >> (bits_per_var_diff - bitpos));
+		}
+		v2 = v1;
+	}
+	if (bitpos > 0)
+		p++;
+
+	clauses_ofs_ = p - data_; // starting the clause part
+
+	unsigned hashkey_clauses = 0;
+	if (rComp.nlongCls()) {
+		*p = bits_per_clause_diff;
+		bitpos = 5;
+
+		hashkey_clauses = rComp[rComp.nVars() + 1];
+		*p |= rComp[rComp.nVars() + 1] << bitpos;
+		bitpos += _bits_per_clause;
+
+		i = rComp.nVars() + 1;
+		c2 = rComp[i];
+		// s = manager.slack(c2) - 1;
+		s = manager.gap(c2) - 1;
+		int bits_of_weight = manager.nBitsOfWeight(c2);
+		if ( bits_of_weight > 0 ) {
+			*p |= ((unsigned) (s)) << bitpos;
+			bitpos += bits_of_weight;
+			hashkey_clauses = hashkey_clauses * 3 + s;
+			if (bitpos >= _bitsPerBlock) {
+				bitpos -= _bitsPerBlock;
+				*(++p) = (s >> (bits_of_weight - bitpos));
+			}
+		}
+
+		j = 0;
+		for (i++, j++; (c1 = rComp[i]) != clid_Undef; i++, j++) {
+			*p |= ((unsigned) (c1 - c2)) << (bitpos);
+			bitpos += bits_per_clause_diff;
+			hashkey_clauses = hashkey_clauses * 3 + (c1 - c2);
+			if (bitpos >= _bitsPerBlock) {
+				bitpos -= _bitsPerBlock;
+				*(++p) = ((c1 - c2) >> (bits_per_clause_diff - bitpos));
+			}
+			c2 = c1;
+			// s = manager.slack(c2) - 1;
+			s = manager.gap(c2) - 1;
+			bits_of_weight = manager.nBitsOfWeight(c1);
+			if ( bits_of_weight > 0 ) {
+				*p |= ((unsigned) (s)) << (bitpos);
+				bitpos += bits_of_weight;
+				hashkey_clauses = hashkey_clauses * 3 + s;
+				if (bitpos >= _bitsPerBlock) {
+					bitpos -= _bitsPerBlock;
+					*(++p) = (s >> (bits_of_weight - bitpos));
+				}
+			}
+		}
+		if (bitpos > 0)
+			p++;
+	}
+	*p = 0;
+	*(p + 1) = 0;	// added by k-hasimt
+	hashkey_ = hashkey_vars + (((unsigned long) hashkey_clauses) << 16);
+
+}
+
+PackedComponent::PackedComponent(Component &rComp, ComponentManager & manager, const vec<lbool>& assigns ) {
+	int max_diff = 0;
+	Var v1, v2;
+	ClID c1, c2;
+	int i, j;
+	int s;
+
+	// Calculate the length of bits (*1) to represent difference of ids of adjacent vars
+	v2 = rComp[0];
+	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
+		int diff = v1 - v2;
+		if (diff > max_diff)
+			max_diff = diff;
+		v2 = v1;
+	}
+	unsigned bits_per_var_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
+	if (bits_per_var_diff == 0)
+		bits_per_var_diff = 1;
+	assert(bits_per_var_diff != 0);
+	assert((bits_per_var_diff & 31) != 0);
+	assert(bits_per_var_diff <= _bits_per_variable);
+
+	// Calculate the length of bits (*2) to represent difference of ids of adjacent clauses
+	max_diff = 1;
+	unsigned bits_per_clause_diff = 0;
+	if (rComp.nlongCls()) {
+		i = rComp.nVars() + 1;
+		c2 = rComp[i];
+		for (i++; (c1 = rComp[i]) != clid_Undef; i++) {
+			int diff = c1 - c2;
+			if (diff > max_diff)
+				max_diff = diff;
+			c2 = c1;
+		}
+		bits_per_clause_diff = (unsigned int) ceil(log((double) max_diff + 1) / log(2.0));
+	}
+	assert(bits_per_clause_diff <= _bits_per_clause);
+
+	// data_ : a bit sequence, packed in unsigned(32bit) containers,
+	// [length (*1) (5bits)][First var id][diffseq...][0][length (*2)][1st clauseID][diffseq...][0][0] (rough sketch of content)
+	unsigned data_size = _bits_per_variable + 5 + _bits_per_clause + 5
+			+ (rComp.nVars() - 1) * bits_per_var_diff
+			+ (rComp.nlongCls() - 1) * bits_per_clause_diff;
+	if (rComp.nlongCls()) {
+		i = rComp.nVars() + 1;
+		ClID c = rComp[i];
+		data_size += manager.nBitsOfWeight(c);
+		for (i++; (c = rComp[i]) != clid_Undef; i++) {
+			data_size += manager.nBitsOfWeight(c);
+		}
+	}
+	data_size = data_size / _bitsPerBlock + 4;
+
+	unsigned * p = data_ = (unsigned*) malloc(sizeof(unsigned) * data_size);
+	allocated_words_ = data_size;
+	if(p == NULL)
+		throw OutOfMemoryException();
+
+	unsigned int bitpos;
+
+	*p = bits_per_var_diff;
+	bitpos = 5;
+	*p |= rComp[0] << bitpos;
+	bitpos += _bits_per_variable;
+
+	unsigned hashkey_vars = rComp[0];
+
+	v2 = rComp[0];
+	for (i = 1; (v1 = rComp[i]) != var_Undef; i++) {
+		*p |= ((unsigned) (v1 - v2)) << bitpos;
+		bitpos += bits_per_var_diff;
+		hashkey_vars = hashkey_vars * 3 + (v1 - v2);
+		if (bitpos >= _bitsPerBlock) {
+			bitpos -= _bitsPerBlock;
+			*(++p) = ((v1 - v2) >> (bits_per_var_diff - bitpos));
+		}
+		v2 = v1;
+	}
+	if (bitpos > 0)
+		p++;
+
+	clauses_ofs_ = p - data_; // starting the clause part
+
+	unsigned hashkey_clauses = 0;
+	if (rComp.nlongCls()) {
+		*p = bits_per_clause_diff;
+		bitpos = 5;
+
+		hashkey_clauses = rComp[rComp.nVars() + 1];
+		*p |= rComp[rComp.nVars() + 1] << bitpos;
+		bitpos += _bits_per_clause;
+
+		i = rComp.nVars() + 1;
+		c2 = rComp[i];
+		// s = manager.slack(assigns, c2) - 1;
+		s = manager.gap(assigns, c2) - 1;
+		int bits_of_weight = manager.nBitsOfWeight(c2);
+		if ( bits_of_weight > 0 ) {
+			*p |= ((unsigned) (s)) << bitpos;
+			bitpos += bits_of_weight;
+			hashkey_clauses = hashkey_clauses * 3 + s;
+			if (bitpos >= _bitsPerBlock) {
+				bitpos -= _bitsPerBlock;
+				*(++p) = (s >> (bits_of_weight - bitpos));
+			}
+		}
+
+		j = 0;
+		for (i++, j++; (c1 = rComp[i]) != clid_Undef; i++, j++) {
+			*p |= ((unsigned) (c1 - c2)) << (bitpos);
+			bitpos += bits_per_clause_diff;
+			hashkey_clauses = hashkey_clauses * 3 + (c1 - c2);
+			if (bitpos >= _bitsPerBlock) {
+				bitpos -= _bitsPerBlock;
+				*(++p) = ((c1 - c2) >> (bits_per_clause_diff - bitpos));
+			}
+			c2 = c1;
+			// s = manager.slack( assigns, c2) - 1;
+			s = manager.gap(assigns, c2) - 1;
+			bits_of_weight = manager.nBitsOfWeight(c1);
+			if ( bits_of_weight > 0 ) {
+				*p |= ((unsigned) (s)) << (bitpos);
+				bitpos += bits_of_weight;
+				hashkey_clauses = hashkey_clauses * 3 + s;
+				if (bitpos >= _bitsPerBlock) {
+					bitpos -= _bitsPerBlock;
+					*(++p) = (s >> (bits_of_weight - bitpos));
+				}
+			}
+		}
+		if (bitpos > 0)
+			p++;
+	}
+	*p = 0;
+	*(p + 1) = 0;	// added by k-hasimt
+	hashkey_ = hashkey_vars + (((unsigned long) hashkey_clauses) << 16);
+
+}
+
+void ComponentCache::cleanPollutionsInvolving(CacheEntryID id) {
+	CacheEntryID father = entry(id).father();
+	if (entry(father).first_descendant() == id) {
+		entry(father).set_first_descendant(entry(id).next_sibling());
+	} else {
+		CacheEntryID act_sibl = entry(father).first_descendant();
+		while (act_sibl) {
+			CacheEntryID next_sibl = entry(act_sibl).next_sibling();
+			if (next_sibl == id) {
+				entry(act_sibl).set_next_sibling(
+						entry(next_sibl).next_sibling());
+				break;
+			}
+			act_sibl = next_sibl;
+		}
+	}
+	CacheEntryID next_child = entry(id).first_descendant();
+	entry(id).set_first_descendant(0);
+	while (next_child) {
+		CacheEntryID act_child = next_child;
+		next_child = entry(act_child).next_sibling();
+		cleanPollutionsInvolving(act_child);
+	}
+	eraseEntry(id);
+}
+
+void ComponentCache::removeFromHashTable(CacheEntryID id) {
+	if (!entry(id).cacheEligible()) return;
+	if (residual() && !entry(id).hasCompactKey()) return;
+	unsigned int v = clip(residual()
+			? entry(id).compactKey().hash
+			: entry(id).hashkey());
+	if (isBucketAt(v))
+		for (auto it = table_[v]->begin(); it != table_[v]->end(); it++) {
+			if (*it == id) {
+				// Preserve oldest-to-newest insertion order for lazy expiry.
+				table_[v]->erase(it);
+				if (table_[v]->empty()) {
+					cache_bytes_memory_usage_ -= table_[v]->getBytesMemoryUsage();
+					delete table_[v];
+					table_[v] = nullptr;
+					--num_occupied_buckets_;
+				}
+				break;
+			}
+		}
+}
+
+void ComponentCache::removeFromDescendantsTree(CacheEntryID id) {
+	assert(hasEntry(id));
+	// we need a father for this all to work
+	assert(entry(id).father());
+	assert(hasEntry(entry(id).father()));
+
+
+	CacheEntryID father = entry(id).father();
+	if (entry(father).first_descendant() == id) {
+		entry(father).set_first_descendant(entry(id).next_sibling());
+	} else {
+		CacheEntryID act_sibl = entry(father).first_descendant();
+		while (act_sibl) {
+			CacheEntryID next_sibl = entry(act_sibl).next_sibling();
+			if (next_sibl == id) {
+				entry(act_sibl).set_next_sibling(
+						entry(next_sibl).next_sibling());
+				break;
+			}
+			act_sibl = next_sibl;
+		}
+	}
+
+	CacheEntryID act_child = entry(id).first_descendant();
+	while (act_child) {
+		CacheEntryID next_child = entry(act_child).next_sibling();
+		entry(act_child).set_father(father);
+		entry(act_child).set_next_sibling(entry(father).first_descendant());
+		entry(father).set_first_descendant(act_child);
+		act_child = next_child;
+	}
+}
+
+void ComponentCache::storeValueOf(CacheEntryID id, const mpz_class &model_count) {
+	if (bypass()) {
+		while (entry(id).first_descendant())
+			cleanPollutionsInvolving(entry(id).first_descendant());
+		return;
+	}
+	// Keep this traversal record and its descendants for pollution tracking,
+	// but build neither a key nor a value for a rejected component.
+	if (!entry(id).cacheEligible()) return;
+	const bool invalid_snapshot = residual() && (!entry(id).hasPendingKey() ||
+			entry(id).hasCompactKey() || !entry(id).templateRefs().empty());
+	if (entry(id).storedSequence() != 0 || invalid_snapshot)
+		throw logic_error("cache entry snapshot was already stored");
+	if (insertion_sequence_ == UINT64_MAX)
+		throw overflow_error("cache insertion sequence exhausted");
+	// when storing the new model count the size of the model count
+	// and hence that of the component will change
+	cache_bytes_memory_usage_ -= entry(id).SizeInBytes();
+	const uint64_t pool_before = templates_.sizeInBytes();
+
+	unsigned int bucket_id;
+	if (residual()) {
+		CompactComponentKey key;
+		vector<RowTemplateID> references;
+		if (!compactKey(entry(id).pendingKey(), true, key, references))
+			throw logic_error("could not intern a residual component key");
+		entry(id).setCompactKey(std::move(key));
+		entry(id).templateRefs() = std::move(references);
+		entry(id).clearPendingKey();
+		bucket_id = clip(entry(id).compactKey().hash);
+	} else {
+		bucket_id = clip(entry(id).hashkey());
+	}
+	entry(id).set_model_count(model_count);
+	entry(id).set_creation_time(my_time_);
+	// Finalize the entry/pool ledger before cleanup changes that same pool.
+	cache_bytes_memory_usage_ += entry(id).SizeInBytes();
+	cache_bytes_memory_usage_ -= pool_before;
+	cache_bytes_memory_usage_ += templates_.sizeInBytes();
+	if (max_age_inserts_ != 0 && isBucketAt(bucket_id))
+		cleanStalePrefix(bucket_id, table_[bucket_id]->size());
+	CacheBucket &bucket = at(bucket_id);
+	const uint64_t bucket_before = bucket.getBytesMemoryUsage();
+	bucket.push_back(id);
+	entry(id).setStoredSequence(++insertion_sequence_);
+	num_cache_inserts_++;
+	cache_bytes_memory_usage_ += bucket.getBytesMemoryUsage() - bucket_before;
+}
+
+// --- Added by k-hasimt --- BEGIN
+void ComponentCache::cleanAllDescendantsOf(CacheEntryID id, int comps) {
+	CacheEntryID next_child = entry(id).first_descendant();
+	int remainings = comps;
+	while (next_child && remainings > 0) {
+		CacheEntryID act_child = next_child;
+		next_child = entry(act_child).next_sibling();
+		cleanPollutionsInvolving(act_child);
+		remainings--;
+	}
+	assert(remainings == 0);
+}
+// --- Added by k-hasimt --- END
+
+} // namespace GPMC

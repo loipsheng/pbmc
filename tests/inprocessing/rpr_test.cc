@@ -5,24 +5,22 @@
 #include <string>
 #include <vector>
 
-class RprCounter final : public GPMC::PBcounter<mpz_class> {
+class RprCounter final : public GPMC::PBcounter {
 public:
 	explicit RprCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return !runPropagationWithoutLearnt(true);
 	}
@@ -138,6 +136,22 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rpr_proposals == 0 && simp_stats.rpr_commits == 0 &&
 				simp_rows_.find(rows_[0].version) == nullptr;
+	}
+
+	bool parallelOverlayScan(bool safe_last) {
+		// A long parallel bucket with no usable helper used to compare all
+		// preceding rows before either stopping or finding the final helper.
+		if (rows_.size() != 128) return false;
+		for (size_t i = 0; i < rows_.size() - unsigned(safe_last); ++i)
+			if (!simp_rows_.set(rows_[i], rows_[i].content, true, decisionLevel()))
+				return false;
+		const auto before = models();
+		const auto result = simplifyNode();
+		return result.status == (safe_last ? GPMC::SimpStatus::ROW_REMOVED :
+				GPMC::SimpStatus::UNCHANGED) && models() == before &&
+				simp_stats.rpr_rows == rows_.size() &&
+				simp_stats.rpr_pairs == unsigned(safe_last) &&
+				simp_stats.rpr_commits == unsigned(safe_last);
 	}
 
 	bool equalityGroups() {
@@ -293,6 +307,15 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rpr = false) {
 }
 
 int main() {
+	for (bool safe_last : {false, true}) {
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		RprCounter counter(options);
+		counter.init();
+		std::string formula = "* #variable= 4 #constraint= 128\n";
+		for (int i = 0; i < 128; ++i)
+			formula += "+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n";
+		if (!counter.prepare(formula) || !counter.parallelOverlayScan(safe_last)) return 17;
+	}
 	{
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
 		RprCounter counter(options);

@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-class CardTestCounter final : public GPMC::PBcounter<mpz_class> {
+class CardTestCounter final : public GPMC::PBcounter {
 public:
 	explicit CardTestCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
@@ -20,17 +20,15 @@ public:
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return true;
 	}

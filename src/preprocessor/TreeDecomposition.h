@@ -19,22 +19,12 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <algorithm>
 
 #include "lib_sharpsat_td/bitset.hpp"
-#include "core/SolverTypes.h"
-
-#include "core/roundingsatInclude.h" // adding rs namespace, to check how import works, might need pragma once
+#include "core/roundingsatInclude.h"
 
 class Graph {
 public:
 	Graph() : nodes(0), edges(0) { }
-	Graph(int vars, const std::vector<std::vector<Glucose::Lit>>& clauses);
-	Graph(int vars, const std::vector<std::vector<Glucose::Lit>>& clauses, const std::vector<std::vector<Glucose::Lit>>& learnts, std::vector<int>& freq);
-
-	/*
-	Need to add in constructor for PB constraints, to preserve TD functionality
-	*/
-	// need constraintAllocator from rs to read constraint data
 	Graph(int vars, const std::vector<rs::CRef>& constraints, const rs::ConstraintAllocator& ca);
-	// Graph(int vars, const std::vector<std::vector<Glucose::Lit>>& clauses, const std::vector<std::vector<Glucose::Lit>>& learnts, std::vector<int>& freq); // possibly do not need this, assuming only building primal graph at the start
 
 	void init(int n);
 	void clear();
@@ -43,11 +33,7 @@ public:
 	int numEdges() { return this->edges; }
 
 	void addEdge(int v1, int v2);
-	bool hasEdge(int v1, int v2) { return adj_mat[v1].Get(v2); }
 	const std::vector<int> Neighbors(int v) const { return adj_list[v]; }
-
-	bool isSimplical(int v) { return isClique(adj_list[v]); }
-	bool isClique(const std::vector<int>& adj);
 
 	// Debug
 	void toDimacs(std::ostream& out, bool withHeader=true);

@@ -25,7 +25,6 @@ _STABLE_STATS = (
     "Cache lookup",
     "Cache hit",
     "Cache reduce",
-    "SAT calls",
     "backjumps",
     "chronological backs",
 )

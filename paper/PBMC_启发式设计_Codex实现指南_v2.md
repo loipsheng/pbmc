@@ -1,6 +1,6 @@
 # PBMC 启发式设计与源码对齐实现指南 v2
 
-修订日期：2026-12-11。适用当前 `src/` 工程布局。本文区分原有行为、用户设计的动态评分和分阶段实施记录；可运行配置见第 3.2 与第 8 节。研究构想来自用户提供的原指南，工程事实以本节列出的源码为依据。
+修订日期：2026-12-15。适用当前 `src/` 工程布局。本文区分原有行为、用户设计的动态评分和分阶段实施记录；可运行配置见第 3.2、4、8、9 节。研究构想来自用户提供的原指南，工程事实以本节列出的源码为依据。
 
 ## 1 当前源码事实与原指南的差异
 
@@ -12,7 +12,7 @@
 | 最终选择 | `src/core/ComponentManager.cc::pickBranchVar` 的 PB 重载 | VS=1 以 exscore 为首关键字，再频率，再 activity；VS=0 使用频率与 exscore 之和及活动度阈值 |
 | 相位使用 | `src/core/Main.cc`、`Counter.cc::copyPBInsPhase/count_main` | Main 按 useCoeffPhase 决定是否复制系数相位，count_main 从 phase 决定第一分支 |
 | 已迁移的结构策略 | `src/core/heuristic.h/.cc` | Dom、Random、Wdeg、DomWdeg、DHP、DHP-P、BC、BC-P、DomWdeg-P、SHP |
-| 当前残余行视图 | `ComponentManager::effectiveRow/buildHeuristicView` | 读取化简覆盖层、扣除真实赋值贡献；当前结构视图仅保存支持，尚不足以计算动态数值评分 |
+| 当前残余行视图 | `ComponentManager::effectiveRow/buildHeuristicView` | 读取化简覆盖层、扣除真实赋值贡献；结构视图保存支持，numeric=true 时保存精确系数和 gap |
 | P 状态 | `HeuristicPathState`、Component 和 Decision | 不可变候选顺序与分支独立游标；第二值分支和子组件从决策快照继承 |
 | 当前配置 | `src/core/Config.cc/.h` | heuristic 默认 legacy；vcis 支持 auto/on/off/gap/gap-tight/gap-p/gap-tight-p；随机种子默认 1 |
 
@@ -27,7 +27,7 @@ TD(x) = C * (max_distance - distance[x]) / max_distance
 exscore(x) = (TD(x) + StaticVCIS(x)) / 2
 ```
 
-这是实际合成方式，不是把 GPMC 的完整变量选择压成一个标量后简单相加。VS=1 的比较次序是 exscore、当前变量频率、activity；VS=0 的阈值规则并不构成普通的全序，不能拿一个统一排序函数冒充完全相同的行为。
+这是实际合成方式，不是把 GPMC 的完整变量选择压成一个标量后简单相加。VS=1 的比较次序是 exscore、初始化时的变量出现频率、当前 activity；VS=0 的阈值规则并不构成普通的全序，不能拿一个统一排序函数冒充完全相同的行为。频率并非逐节点重算的残余度数。2026-12-15 修正了 PB 重载的活动度索引：0 基变量 v 对应 RoundingSat 的 activity[v+1]；Glucose 的 vec 重载仍使用其正确的 0 基索引。
 
 有三个必须保留的配置分支：
 
@@ -149,7 +149,11 @@ VS=0 的动态接线和相位独立控制不在第一版范围内。不增加 on
 
 新 Gap-P/GapTight-P 在刷新时按最终综合排序取 Top-K，候选总数包括本次立即选择的变量，保存剩余部分。K=1 表示后代没有可复用项，应与非 P 模式逐次重算的选择一致。`-vcis-pool-size` 默认 16，参数不得与简化阈值或既有工作预算共用。
 
-第一版仅支持 VS=1，因此综合排序可定义为 ExtraDynamic 降序、当前频率降序、与基线一致的 activity 键降序，最后稳定变量 ID 升序。必须核验活动度的编号政策，并在接线阶段给出回归证据。
+第一版仅支持 VS=1，因此综合排序为 ExtraDynamic 降序、初始化时的出现频率降序、当前 activity 降序，最后稳定变量 ID 升序。当前已核验并修正 PB 活动度编号，见第 1.1、9 节。
+
+现在统一由 `-heuristic-pool` 控制候选复用，默认开启，但只在 `-P` 模式生效。`-no-heuristic-pool` 令 BC-P/DHP-P/DomWdeg-P 分别按 BC/DHP/DomWdeg 运行，gap-p/gap-tight-p 分别按 gap/gap-tight 每次重算；此时不创建、消费或继承候选池。DomWdeg 仍维护评分需要的失败权重，而 BC/DHP 停止维护仅用于 P 并列排序的权重。该开关与旧 `watchCand` 无关，后者服务于原有计数/d-DNNF 流程。
+
+结构 P 的候选只有一个时不分配共享列表；两类 P 消费最后一个候选后，后代状态立即释放已耗尽列表。父节点/兄弟/相反赋值分支仍拥有独立游标，不能因此清空它们的未消费状态。动态 K=1 即使收到旧池也必须忽略，行为等于非 P。
 
 复用现有不可变列表与分支游标生命周期：组件保存输入状态，决策节点保存选点后的后代初始快照；子组件和相反赋值分支分别继承，回跳释放离开的状态。缓存命中不恢复旧队列，候选信息不进入计数缓存 key。
 
@@ -195,3 +199,13 @@ DHP、DHP-P、BC、BC-P、SHP、Dom、Random、Wdeg、DomWdeg、DomWdeg-P 已有
 配置示例：`-heuristic=legacy -td -vs=1 -vcis=gap`、`-vcis=gap-tight`、`-vcis=gap-p -vcis-pool-size=16`、`-vcis=gap-tight-p -vcis-pool-size=16`。新增模式仍限 exact MC、无 d-DNNF、无外部 varscore。相位保持静态默认策略。日志打印具体动态名称与重算/P 命中计数；视图构建和评分分别计时。测试覆盖 TD 非零时的合成排序、频率/活动度平分处理、非 P 不复用、K=1 与非 P 决策数一致、K>1 命中以及双分支/分解/回跳。
 
 集成后的完整回归：普通构建 46/46、GLPK 构建 52/52 通过。精确计数回归分别完成 3009 次和 2478 次检查，包含动态模式、K=1 与 K=3，以及简化/缓存/回跳配置变化。没有新增独立 sum 模式，原有静态默认入口继续保留。
+
+## 9 2026-12-15 源码审查与去冗余
+
+已修正活动度编号错误，并取消不需要的行视图：Dom/Random 及 SHP 的搜索选点只建立变量作用域；SHP 仍在根构造一次行视图。结构 P 和动态 P 命中时也只建立作用域，保留候选过滤，避免重复扫描约束。没有增量维护第二套超图或在行变化后使用过期 residual。
+
+动态评分刷新只计算当前请求的 Gap 或 GapTight，省去另一项有理数除法和数组；公开的纯评分函数仍可以同时返回两项供研究/手算验证。数值视图按变量排序一次后同时填充 support 和 coefficient，不再分别排序。P 命中也不准备不用的 TD/频率/activity 数组。
+
+Gap 的贡献仍为 `min(a,s)/s`；GapTight 的贡献仍为 `min(a,s)/U`，其中 U 是该行全部未赋值文字的原系数和，T=`s/U`。满足行不参与均值，负文字按真实赋值扣减 gap，覆盖层变化/Undo 取当前有效内容，最终仍为 `(FrozenTD + PB)/2`。浮点评分只影响选点，不进入 LP 证明或计数缓存键。
+
+审查详情与本轮验证结果见 [启发式与 LP 审查记录](../docs/heuristics/REVIEW_20261215_CN.md)。上一节测试数字属于先前交付，不替代本轮验收。

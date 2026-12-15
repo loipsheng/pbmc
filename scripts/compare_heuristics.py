@@ -56,7 +56,7 @@ def sample(root, per_family, minimum, maximum):
 
 
 def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
-    command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-no-ddnnf", "-vs=1",
+    command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=1",
                f"-heuristic={mode}", f"-heuristic-seed={seed}",
                "-heuristic-fallback=legacy", f"-cs={cache_mb}", f"-mem-lim={memory}"]
     command += (["-simp-cache=residual"] if profile == "residual"

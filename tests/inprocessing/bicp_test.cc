@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-class TestCounter final : public GPMC::PBcounter<mpz_class> {
+class TestCounter final : public GPMC::PBcounter {
 public:
 	explicit TestCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
@@ -18,17 +18,15 @@ public:
 		}
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_);
 		validateRows(true);
 		return true;
 	}
@@ -87,8 +85,18 @@ public:
 	}
 
 	bool scanAll() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.bicp_candidates == 40 && simp_stats.bicp_probes == 80;
+		const auto saved_trail = trail;
+		const auto saved_reasons = Reason;
+		const auto saved_phase = phase;
+		const auto saved_activity = activity;
+		for (unsigned round = 1; round <= 3; ++round)
+			if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
+					simp_stats.bicp_candidates != 40 * round ||
+					simp_stats.bicp_probes != 80 * round ||
+					trail != saved_trail || Reason != saved_reasons ||
+					phase != saved_phase || activity != saved_activity)
+				return false;
+		return true;
 	}
 };
 

@@ -1,5 +1,7 @@
 # PBMC Component Cache 单次记录排序
 
+后续实现更新见 [EDPLLSim/PBMC 逐项复核](cache_edpllsim_followup_20261215_CN.md)：该轮新增数值模板 ID 排序、同 LHS 最大 gap 合并、residual gap 饱和及可选 N*M 准入。本文下述实现与测量保留为当时版本记录。
+
 审查及实现日期：2026-12-14。
 
 本次按用户确认的范围修改 PBMC，保留当前缓存键格式，只删除重复的记录排序。EDPLLSim 两份源码均未修改。

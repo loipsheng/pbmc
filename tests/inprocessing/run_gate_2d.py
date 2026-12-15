@@ -150,7 +150,7 @@ def main() -> int:
         stderr=subprocess.STDOUT,
         check=False,
     )
-    if rejected.returncode == 0 or "requires exact MC" not in rejected.stdout:
+    if rejected.returncode == 0 or "only supports exact MC" not in rejected.stdout:
         raise AssertionError("bypass was accepted outside the exact-MC framework")
 
     print("Gate 2D cache bypass ownership and exact-MC tests passed")

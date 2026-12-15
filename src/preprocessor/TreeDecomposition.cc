@@ -21,10 +21,9 @@ using namespace std;
 
 // Graph
 
-// added for pb constraints
 Graph::Graph(int vars, const std::vector<rs::CRef>& constraints, const rs::ConstraintAllocator& ca) {
 	clear();
-	init(vars); // init seems to treat vars as 0 indexed
+	init(vars);
 	for(const auto& cr : constraints) {
 		const rs::Constr& C = ca[cr];
 		// primal graph only concerns with variables at beginning
@@ -33,33 +32,6 @@ Graph::Graph(int vars, const std::vector<rs::CRef>& constraints, const rs::Const
 				for (size_t j = i+1; j < C.size(); j++) {
 					addEdge( rs::toVar(C.lit(i))-1, rs::toVar(C.lit(j))-1 );
 				}
-			}
-		}
-	}
-}
-// end of added for pb constraints
-
-Graph::Graph(int vars, const vector<vector<Glucose::Lit>>& clauses)
-{
-	clear();
-	init(vars);
-	for(const auto& clause : clauses)
-		for(int i=0; i<clause.size(); i++)
-			for(int j=i+1; j<clause.size(); j++)
-				addEdge(var(clause[i]), var(clause[j]));
-}
-Graph::Graph(int vars, const vector<vector<Glucose::Lit>>& clauses, const vector<vector<Glucose::Lit>>& learnts, vector<int>& freq)
-{
-	clear();
-	init(vars);
-	freq.resize(vars*2, 0);
-
-	for(const auto& cls : {clauses, learnts}) {
-		for(const auto& clause : cls) {
-			for(int i=0; i<clause.size(); i++) {
-				freq[toInt(clause[i])]++;
-				for(int j=i+1; j<clause.size(); j++)
-					addEdge(var(clause[i]), var(clause[j]));
 			}
 		}
 	}
@@ -96,15 +68,6 @@ void Graph::addEdge(int v1, int v2)
 	adj_mat[v2].SetTrue(v1);
 	edges++;
 }
-bool Graph::isClique(const vector<int>& adj)
-{
-	for(int i=0; i<adj.size(); i++)
-		for(int j=i+1; j<adj.size(); j++)
-			if(!hasEdge(adj[i], adj[j])) return false;
-
-	return true;
-}
-
 void Graph::toDimacs(ostream& out, bool withHeader)
 {
 	if(withHeader)

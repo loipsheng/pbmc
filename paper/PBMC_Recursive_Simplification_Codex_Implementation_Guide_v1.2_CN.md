@@ -1,5 +1,9 @@
 # PBMC 递归简化模块：Codex 分阶段编码、验收与缓存迁移实施指南（v1.2，持续更新）
 
+> **2026-12-15 单一交付构建记录**：见 **17.22**。GLPK 为必要依赖，当前 Makefile 和运行路径见[项目 README](../README.md)，LP 与非 LP 仍在同一个 `Simplifier::run()` 中，仅用 `-ablation` 消融。取消独立 LP 构建入口和无 GLPK 生产变体；历史章节中的双构建路径及结果保留作历史记录，不是当前使用方法。SC 的 occurrence 超图候选定位和按残余 Jaccard 排序已实现，没有 Top-8 截断。
+
+> **2026-12-15 框架审查与去冗余**：第 **17.21** 记录本轮真实顺序、LP 临时精确求解器内存泄漏修复、SC 辅助行筛选修复与 BICP 快照复用。没有重排技术、修改消融编号或恢复预算；Reason/等式/Undo/cache 契约不变。该节同时记录尚未优化的热点，不把一次源码审查称为所有输入上的完整正确性证明。
+
 > **2026-12-14 GLPK 迁移检查**：已核对固定变量边界问题，见 **17.20**。PBMC 当前先消元已赋值变量、更新 residual RHS，GLPK 输入列均为未赋值变量的 `[0,1]`，没有固定列原地更新路径；不把 EDPLLSim 的固定列修复机械套到这里。共享优化入口新增 `GLP_EBOUND` 显式模型错误检查，不能再静默当作 unknown 或 UNSAT；原整数优化、精确复核、Reason/cache 协议不变。
 
 > **2026-12-11 最新合同（优先于下列历史记录）**：普通精确 MC 默认启用所有可用技术，技术启停只用 `-ablation`；总开关和独立 LP 模式均已移除。按用户最新要求，全部简化及 RootK 的候选/work/变量/局部时间等预算也已删除，当前完整扫描范围和复杂度见 **17.19**；17.18 为上一轮有预算接口的历史记录。数值、精确证明、Reason/Undo/等式/cache 安全检查保留，work 仅统计，不控制停止。实际源码为 `src/`，归档不参与构建且不更新；K 仍只有根统计，未启用阶段选路。
@@ -2064,6 +2068,81 @@ SC 更一般地，若每个排除项有 R 个不同 ratio，则一对行的代�
 **本轮验收**：普通 Release **46/46**（24.25 秒）、GLPK Release **52/52**（23.71 秒）全部通过；GLPK + PaToH Debug 的 **ASan/UBSan LP/消融/计时专项 8/8**（10.90 秒）通过，包括本轮真实 `GLP_EBOUND` 注入与状态不变断言。这是 sanitizer 专项，不冒充重新执行了整个 52 项套件；此前完整 sanitizer 回归的范围及内存测试跳过仍见 17.19。环境为 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，不声明 LeakSanitizer 覆盖；耗时仅为本机并行构建/测试记录，不是性能对比。日志 `/tmp/pbmc-glpk-bounds-{default,lp,asan}-tests.log`。
 
 `bin/pbmc`、`bin-lp/pbmc` 同步验证后的构建，`git diff --check` 通过。没有修改参考 EDPLLSim/历史归档、无关共享结构、数学规则或用户未跟踪目录，未创建 git 提交。后续若引入增量固定列，按本节重新验收初始和更新两个位置；未把迁移来源的 174/205/31 当作 PBMC 验收数字。
+
+### 17.21 整体框架审查、资源修复与去冗余（2026-12-15）
+
+#### 审查范围与真实顺序
+
+本轮重新检查 `src/core/simplify.cc/.h` 全文及 `Counter::simplifyNode()/count_main()` 调度，核对原生传播、Reason、等式双向发布、overlay/undo、组件绑定和相关缓存使用点；未重写原公共数据结构、根预处理、冲突学习或分支启发式。改变运行顺序是另一项算法调度决策，本轮先向用户提供真实状态，未擅自重排。
+
+节点流程仍为：**原生 UP 到不动点 → 无冲突时执行以下简化顺序 → 组件分解 → cache lookup → 分支**。真实传播冲突走原有分析/选择性学习/回跳；恢复状态后重新 UP。任何技术提交 `IMPLIED/ROW_CHANGED/ROW_REMOVED` 都立即返回传播，再从 BRS 重入；不是先在旧 residual 上跑完全部规则再统一提交。
+
+| 调用顺序 | 阶段 | 方法 | 当前作用 | `-ablation` 关闭编号 |
+| --- | --- | --- | --- | --- |
+| 1 | 变量/基础 | BRS `brs()` | 原生不动点审计、满足行删除；已合并 BasicCheck 与原 RIR | 1 |
+| 2 | 变量 | BICP `bicp()` | 双向原生探测：失败文字、公共蕴含，正式 Reason 提交 | 2 |
+| 3 | 变量 | SB-LP `sblp()` | 优化变量上下界产生固定候选，精确 PB 复核 | 10 |
+| 4 | 系数 | CS `cs()` | 单行系数饱和 | 3 |
+| 5 | 系数 | GCD `gcd()` | 系数公因子约简，RHS 精确向上取整 | 5 |
+| 6 | 系数 | Cardinality `card()` | 原生等价基数约束识别/规范化 | 6 |
+| 7 | 系数 | SC `sc()` | 目标行 + 单条 helper 的两行强化，复用 occurrence | 4 |
+| 8 | 系数 | SC-LP `sclp()` | 当前适用辅助行联合优化，精确复核后缩系数或删目标行 | 11 |
+| 9 | 约束 | RPR `rpr()` | 平行/反向平行行比较，冗余删除或真实组件冲突 | 7 |
+| 10 | 约束 | RSR `rsr()` | 精确差分界的广义包含删除 | 8 |
+| 11 | 约束 | RUP `rup()` | 隔离公式加入目标否定，只用原生传播检验冗余 | 9 |
+| 12 | 约束 | RIR-LP `rirlp()` | 排除目标后优化其左式，精确复核冗余并删除 | 12 |
+
+**编号不是执行次序**；例如 `10` 是 SB-LP，不是第十个调用。GLPK 未编译时三种 LP 不执行。这里的 LP 后端仍是 0/1 整数优化，不是只做连续松弛。`syncDirty()` 是 CS/GCD/Cardinality 之前的调度辅助，不是第十三项技术。RV 体现在按 trail 构造残余行，没有独立消融入口；Equality-aware 是所有规则的安全要求，独立 Equality-specific 技术仍未实现。根预处理与 RootK 诊断不属于以上 12 项，K 仍未选路。
+
+#### 两个已复现问题
+
+1. **LP 临时精确检查器缺少资源释放**。原 `ExactSolver` 继承的 `rs::Solver/ConstraintAllocator` 没有释放原始 `ca.memory` 的析构函数。每次 exact checker 都创建新 arena，安全大系数约束还持有独立 heap 对象。RUP 已有局部析构修补，但三种 LP 共用的精确检查器没有它。新增回归在旧生产实现上失败：预热后连续 8 次真实检查，虚拟内存增长 **35684352 字节**；这不是最终模型数比较能发现的问题。
+2. **SC 错把目标准入条件应用于 helper**。原来只有本身能成为 SC 目标的行才进入索引；若一行在当前 trail 下未饱和，即使其母版残余经安全截顶后能作 helper，也被整个排除。回归原式 `5x1+3x2+2x3>=5` 与 `5x2+3x3+2x4>=5`，令 `x4=1`，第二行未赋值系数为 5/3、gap 为 3；它不能直接作为当前实现的目标，但作为 helper 可证明第一行 `x1` 系数缩到 3。旧实现漏做该步，新增单测失败。该问题是漏简化，不据此宣称旧计数错误。
+
+旧实现的两项失败日志：`/tmp/pbmc-simp-review-baseline-tests.log`。测试先于生产修改编译并执行，不能用编译前的旧测试二进制或只检查最终计数作为复现证据。
+
+#### 实际修复与简化
+
+- **一个 `ProofSolver` 管理两类隔离检查器的资源**：仍放在 `simplify.cc`，复用原生 solver；`input()` 沿用 LP 的原生输入路径，`conflict()` 沿用 RUP 的传播路径，不把 RUP 改成完整 SAT 搜索。退出时对 `constraints` 中仍持有的对象 `freeUp()`，再释放 arena；原生 `reduceDB()` 已释放并移除的对象不二次释放。覆盖正常 SAT/UNSAT/假设不一致、提前返回及异常的对象生命周期，不修改全局/主搜索 solver 的析构协议。
+- **SC 目标/helper 分别准入**：行的 target 或 helper 任一可用即保留视图，目标循环跳过无 target 的行；helper 仍取活动母版残余、按原规则截顶，使用原 occurrence 索引并在提交前重验。没有使用任意伪造 overlay 作为证明依据，也没有新增多条非 LP helper 联合定理。`sc_rows` 现在统计保留的目标或 helper 行视图数，不能误称全部都是可改写目标。另减少一次不必要的 residual 内容深复制。
+- **BICP 基线每次调用只保存一次**：同一真实节点下所有双向探测都必须恢复到相同基线，因此不再为每个假设重新复制整套 trail/Reason/phase/活动度/约束状态。正常与异常共用一个 `restore`；每次恢复与逐项校验仍保留，正式蕴含提交仍立即返回。原生工作量按每次 `getDetTime()` 差值计量，`NTRAILPOPS` 保持单调，不能为减少统计而破坏 watched 扫描代数。减少的是重复快照创建/分配，不是删除每次恢复，更不宣称整体 BICP 最坏复杂度发生阶数改善。
+- **直接去冗余**：11 处相同组件 ClID 筛选代码收为短函数 `rowScope()`；它每次构造当前作用域，不缓存可能过期的 residual。三个 GLPK 输出状态恢复使用同一个短作用域对象；移除 SC-LP/RIR-LP 局部候选中写入但从不使用的 `group` 字段（真正等式身份仍从 RowInfo 校验）；Undo 恢复移动已消费的内容，避免两次深复制；`run()` 最后一项直接返回。没有新增规则 namespace、通用插件层、预算/开关或修改公共头文件。
+
+#### 依赖与后续热点
+
+各项消融可分别关闭，但不是数学上互不相关：GCD/Cardinality 和 SC 目标目前要求残余满足相应饱和前提，关闭 CS 可减少它们的适用机会；本轮修复的是不必要的 **helper** 排除，没有偷偷把目标前提去掉。三种 LP 位置、BICP 与廉价系数规则的先后，留给用户统筹与对照实验，不能仅按调用名推断哪个顺序更快。
+
+`solverRef/findRow/findGroup` 的部分线性定位、各规则重复构建 residual、CS/GCD/Cardinality 的相似但带不同统计/等式事务的遍历、LP 反复建模/证明重建和 RootK 大例完整计算仍有优化空间。本轮没有为缩短文件强行合并其不同证明语义。特别是 `ComponentBind.cref` 属于 **ComponentManager 自己的 allocator 副本**，不能直接拿去索引主 solver 的 `ca` 来“加速” `solverRef()`；后续若增加定位缓存，必须处理 GC/版本/对象所有权，而不是复用错误地址。
+
+#### 回归要求与结果
+
+新增 Linux `revision_lp_proof_memory`：两组小系数/安全大系数母版，伪造但不获证明的 LP 候选，要求完整执行 **520 次真实 exact rejection**、不提交赋值；256 MiB 进程地址空间限制和 16 MiB 预热后增长阈值只属于测试，不是生产简化额度。修复后实测预热后虚拟空间增长 **0 字节**；这不是全项目无泄漏证明。ASan 下该 RLIMIT_AS 测试明确返回 77，原因仍是影子地址空间不兼容；普通单测另执行两组各 16 次 proof，保证 sanitizer 并不跳过重复构建/销毁的功能覆盖。
+
+BICP 的 40 候选/80 probes 验证重复三次，检查累计 120/240 且 trail、Reason、phase、活动度不变；保留失败文字、公共蕴含、等式、GC 后恢复测试。SC 新单测在正式决策/UP 后检查缩系数、原始约束对象与 Reason 不变，独立穷举脚本比较带 `x4=1` 前提的改写前后完整模型集合。原三 cache、dirty 唤醒、Undo、等式、数值拒绝、GLP_EBOUND 故障注入和计数 oracle 均继续执行。
+
+**最终验收**：普通 Release **46/46**（17.45 秒）、GLPK Release **53/53**（16.91 秒）通过；GLPK + PaToH Debug 的完整 ASan/UBSan 回归 **51 项通过、2 项明确跳过、0 失败**（266.12 秒）。两个跳过项为 RUP 与新增 LP 的 RLIMIT_AS 内存测试，两者在 Release 实际执行并通过；sanitizer 仍执行重复 proof 功能、等式、Reason/GC/Undo、SC、新旧 cache 和独立 MC oracle，不把跳过计作通过。环境沿用 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`，未声明 LeakSanitizer 覆盖。日志 `/tmp/pbmc-simp-review-{default,lp,asan}-tests.log`；耗时只是本次环境记录，不用于性能比较。
+
+生产 `simplify.cc` 从 2759 行减为 2702 行，净减少 57 行；不以行数代替正确性或性能验证。`bin/pbmc`、`bin-lp/pbmc` 已同步 Release 构建，`git diff --check` 通过，未创建提交。没有改动原公共头文件/计数回跳/缓存协议、用户未跟踪的 EDPLLSim 副本或历史归档。本轮不宣称全 PB 数据集性能提升或发现了错误解数；下一步由用户先统筹表中的阶段/技术顺序，再做单独的调度变更与差分实验，不提前恢复预算或启用 K 自动选路。
+
+### 17.22 SC 超图优先选择核实与统一交付（2026-12-15）
+
+**SC 已实现的选择机制**：以变量为顶点、约束支持集为超边；复用 `ComponentManager::rowOccurrences()` 的冻结 incidence，不维护第二套超图。对目标行的每个未赋值变量查 occurrence，过滤当前组件、失活行和自身，再对母版残余支持重新检查交集。候选按 `|support(target) ∩ support(helper)| / |support(target) ∪ support(helper)|` 降序排序，相同分数按 RowVersionID 稳定排序；比较使用整数交叉乘法，不用浮点 Jaccard。没有 Top-8 或候选额度，只有有效提交才返回传播；冻结 occurrence 只定位候选，不当作逻辑证明。既有 indexedHelper/disjointIndex/full-scan 测试覆盖相关候选优先于干扰行、失活过滤、不相交排除和完整配对。
+
+这属于超图重叠启发式，不是调用 PaToH 分区来选择 SC helper。非 LP SC 仍是“一个目标 + 一条 helper”的两行定理；多条 helper 同时联合优化由 SC-LP 实现，不能把候选超图索引误报成已经实现任意多辅助行的非 LP 联合推理。
+
+**为何曾有两套目录**：`build-lp/bin-lp` 是含 GLPK 的构建产物，普通 `build/bin` 曾可不含 GLPK；不是另一个 SC/LP 算法源码。运行时 LP 独立模式在 17.18 已删除，但构建接口没有同步收敛，这是本轮清理对象。LP 与非 LP 早已在同一 `run()`，此次不改变技术顺序或数学规则。
+
+**当前唯一交付合同**：
+
+- `make` / `make release` 在 `build/` 编译，输出 `bin/pbmc`，内含全部 LP/非 LP 技术；GLPK 为必需依赖。`make` 复用/构建仓库内 GLPK，直接 CMake 缺少库时报错并提示依赖准备，不静默省略技术。
+- 删除 `release-lp/debug-lp/test-lp/reviewer-lp` 和 `build.sh rlp/dlp` 入口，不保留别名。`make check` 运行同一 `build/` 的全部测试。审稿人 `make reviewer` 准备本地 GMP/GLPK 后，也输出同一个 `bin/pbmc`，`check-reviewer` 检查同一构建目录。
+- 删除 `PBMC_USE_GLPK` 构建选项、源代码中无后端空操作/输出分支；原缓存中的该选项被清除，防止 OFF 旧值造成误读。保留 `PBMC_GLPK_ROOT` 指定库安装路径，它不是算法模式。所有三种 LP 测试均纳入统一构建。
+- Release 与 Debug 只是优化/诊断编译配置，不是 LP/非 LP 算法变体。保留普通 Debug、静态链接工具入口，不额外产生 LP 专属版本。PaToH 的可选启发式依赖与本次统一 GLPK 无关，未擅自改动。
+- README、Makefile、build/clean 脚本及审稿人依赖说明同步修改；不修改用户其他缓存、启发式工作或历史归档。旧 LP 产物在统一构建验收后移出工作区，放入 `/tmp` 恢复目录，而不是删除技术实现或依赖源码。
+
+**验收**：真实执行 `make release JOBS=2`、`make check JOBS=2`，统一 Release **53/53** 通过（9.73 秒），包含 SC occurrence/排序/完整扫描、三种 LP、故障注入、资源回归、缓存与启发式交叉计数。日志 `/tmp/pbmc-unified-build.log`、`/tmp/pbmc-unified-tests.log`。同一个 `bin/pbmc` 全开/关闭 10:11:12 均得到示例 MC=5；详细输出确认 GLPK 后端与全开消融。已移除的 `build.sh rlp` 与 `make release-lp` 均明确拒绝，未生成旧目录。shell 语法与 `git diff --check` 通过。
+
+核对三个旧目录均为本项目的生成物后，将 `build-lp/`、`bin-lp/`、`build-reviewer-lp/` 移至可恢复目录 `/tmp/pbmc-retired-lp.StMgQV`，当前工作区不再保留它们；未删除源码、依赖或用户缓存/启发式改动。审稿人入口已同步并用 dry-run 核对，不把 dry-run 报成重新执行了本地 GMP 自检；本轮未重跑 sanitizer，前次结果范围仍见 17.21。技术顺序仍按 17.21，未来阶段选路由用户另行统筹，不新增开关或预算。
 
 ## 18. 用户关注点与待决策事项（持续维护）
 

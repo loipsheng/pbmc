@@ -4,16 +4,10 @@
 
 # CMake/Make build products.
 /build/
-/build-debug/
-/bin/
-/bin-debug/
-/build-lp/
-/build-debug-lp/
-/bin-lp/
-/bin-debug-lp/
+/pbmc
 /.deps/
 
-# Upstream repositories downloaded by setup-complete-code.sh.
+# Historical upstream checkouts.
 /temp-source-clones/
 
 # Common compiler and editor artifacts.
@@ -25,6 +19,5 @@
 
 # Optional CMake configurations and local proprietary dependency installs.
 /build-*/
-/bin-*/
 /lib/patoh/
 __pycache__/

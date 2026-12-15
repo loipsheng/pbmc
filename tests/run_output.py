@@ -39,7 +39,7 @@ def main():
         return result.stderr + result.stdout
 
     for filename, expected in (("two-components.opb", "9"), ("unsat.opb", "0")):
-        case = ROOT / "examples/opb" / filename
+        case = ROOT / "tests/examples" / filename
         for level in (0, 1, 2):
             output = run(case, f"-verb={level}")
             assert parse_count(output) == expected, output
@@ -60,7 +60,7 @@ def main():
                 assert "c o [Root input]" in output
                 assert "c o SAT starts" not in output
 
-    case = ROOT / "examples/opb/two-components.opb"
+    case = ROOT / "tests/examples/two-components.opb"
     for cache in ("legacy", "bypass", "residual"):
         output = run(case, f"-simp-cache={cache}")
         assert parse_count(output) == "9", output
@@ -98,13 +98,6 @@ def main():
         output = run(case, f"-varscore={scores}")
         assert parse_count(output) == "9"
         assert parse_stats(output)["Tree decomposition"].startswith("bypassed")
-
-    for mode, label, expected in ((1, "Weighted model count", 3),
-                                  (2, "Number of projected solutions", 1),
-                                  (3, "Weighted projected model count", 1)):
-        output = run(ROOT / "examples/opb/or.opb", f"-mode={mode}", "-verb=0")
-        assert f"{label}: {expected}" in output, output
-        assert parse_count(output) is None
 
     huge = "9" * 1000
     assert parse_count(f"Status: SATISFIABLE\nCounting mode: mc\nNumber of solutions: {huge}\n") == huge

@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-class TestCounter final : public GPMC::PBcounter<mpz_class> {
+class TestCounter final : public GPMC::PBcounter {
 public:
 	explicit TestCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
@@ -24,6 +24,12 @@ public:
 				before.emplace_back(row.version, solverRef(row.version));
 		}
 		if (before.size() != 2) return false;
+
+		// A cached vector slot must survive changes in constraint ordering.
+		std::swap(constraints.front(), constraints.back());
+		for (const auto& old : before)
+			if (solverRef(old.first) != old.second) return false;
+		std::swap(constraints.front(), constraints.back());
 
 		garbage_collect();
 		validateRows(false);
@@ -46,13 +52,12 @@ int main() {
 			"* #variable= 3 #constraint= 1\n"
 			"+1 x1 +1 x2 +1 x3 = 1 ;\n");
 	counter.load(input);
-	counter.pbins.renumberVar();
-	counter.pbins.makeRenumberedCoeffPositive();
-	counter.pbins.simplifyRenumberedConstraint();
+	counter.pbins.prepareRows();
+	counter.pbins.preprocessRows();
 	if (counter.pbins.inferredUnsat) return 1;
 	counter.pbins.computeVarCoeffScore(counter.config.coef_tdscore, false);
 	counter.setNbVars(counter.pbins.vars, true);
-	counter.copyPBInsNPVar();
+
 	counter.copyPBInsPhase();
 	if (!counter.addRows()) return 1;
 	return counter.compactAndCheck() ? 0 : 1;

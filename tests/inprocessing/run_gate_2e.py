@@ -104,6 +104,14 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
     for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache reduce"):
         if stat(residual, name, "single-sort") != stat(baseline.stdout, name, "two-sort"):
             raise AssertionError(f"{instance.name}: {name} differs between sort modes")
+    # Admission is a performance policy; rejected states must still preserve
+    # traversal/pollution bookkeeping and the exact answer in either cache.
+    for limit in (1, 20):
+        for mode in ("legacy", "residual"):
+            capped = run(solver, instance, mode, *options, f"-cache-max-cells={limit}",
+                         "-cache-max-age-inserts=1")
+            if count(capped, f"{mode}/cells={limit}") != expected:
+                raise AssertionError(f"{instance.name}: admission changed the exact count")
 
 
 def random_opb(rng: random.Random, index: int) -> str:
@@ -174,6 +182,15 @@ def main() -> int:
             if expected == 0:
                 continue
             check_case(solver, instance, "-vs=0")
+            # Enable all simplifiers as well: CS/SC may change both LHS and
+            # gap, while admission can reject an ancestor and admit children.
+            for limit in (0, 1, 20):
+                for age in (0, 1):
+                    changed_rows = run(solver, instance, "residual", "-vs=0",
+                                       f"-cache-max-cells={limit}",
+                                       f"-cache-max-age-inserts={age}")
+                    if count(changed_rows, f"live-overlay/cells={limit}/age={age}") != expected:
+                        raise AssertionError(f"{instance.name}: live-overlay cache count differs")
             accepted += 1
     if accepted != 30:
         raise AssertionError("could not generate enough random exact-MC cases")

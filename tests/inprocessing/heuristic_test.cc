@@ -13,7 +13,7 @@ static void require(bool ok, const char* message) {
     if (!ok) throw std::logic_error(message);
 }
 
-class ScoreCounter : public PBcounter<mpz_class> {
+class ScoreCounter : public PBcounter {
 public:
     explicit ScoreCounter(Configuration& options) : PBcounter(options) {}
     void check(bool td, bool vcis, bool coefficient_phase) {
@@ -24,11 +24,9 @@ public:
         std::istringstream input("* #variable= 3 #constraint= 2\n"
             "+2 x1 +1 ~x2 >= 2 ;\n+1 x2 +1 x3 >= 1 ;\n");
         load(input);
-        pbins.renumberVar();
-        pbins.makeRenumberedCoeffPositive();
+        pbins.prepareRows();
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
         setNbVars(pbins.vars, true);
-        copyPBInsNPVar();
         copyPBInsPhase();
         setExtraVarScore();
         // Preserve the original automatic TD skip, but never enable a separate
@@ -52,25 +50,24 @@ static HeuristicView graph(std::vector<int> variables,
     return view;
 }
 
-class ViewCounter : public PBcounter<mpz_class> {
+class ViewCounter : public PBcounter {
 public:
     explicit ViewCounter(Configuration& options) : PBcounter(options) {}
     void run() {
         std::istringstream input("* #variable= 3 #constraint= 2\n"
             "+1 x1 +1 x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n");
         load(input);
-        pbins.renumberVar();
-        pbins.makeRenumberedCoeffPositive();
-        pbins.simplifyRenumberedConstraint();
+        pbins.prepareRows();
+        pbins.preprocessRows();
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
         setNbVars(pbins.vars, true);
-        copyPBInsNPVar(); copyPBInsPhase();
+        copyPBInsPhase();
         require(addRows(), "view import");
         import();
-        cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+        cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
         require(!runPropagationWithoutLearnt(true), "unexpected root conflict");
         syncAssign();
-        require(cmpmgr.splitComponent(assigns, lit_weight) == 1, "view decomposition");
+        require(cmpmgr.splitComponent(assigns) == 1, "view decomposition");
         auto view = cmpmgr.buildHeuristicView(assigns);
         require(view.variables == std::vector<int>({0, 1, 2}), "zero-based stable IDs");
         require(view.rows.size() == 2, "view row count");
@@ -119,17 +116,18 @@ public:
     }
 };
 
-class NumericCounter : public PBcounter<mpz_class> {
+class NumericCounter : public PBcounter {
 public:
     explicit NumericCounter(Configuration& options) : PBcounter(options) {}
     void run() {
         std::istringstream input("* #variable= 4 #constraint= 1\n"
             "+8 x1 +4 ~x2 +3 x3 +3 x4 >= 10 ;\n");
-        load(input); pbins.renumberVar(); pbins.makeRenumberedCoeffPositive();
+        load(input);
+        pbins.prepareRows();
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
-        setNbVars(pbins.vars, true); copyPBInsNPVar(); copyPBInsPhase();
+        setNbVars(pbins.vars, true); copyPBInsPhase();
         require(addRows(), "numeric import"); import();
-        cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+        cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
         auto snapshot = [&]() {
             require(!runPropagationWithoutLearnt(true), "unexpected numeric conflict");
             syncAssign(); return cmpmgr.buildHeuristicView(assigns, true, true);
@@ -153,23 +151,23 @@ public:
     }
 };
 
-class ProbeCounter : public PBcounter<mpz_class> {
+class ProbeCounter : public PBcounter {
 public:
     explicit ProbeCounter(Configuration& options) : PBcounter(options) {}
     void run() {
         std::istringstream input("* #variable= 3 #constraint= 3\n"
             "+1 x1 +1 x2 >= 1 ;\n+1 x1 +1 ~x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n");
         load(input);
-        pbins.renumberVar(); pbins.makeRenumberedCoeffPositive();
+        pbins.prepareRows();
         // Keep failed-literal work for the recursive simplifier.
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
-        setNbVars(pbins.vars, true); copyPBInsNPVar(); copyPBInsPhase();
+        setNbVars(pbins.vars, true); copyPBInsPhase();
         require(addRows(), "probe import");
         import();
-        cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+        cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
         require(!runPropagationWithoutLearnt(true), "probe native root conflict");
         syncAssign();
-        require(cmpmgr.splitComponent(assigns, lit_weight) == 1, "probe component");
+        require(cmpmgr.splitComponent(assigns) == 1, "probe component");
         simplifyNode();
         require(simp_stats.bicp_conflicts > 0, "fixture must find a failed probe");
         const auto& stats = cmpmgr.heuristicEngine().stats();
@@ -178,7 +176,7 @@ public:
     }
 };
 
-class PersistentCounter : public PBcounter<mpz_class> {
+class PersistentCounter : public PBcounter {
 public:
     explicit PersistentCounter(Configuration& options) : PBcounter(options) {}
     void run() {
@@ -186,17 +184,17 @@ public:
             "+1 x1 +1 x2 +1 x3 >= 1 ;\n+1 x1 +1 x4 +1 x5 >= 1 ;\n"
             "+1 x2 +1 x3 >= 1 ;\n+1 x4 +1 x5 >= 1 ;\n");
         load(input);
-        pbins.renumberVar(); pbins.makeRenumberedCoeffPositive();
+        pbins.prepareRows();
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
-        setNbVars(pbins.vars, true); copyPBInsNPVar(); copyPBInsPhase();
+        setNbVars(pbins.vars, true); copyPBInsPhase();
         require(addRows(), "persistent import");
         import();
         if (config.dynamicVCIS != DynamicVCISMode::Off) setExtraVarScore();
-        cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+        cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
         auto split = [&]() {
             require(!runPropagationWithoutLearnt(true), "persistent propagation");
             syncAssign();
-            return cmpmgr.splitComponent(assigns, lit_weight);
+            return cmpmgr.splitComponent(assigns);
         };
         require(split() == 1, "connected parent");
         const bool shp = cmpmgr.heuristicEngine().kind() == BranchHeuristic::SHP;
@@ -207,7 +205,11 @@ public:
         decide(-1); cmpmgr.pushDecision(trail.size());
         require(split() == 2, "first value splits into siblings");
         auto choose = [&]() {
-            return cmpmgr.pickBranchVar(activity, exscore, assigns);
+            const auto before = cmpmgr.heuristicEngine().stats().row_views;
+            const auto v = cmpmgr.pickBranchVar(activity, exscore, assigns);
+            require(cmpmgr.heuristicEngine().stats().row_views == before,
+                    "pool hits and SHP selection must not build residual rows");
+            return v;
         };
         auto completePair = [&](int variable) {
             decide(variable + 1); cmpmgr.pushDecision(trail.size());
@@ -253,6 +255,93 @@ public:
     }
 };
 
+class SelectionCounter : public PBcounter {
+public:
+    explicit SelectionCounter(Configuration& options) : PBcounter(options) {}
+    void run(bool pool_hit, bool reads_rows) {
+        std::istringstream input("* #variable= 3 #constraint= 1\n"
+            "+1 x1 +1 x2 +1 x3 >= 1 ;\n");
+        load(input);
+        pbins.prepareRows();
+        pbins.computeVarCoeffScore(config.coef_tdscore, false);
+        setNbVars(pbins.vars, true); copyPBInsPhase();
+        require(addRows(), "selection import"); import(); setExtraVarScore();
+        cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
+        require(!runPropagationWithoutLearnt(true), "selection propagation");
+        syncAssign();
+        require(cmpmgr.splitComponent(assigns) == 1, "selection component");
+        // Poison the unused slot: the old PB overload read activity[v], so it
+        // selected x1 here rather than the highest-activity variable x3.
+        activity[0] = 100000;
+        activity[1] = 10; activity[2] = 20; activity[3] = 100;
+        cmpmgr.topComponent().heuristic_inherited = {
+            std::make_shared<const std::vector<int>>(std::vector<int>{1, 0}), 0};
+        const auto before = cmpmgr.heuristicEngine().stats().row_views;
+        const int selected = cmpmgr.pickBranchVar(activity, exscore, assigns);
+        const auto& engine = cmpmgr.heuristicEngine();
+        require(engine.stats().row_views == before + reads_rows,
+                "row view is built only when scoring needs it");
+        require(selected >= 0 && selected < 3, "eligible selection");
+        if (pool_hit) require(selected == 1, "reusable pool bypasses ranking");
+        else if (engine.kind() == BranchHeuristic::Legacy || engine.kind() == BranchHeuristic::DHP)
+            require(selected == 2, "PB activity uses one-based RoundingSat IDs");
+        else if (engine.kind() != BranchHeuristic::Random)
+            require(selected == 0, "pool-off follows its base heuristic");
+        if (!pool_hit && engine.kind() != BranchHeuristic::SHP) {
+            require(!cmpmgr.topComponent().heuristic_child.pending,
+                    "disabled or non-P mode retains no candidate pool");
+            cmpmgr.pushDecision(trail.size());
+            require(!cmpmgr.topDecision().heuristic_seed.pending,
+                    "disabled or non-P mode propagates no candidate pool");
+        }
+    }
+};
+
+static void selectionIntegrationChecks() {
+    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::Dom, BranchHeuristic::Random,
+                     BranchHeuristic::SHP, BranchHeuristic::BC_P, BranchHeuristic::DomWdeg_P,
+                     BranchHeuristic::DHP_P}) {
+        if (requiresPatoh(kind) && !patohAvailable()) continue;
+        for (bool use_pool : {false, true}) {
+            Configuration options;
+            options.cntr.doTD = false;
+            options.cm.cacheMode = CacheMode::BYPASS;
+            options.cm.heuristic = kind;
+            options.cm.heuristicPool = use_pool;
+            const bool persistent = isPersistentHeuristic(kind);
+            SelectionCounter counter(options);
+            counter.run(persistent && use_pool, persistent && !use_pool);
+        }
+    }
+    // Exercise both native PB legacy ranking branches.
+    Configuration activity_options;
+    activity_options.cntr.doTD = false;
+    activity_options.cm.cacheMode = CacheMode::BYPASS;
+    activity_options.cm.varSelectionHueristics = 0;
+    SelectionCounter activity_counter(activity_options);
+    activity_counter.run(false, false);
+    for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight,
+                      DynamicVCISMode::GapP, DynamicVCISMode::GapTightP}) {
+        for (bool use_pool : {false, true}) {
+            Configuration options;
+            options.cntr.dynamicVCIS = mode;
+            options.cntr.doTD = true;
+            options.cntr.useVCIS = false;
+            options.cm.cacheMode = CacheMode::BYPASS;
+            options.cm.dynamicVCIS = mode;
+            options.cm.heuristicPool = use_pool;
+            SelectionCounter counter(options);
+            const bool hit = dynamicVCISPersistent(mode) && use_pool;
+            counter.run(hit, !hit);
+            if (dynamicVCISPersistent(mode) && use_pool) {
+                options.cm.vcisPoolSize = 1;
+                SelectionCounter singleton(options);
+                singleton.run(false, true);
+            }
+        }
+    }
+}
+
 static void persistentEngineChecks(HeuristicEngine& engine) {
     for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DomWdeg_P, BranchHeuristic::DHP_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
@@ -265,6 +354,7 @@ static void persistentEngineChecks(HeuristicEngine& engine) {
         auto opposite = engine.select(graph({0, 8}, {{0, 8}}), seed);
         require(a.variable == 0 && aa.variable == 8 && b.variable == 4 && opposite.variable == 0,
                 "persistent branch and sibling filtering");
+        require(!aa.child_state.pending, "consumed structural pool is not passed to descendants");
         require(seed.next == 0 && engine.stats().persistent_hits == 4 &&
                 engine.stats().persistent_rebuilds == 0 && engine.stats().patoh_calls == 0,
                 "inherited queue bypasses scoring and leaves input immutable");
@@ -312,7 +402,9 @@ static void staticEngineChecks(HeuristicEngine& engine) {
     }
     auto root = graph({2, 7, 11, 20, 25}, {{2, 7}, {7, 11}, {11, 20}, {20, 25}});
     engine.configure(BranchHeuristic::DHP_P, 7);
-    auto cuts = *engine.select(root).child_state.pending;
+    auto selected = engine.select(root);
+    auto cuts = selected.child_state.pending ? *selected.child_state.pending :
+        std::vector<int>{selected.variable};
     std::sort(cuts.begin(), cuts.end());
     engine.configure(BranchHeuristic::SHP, 7);
     bool rejected = false;
@@ -380,6 +472,26 @@ static void nonPersistentChecks() {
         if (kind == BranchHeuristic::DHP)
             require(stats.patoh_calls == 2, "non-P DHP repartitions each decision");
     }
+    for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::DomWdeg_P}) {
+        if (requiresPatoh(kind) && !patohAvailable()) continue;
+        HeuristicEngine base, disabled;
+        base.configure(nonPersistentHeuristic(kind), 7);
+        disabled.configure(kind, 7, false);
+        const auto expected = base.select(view);
+        disabled.bumpRows({1});
+        const auto selected = disabled.select(view, stale);
+        require(selected.variable == expected.variable && selected.status == expected.status &&
+                !selected.child_state.pending && disabled.stats().persistent_rebuilds == 0 &&
+                disabled.stats().persistent_hits == 0 && disabled.stats().persistent_skips == 0,
+                "pool-off uses base selection and never maintains candidates");
+        if (kind != BranchHeuristic::DomWdeg_P)
+            require(!disabled.needsWeights() && disabled.stats().weight_updates == 0,
+                    "pool-off BC/DHP do not maintain unused failure weights");
+        HeuristicEngine singleton;
+        singleton.configure(kind, 7);
+        auto one = singleton.select(graph({0}, {{0}}));
+        require(!one.child_state.pending, "singleton structural ranking has no reusable pool");
+    }
 }
 
 static void dynamicScoreChecks() {
@@ -412,11 +524,11 @@ static void dynamicScoreChecks() {
     try { computeDynamicPBScores(graph({0, 1}, {{0, 1}})); }
     catch (const std::logic_error&) { rejected = true; }
     require(rejected, "missing numeric coefficients rejected");
-    PBInstance<mpz_class> instance;
+    PBInstance instance;
     instance.vars = 3;
     PBconstraint a; a.lits = {1, 2, 3}; a.coeffs = {8, 2, 4}; a.rhs = 10;
     PBconstraint b; b.lits = {1, 2}; b.coeffs = {3, 6}; b.rhs = 6;
-    instance.renumberedClauses = {a, b};
+    instance.preparedRows = {a, b};
     instance.computeVarCoeffScore(100, false);
     require(close(instance.varCoeffScores.at(0), 100) &&
             close(instance.varCoeffScores.at(1), 100.0*12/13) &&
@@ -440,6 +552,12 @@ static void dynamicSelectionChecks() {
         DynamicVCISStats ps;
         auto one = selectDynamicVCIS(view, zero, zero, zero, p, 100, 1, {}, ps);
         require(one.variable == fresh.variable && !one.child_state.pending, "K=1 equals non-P selection and retains no pool");
+        const auto before_hits = ps.hits;
+        auto disabled = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, stale, ps, false);
+        auto singleton = selectDynamicVCIS(view, zero, zero, zero, p, 100, 1, stale, ps);
+        require(disabled.variable == fresh.variable && singleton.variable == fresh.variable &&
+                !disabled.child_state.pending && !singleton.child_state.pending && ps.hits == before_hits,
+                "pool-off and K=1 ignore even an injected inherited pool");
         auto batch = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, {}, ps);
         require(batch.child_state.pending && batch.child_state.next == 1, "P stores remaining final-score ranking");
         auto sibling = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, batch.child_state, ps);
@@ -450,6 +568,11 @@ static void dynamicSelectionChecks() {
         for (auto& row : structure_only.rows) row.coefficients.clear();
         require(selectDynamicVCIS(structure_only, zero, zero, zero, p, 100, 3, batch.child_state, ps).variable == sibling.variable,
                 "P hit bypasses numeric view and score recomputation");
+        require(selectDynamicVCIS(structure_only, {}, {}, {}, p, 100, 3, batch.child_state, ps).variable == sibling.variable,
+                "P hit does not require unused TD/frequency/activity arrays");
+        auto last = selectDynamicVCIS(structure_only, {}, {}, {}, p, 100, 3, sibling.child_state, ps);
+        require(last.variable != sibling.variable && !last.child_state.pending,
+                "consumed dynamic pool is not passed to descendants");
     }
     auto ties = graph({0, 4, 8}, {{0, 4, 8}});
     ties.rows[0].coefficients = {1, 1, 1}; ties.rows[0].gap = 1;
@@ -472,6 +595,7 @@ int main() {
         HeuristicEngine engine;
         dynamicScoreChecks();
         dynamicSelectionChecks();
+        selectionIntegrationChecks();
         nonPersistentChecks();
         auto star = graph({2, 7, 11, 20}, {{2, 11}, {7, 11}, {11, 20}});
         engine.configure(BranchHeuristic::BC, 3);

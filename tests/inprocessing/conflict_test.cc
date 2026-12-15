@@ -7,24 +7,22 @@
 #include <string>
 #include <unordered_set>
 
-class ConflictCounter final : public GPMC::PBcounter<mpz_class> {
+class ConflictCounter final : public GPMC::PBcounter {
 public:
 	explicit ConflictCounter(GPMC::Configuration& options) : PBcounter(options) {}
 
 	void prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		require(!pbins.inferredUnsat, "unexpected preprocessing conflict");
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		require(addRows(), "unexpected import conflict");
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		propagate();
 	}
 
@@ -38,7 +36,7 @@ public:
 
 	int split() {
 		syncAssign();
-		return cmpmgr.splitComponent(assigns, lit_weight);
+		return cmpmgr.splitComponent(assigns);
 	}
 
 	void branch(rs::Lit literal) {
@@ -87,10 +85,10 @@ public:
 
 	GPMC::btStateT close() {
 		require(oracle(true) == 0, "missing component-local UNSAT proof");
-		const auto jumps = nbackjumps + nbackjumps_sp;
+		const auto jumps = nbackjumps;
 		const auto learned = learnedStack.size();
 		const auto result = closeBranch();
-		require(nbackjumps + nbackjumps_sp == jumps && learnedStack.size() == learned,
+		require(nbackjumps == jumps && learnedStack.size() == learned,
 				"count-only conflict learned or jumped");
 		return result;
 	}
@@ -137,7 +135,7 @@ public:
 			require(split() == 1, "expected residual child");
 			child = cmpmgr.topComponent().id();
 			// This child really is UNSAT; simulate completion before the parent proof.
-			cmpmgr.cacheModelCountOf(child, mpz_class(0), UNDEF_NODE);
+			cmpmgr.cacheModelCountOf(child, mpz_class(0));
 			cmpmgr.eraseComponentStackID();
 			cmpmgr.popComponent();
 			require(cmpmgr.cache().hasEntry(child), "missing completed cache child");
@@ -234,12 +232,7 @@ public:
 		simp_active_ = true;
 		require(reject(), "accepted conflict during simplification/probe");
 		simp_active_ = false;
-		config.mode = GPMC::WMC;
-		require(reject(), "accepted weighted conflict");
-		config.mode = GPMC::MC;
-		config.ddnnf = true;
-		require(reject(), "accepted non-MC conflict");
-		config.ddnnf = false;
+
 		branch(1);
 		--qhead;
 		require(reject(), "accepted unfinished propagation");
@@ -262,8 +255,7 @@ public:
 		require(static_cast<bool>(conflict), "missing native conflict");
 		std::vector<rs::CeSuper> learned;
 		int level = -1;
-		unsigned lbd = 0;
-		require(analyzePBMC2(conflict, learned, level, lbd) && learned.size() == 1 &&
+		require(analyzePBMC2(conflict, learned, level) && learned.size() == 1 &&
 				level == 0 && limlevel == 1 && decisionLevel() == 3,
 				"did not reproduce assertion/protected-level mismatch");
 		require(learned.front()->vars.size() == 1 && learned.front()->hasLit(-1),

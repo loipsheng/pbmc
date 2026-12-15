@@ -45,24 +45,22 @@ extern "C" int __wrap_glp_intopt(glp_prob* lp, const glp_iocp* options) {
 }
 #endif
 
-class RirlpCounter final : public GPMC::PBcounter<mpz_class> {
+class RirlpCounter final : public GPMC::PBcounter {
 public:
 	explicit RirlpCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula, bool preprocess = true) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		if (preprocess) pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		if (preprocess) pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return !runPropagationWithoutLearnt(true);
 	}

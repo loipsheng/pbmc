@@ -5,24 +5,22 @@
 #include <sstream>
 #include <stdexcept>
 
-class ScanCounter final : public GPMC::PBcounter<mpz_class> {
+class ScanCounter final : public GPMC::PBcounter {
 public:
 	explicit ScanCounter(GPMC::Configuration& options) : PBcounter(options) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		return !runPropagationWithoutLearnt(true);
 	}
 
@@ -67,7 +65,7 @@ std::string star(int rows) {
 }
 
 int main() {
-	GPMC::Component first(0, 0, false), second(0, 0, false);
+	GPMC::Component first(0, 0), second(0, 0);
 	GPMC::SimpNode node;
 	if (!node.begin(&first, {1}) || node.begin(&first, {1}) ||
 			!node.begin(&second, {1}) || !node.begin(&second, {-1})) return 1;

@@ -4,7 +4,7 @@
 #include <sstream>
 #include <string>
 
-class OverlayTestCounter final : public GPMC::PBcounter<mpz_class> {
+class OverlayTestCounter final : public GPMC::PBcounter {
 public:
 	explicit OverlayTestCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
@@ -14,17 +14,15 @@ public:
 				"+1 x1 +1 x2 = 1 ;\n"
 				"+1 x3 +1 x4 >= 1 ;\n");
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_);
 		validateRows(true);
 		return rows_.size() == 3 && groups_.size() == 1;
 	}

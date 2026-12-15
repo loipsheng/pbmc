@@ -16,7 +16,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--solver", required=True, type=Path)
     args = parser.parse_args()
-    cases = sorted((Path(__file__).resolve().parents[1] / "examples/opb").glob("*.opb"))
+    cases = sorted(Path(__file__).with_name("examples").glob("*.opb"))
     assert len(cases) == 6
     checks = 0
     for case in cases:

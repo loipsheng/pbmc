@@ -66,10 +66,33 @@ def main():
                                 raise AssertionError("non-P or K=1 dynamic mode reused a pool")
                             if vcis in dynamic_hits:
                                 dynamic_hits[vcis] += hits
+                            views = re.search(r"Heuristic row views\s+= (\d+), numeric (\d+)", result.stdout)
+                            if not views or tuple(map(int, views.groups())) != (recomputations, recomputations):
+                                raise AssertionError("dynamic pool hit built unused residual rows")
             for (vcis, pool, switches), decisions in dynamic_decisions.items():
                 if vcis.endswith("-p") and pool == 1:
                     if decisions != dynamic_decisions[(vcis[:-2], 1, switches)]:
                         raise AssertionError("K=1 dynamic P mode changed decision count")
+            # With reuse disabled, P names must execute their base strategy,
+            # even when a larger pool size was requested.
+            for vcis in ("gap-p", "gap-tight-p"):
+                switches = ("-simp-cache=residual",)
+                result = subprocess.run([str(args.solver.resolve()), "-verb=2", "-td", "-vs=1",
+                    f"-vcis={vcis}", "-vcis-pool-size=3", "-no-heuristic-pool", *switches, str(case)],
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+                match = re.search(r"^c s exact arb int (\d+)$", result.stdout, re.M)
+                decisions = re.search(r"^c o decisions\s+=\s+(\d+)", result.stdout, re.M)
+                if result.returncode or not match or int(match[1]) != expected:
+                    raise AssertionError(f"{vcis} pool-off: {result.stdout}")
+                if decisions and int(decisions[1]) != dynamic_decisions[(vcis[:-2], 1, switches)]:
+                    raise AssertionError("pool-off dynamic mode differs from non-P decisions")
+                counters = re.search(r"Dynamic VCIS choices\s+= (\d+), recomputations (\d+), hits (\d+)", result.stdout)
+                if counters:
+                    choices, recomputations, hits = map(int, counters.groups())
+                    if hits or choices != recomputations:
+                        raise AssertionError("disabled dynamic pool was maintained")
+                checks += 1
+            base_decisions = {}
             for mode in modes:
                 for switches in (("-ablation=1:2:3:4:5:6:7:8:9:10:11:12",),
                                  ("-simp-cache=bypass", "-no-bj"),
@@ -81,14 +104,40 @@ def main():
                     if result.returncode or not match or int(match[1]) != expected:
                         raise AssertionError(f"{case.name} {mode} {switches}: expected {expected}\n{result.stdout}")
                     checks += 1
+                    if switches == ("-simp-cache=residual",):
+                        decision = re.search(r"^c o decisions\s+=\s+(\d+)", result.stdout, re.M)
+                        if decision:
+                            base_decisions[mode] = int(decision[1])
                     if mode in persistent_hits:
-                        queue = re.search(r"Heuristic P queue\s+= hits (\d+)", result.stdout)
+                        queue = re.search(r"Heuristic P queue\s+= hits (\d+), skips (\d+), rebuilds (\d+)", result.stdout)
                         if queue:
                             persistent_hits[mode] += int(queue[1])
+                            views = re.search(r"Heuristic row views\s+= (\d+), numeric (\d+)", result.stdout)
+                            if not views or tuple(map(int, views.groups())) != (int(queue[3]), 0):
+                                raise AssertionError("structural pool hit built unused residual rows")
+                    if mode in ("dom", "random"):
+                        views = re.search(r"Heuristic row views\s+= (\d+), numeric (\d+)", result.stdout)
+                        if views and any(map(int, views.groups())):
+                            raise AssertionError("variable-only heuristic built residual rows")
                     if mode == "shp":
                         builds = re.search(r"Heuristic SHP\s+= builds (\d+)", result.stdout)
                         if builds and int(builds[1]) > 1:
                             raise AssertionError("SHP root order rebuilt during search")
+            for mode in persistent_hits:
+                result = subprocess.run([str(args.solver.resolve()), "-verb=2", "-no-td",
+                    f"-heuristic={mode}", "-heuristic-seed=7", "-no-heuristic-pool",
+                    "-simp-cache=residual", str(case)], stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, timeout=20)
+                match = re.search(r"^c s exact arb int (\d+)$", result.stdout, re.M)
+                if result.returncode or not match or int(match[1]) != expected:
+                    raise AssertionError(f"{mode} pool-off: {result.stdout}")
+                decision = re.search(r"^c o decisions\s+=\s+(\d+)", result.stdout, re.M)
+                if decision and int(decision[1]) != base_decisions[mode[:-2]]:
+                    raise AssertionError("pool-off structural mode differs from base decisions")
+                queue = re.search(r"Heuristic P queue\s+= hits (\d+), skips (\d+), rebuilds (\d+)", result.stdout)
+                if queue and any(map(int, queue.groups())):
+                    raise AssertionError("disabled structural pool was maintained")
+                checks += 1
         for mode, hits in persistent_hits.items():
             if hits == 0:
                 raise AssertionError(f"{mode} never reused a candidate queue")

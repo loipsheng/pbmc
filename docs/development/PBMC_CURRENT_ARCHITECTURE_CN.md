@@ -1,5 +1,7 @@
 # PBMC 当前代码连接架构与递归简化接入指南
 
+> 本文记录清理前的实现。当前入口、源码路径和依赖见[项目 README](../../README.md)。
+
 > 目录已整理：本文正文记录历史布局与控制流，当前路径、mod 归档及 TD/VCIS 开关以 [整理说明](REPOSITORY_LAYOUT_CN.md) 和 [README](../../README.md) 为准。
 
 > 核对基线：当前工作区提交 `d3ef90e`。

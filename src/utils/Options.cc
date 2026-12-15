@@ -31,9 +31,7 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 using namespace Glucose;
 
 
-std::unordered_set<std::string> Glucose::disabled_print_cat({"PBMC -- Preprocessor",
-    "PBMC -- Tree Decomposition"
-});
+std::unordered_set<std::string> Glucose::disabled_print_cat({"PBMC -- Tree Decomposition"});
 
 std::unordered_set<std::string> Glucose::disabled_print_name({"vs", 
     "cs",
@@ -41,8 +39,6 @@ std::unordered_set<std::string> Glucose::disabled_print_name({"vs",
     "bjthd",
     "coef",
     "natw",
-    "ddnnf",
-    "nnfout",
     "varscore"
 });
 

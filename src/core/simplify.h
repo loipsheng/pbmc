@@ -266,10 +266,8 @@ struct SimpDirty {
 	void clear() { rows.clear(); trail.clear(); undos = 0; }
 };
 
-template <typename T_data>
 class PBcounter;
 
-template <typename T_data>
 class Simplifier {
 	struct CurrentRow {
 		PBconstraint content;
@@ -278,34 +276,30 @@ class Simplifier {
 	};
 
 public:
-	static SimpResult run(PBcounter<T_data>& counter);
+	static SimpResult run(PBcounter& counter);
 
 private:
-	static void syncDirty(PBcounter<T_data>& counter);
-	static bool needs(PBcounter<T_data>& counter, const RowInfo& row, unsigned stage);
-	static void done(PBcounter<T_data>& counter, const RowInfo& row, unsigned stage);
+	static void syncDirty(PBcounter& counter);
+	static bool needs(PBcounter& counter, const RowInfo& row, unsigned stage);
+	static void done(PBcounter& counter, const RowInfo& row, unsigned stage);
 	static CurrentRow effective(
-			PBcounter<T_data>& counter, const RowInfo& row, bool overlay = true);
+			PBcounter& counter, const RowInfo& row, bool overlay = true);
 	static CurrentRow current(
-			PBcounter<T_data>& counter, const RowInfo& row, bool overlay = true);
-	static const RowInfo& findRow(
-			PBcounter<T_data>& counter, RowVersionID version);
+			PBcounter& counter, const RowInfo& row, bool overlay = true);
 	static const EqGroup& findGroup(
-			PBcounter<T_data>& counter, EqualityGroupID group);
-	static void deactivate(PBcounter<T_data>& counter, const RowInfo& row);
-	static SimpResult imply(PBcounter<T_data>& counter, int literal);
-	static SimpResult brs(PBcounter<T_data>& counter);
-	static SimpResult bicp(PBcounter<T_data>& counter);
-	static SimpResult sblp(PBcounter<T_data>& counter);
-	static SimpResult cs(PBcounter<T_data>& counter);
-	static SimpResult gcd(PBcounter<T_data>& counter);
-	static SimpResult card(PBcounter<T_data>& counter);
-	static SimpResult sc(PBcounter<T_data>& counter);
-	static SimpResult sclp(PBcounter<T_data>& counter);
-	static SimpResult rpr(PBcounter<T_data>& counter);
-	static SimpResult rsr(PBcounter<T_data>& counter);
-	static SimpResult rup(PBcounter<T_data>& counter);
-	static SimpResult rirlp(PBcounter<T_data>& counter);
+			PBcounter& counter, EqualityGroupID group);
+	static void deactivate(PBcounter& counter, const RowInfo& row);
+	static SimpResult imply(PBcounter& counter, int literal);
+	static SimpResult brs(PBcounter& counter);
+	static SimpResult bicp(PBcounter& counter);
+	static SimpResult sblp(PBcounter& counter);
+	static SimpResult normalize(PBcounter& counter, unsigned stage);
+	static SimpResult sc(PBcounter& counter);
+	static SimpResult sclp(PBcounter& counter);
+	static SimpResult rpr(PBcounter& counter);
+	static SimpResult rsr(PBcounter& counter);
+	static SimpResult rup(PBcounter& counter);
+	static SimpResult rirlp(PBcounter& counter);
 };
 
 } // namespace GPMC

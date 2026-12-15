@@ -1,27 +1,32 @@
 #include "core/Counter.h"
 
 #include <gmpxx.h>
+#include <fstream>
+#include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#ifdef __linux__
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
-class SblpCounter final : public GPMC::PBcounter<mpz_class> {
+class SblpCounter final : public GPMC::PBcounter {
 public:
 	explicit SblpCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return !runPropagationWithoutLearnt(true);
 	}
@@ -92,6 +97,21 @@ public:
 
 	bool wideProof() { return rootBackbone(); }
 
+	bool repeatProofs(unsigned iterations) {
+		PBconstraint changed = rows_.front().content;
+		changed.lits = {1}; changed.coeffs = {1}; changed.rhs = 1;
+		if (!simp_rows_.find(rows_.front().version))
+			simp_rows_.set(rows_.front(), changed, true, decisionLevel());
+		const auto before = simp_stats.sblp_exact_rejected;
+		const auto saved_trail = trail;
+		const auto saved_reasons = Reason;
+		for (unsigned i = 0; i < iterations; ++i)
+			if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		return simp_stats.sblp_exact_rejected == before + iterations &&
+				trail == saved_trail && Reason == saved_reasons &&
+				simp_stats.sblp_implied == 0;
+	}
+
 	bool ablationSkipsSblp() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sblp_calls == 0;
@@ -152,6 +172,12 @@ constexpr const char* kInexact =
 		"+9007199254740993 x1 +9007199254740992 x2 +1 x3 "
 		">= 9007199254740993 ;\n";
 
+constexpr const char* kNoProof =
+		"* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n";
+constexpr const char* kNoProofLarge =
+		"* #variable= 5 #constraint= 2\n+1 x1 +1 x2 >= 1 ;\n"
+		"+1000000000001 x3 +1000000000000 x4 +3 x5 >= 1000000000001 ;\n";
+
 std::string scanFormula() {
 	std::ostringstream formula;
 	formula << "* #variable= 17 #constraint= 1\n";
@@ -161,7 +187,56 @@ std::string scanFormula() {
 	return formula.str();
 }
 
-int main() {
+static int memoryRegression() {
+#ifdef __linux__
+	constexpr bool address_sanitized =
+#if defined(__SANITIZE_ADDRESS__)
+		true;
+#elif defined(__has_feature)
+		__has_feature(address_sanitizer);
+#else
+		false;
+#endif
+	if (address_sanitized) {
+		std::cout << "SKIP: RLIMIT_AS is incompatible with ASan shadow memory\n";
+		return 77;
+	}
+	rlimit limit;
+	if (getrlimit(RLIMIT_AS, &limit) != 0) return 20;
+	const rlim_t target = 256ULL * 1024 * 1024;
+	if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > target) limit.rlim_cur = target;
+	if (setrlimit(RLIMIT_AS, &limit) != 0) return 21;
+	auto bytes = []() {
+		std::ifstream input("/proc/self/statm");
+		unsigned long long pages = 0;
+		if (!(input >> pages)) throw std::runtime_error("cannot read process memory");
+		return pages * static_cast<unsigned long long>(sysconf(_SC_PAGESIZE));
+	};
+	unsigned long long growth = 0;
+	for (const char* formula : {kNoProof, kNoProofLarge}) {
+		auto options = config();
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(formula) || !counter.repeatProofs(4)) return 22;
+		const auto before = bytes();
+		for (int round = 0; round < 32; ++round) {
+			if (!counter.repeatProofs(8)) return 23;
+			const auto after = bytes();
+			growth = std::max(growth, after > before ? after - before : 0);
+			if (growth > 16ULL * 1024 * 1024) {
+				std::cerr << "LP proof memory grew by " << growth << " bytes\n";
+				return 24;
+			}
+		}
+	}
+	std::cout << "LP memory regression: 520 exact rejections; post-warmup growth "
+			<< growth << " bytes\n";
+#endif
+	return 0;
+}
+
+int main(int argc, char** argv) {
+	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
 	{
 		GPMC::Configuration options = config();
 		SblpCounter counter(options);
@@ -241,6 +316,12 @@ int main() {
 		SblpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula.str()) || !counter.wideProof()) return 11;
+	}
+	for (const char* formula : {kNoProof, kNoProofLarge}) {
+		auto options = config();
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(formula) || !counter.repeatProofs(16)) return 12;
 	}
 	return 0;
 }

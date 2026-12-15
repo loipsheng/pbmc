@@ -22,27 +22,25 @@
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake python3 xz-utils libgmp-dev libmpfr-dev \
-  libboost-iostreams-dev zlib1g-dev
+sudo apt install build-essential cmake python3 xz-utils libgmp-dev libboost-dev
 ```
 
-使用系统依赖时可运行 `make doctor` 提前检查，再运行 `make check`。本地依赖构建同样需要编译器、Make、CMake、tar/xz 和 sha256sum；MPFR、Boost、zlib 的开发文件仍需由环境提供。Python 3 用于完整 CTest 的 Python 回归部分。
+GLPK 是构建依赖。`make` 自动运行 `make deps-glpk`，随后可用 `make doctor` 检查环境，或用 `make check` 运行回归。本地依赖构建需要编译器、Make、CMake、tar/xz 和 sha256sum。系统提供 Boost 头文件，Python 3 用于 CTest 的脚本回归。
 
-`lib/mpfr/mpreal.h` 只是 C++ 包装，不能替代 `libmpfr-dev`。PaToH 仅是 DHP、DHP-P、SHP 的额外依赖，另见根 README。
+PaToH 仅是 DHP、DHP-P、SHP 的额外依赖，另见根 README。
 
 ## 使用固定版本的本地 GMP
 
 ```bash
 make deps             # m4 → GMP/GMPXX（含 make check），并安装 GLPK
-make reviewer         # 基础 PBMC，使用本地 GMP
-make reviewer-lp      # 支持 LP 的 PBMC，使用本地 GMP + GLPK
-make check-reviewer   # LP 配置完整回归
+make reviewer         # 统一 PBMC，使用本地 GMP 与 GLPK
+make check-reviewer   # 完整回归，包含全部 LP 技术
 ```
 
 上述依赖构建本身不联网、无需 sudo。构建 GMP 时显式使用本地 m4 并开启 `--enable-cxx`；只有通过 GMP `make check` 后才记录完成标记。再次执行支持复用已安装版本。
 
-审稿人程序位于 `build-reviewer/pbmc` 或 `build-reviewer-lp/pbmc`。CMake 会打印实际 GMP/GMPXX 路径，并为构建程序记录本地库搜索路径。Linux 可用 `ldd build-reviewer-lp/pbmc` 核对运行时的 GMP 来源。整个仓库移动路径后应重新构建。
+审稿人构建使用 `build/reviewer/`，运行入口为项目根目录的 `./pbmc`。CMake 会打印实际 GMP/GMPXX 路径，并为构建程序记录本地库搜索路径。Linux 可用 `ldd ./pbmc` 核对运行时的 GMP 来源。整个仓库移动路径后应重新构建。
 
-自定义依赖前缀可使用 `make reviewer-lp PBMC_DEPS_ROOT=/absolute/local-prefix GLPK_PREFIX=/absolute/glpk-prefix`。直接使用 CMake 时传入 `-DPBMC_GMP_ROOT=/absolute/local-prefix`；显式指定后不允许退回系统 GMP。
+自定义依赖前缀可使用 `make reviewer PBMC_DEPS_ROOT=/absolute/local-prefix GLPK_PREFIX=/absolute/glpk-prefix`。直接使用 CMake 时传入 `-DPBMC_GMP_ROOT=/absolute/local-prefix`；显式指定后不允许退回系统 GMP。
 
-依赖缺失时先根据配置错误安装相应开发包，或用上述本地源码入口准备 GMP/GLPK。编译器、MPFR、Boost、zlib 尚未全部打包，不能将本仓库描述为任意空白系统都能完全离线构建。
+依赖缺失时先根据配置错误安装相应开发包，或用上述本地源码入口准备 GMP/GLPK。编译工具和 Boost 头文件由系统提供。

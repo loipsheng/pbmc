@@ -5,24 +5,22 @@
 #include <string>
 #include <vector>
 
-class RsrCounter final : public GPMC::PBcounter<mpz_class> {
+class RsrCounter final : public GPMC::PBcounter {
 public:
 	explicit RsrCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return !runPropagationWithoutLearnt(true);
 	}
@@ -45,6 +43,12 @@ public:
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rsr_pairs == 1 && simp_stats.rsr_checks == 2 &&
 				simp_stats.rsr_proposals == 0 && simp_rows_.size() == 0;
+	}
+
+	bool sparseScan() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rsr_rows == 128 && simp_stats.rsr_pairs == 0 &&
+				simp_stats.rsr_checks == 0 && simp_stats.rsr_commits == 0;
 	}
 
 	bool equalityDirection() {
@@ -177,6 +181,16 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rsr = false) {
 }
 
 int main() {
+	{
+		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		RsrCounter counter(options);
+		counter.init();
+		std::ostringstream formula;
+		formula << "* #variable= 256 #constraint= 128\n";
+		for (int i = 0; i < 128; ++i)
+			formula << "+1 x" << 2 * i + 1 << " +1 x" << 2 * i + 2 << " >= 1 ;\n";
+		if (!counter.prepare(formula.str()) || !counter.sparseScan()) return 10;
+	}
 	for (const char* formula : {
 			kPositive, kNegative, kCoefficients, kLessEqual, kDifferentRhs}) {
 		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);

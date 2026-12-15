@@ -1,18 +1,18 @@
 # PBMC 目录整理与实现核查
 
-本次以完整源码为唯一开发入口，按 EDPLLSim 的 `src/`、`lib/` 思路分组；保留 PBMC 内部子目录，避免把相互配合的模块压成一个难查找的平面目录。其他 mode 与 d-DNNF 实现暂不删除。
+本次以完整源码为唯一开发入口，按 EDPLLSim 的 `src/`、`lib/` 思路分组；保留 PBMC 内部子目录，避免把相互配合的模块压成一个难查找的平面目录。当前只维护原生 OPB 的无权精确计数路径。
 
 ## 路径迁移
 
 | 原路径 | 当前路径 | 用途 |
 |---|---|---|
 | `core/` | `src/core/` | PBMC 计数主程序与算法 |
-| `preprocessor/` | `src/preprocessor/` | 与 PBMC 类型耦合的预处理和 TD 接口 |
-| `ddnnf/` | `src/ddnnf/` | 共享 d-DNNF 支持，后续单独清理 |
+| `preprocessor/` | `src/preprocessor/` | PB 原始图和 TD 接口 |
+| `ddnnf/` | 已移除 | 原 d-DNNF 导出和枚举工具 |
 | `utils/` | `src/utils/` | 参数和系统工具 |
 | `roundingsat/` | `lib/roundingsat/` | 适配过的 PB 求解器，允许继续修改 |
 | `flow-cutter-pace17/` | `lib/flow-cutter-pace17/` | FlowCutter 源码 |
-| `mpfr/` | `lib/mpfr/` | `mpreal.h` 包装头文件，不是 MPFR 底层库 |
+| `mpfr/` | 已移除 | 原加权计数的多精度浮点包装 |
 | `mtl/` | `lib/mtl/` | 基础容器头文件 |
 | `pbmc-mod/` | `archive/upstream-overlays/pbmc-mod/` | 历史 GPMC 覆盖包 |
 | `roundingsat-mod/` | `archive/upstream-overlays/roundingsat-mod/` | 历史 RoundingSat 覆盖包 |
@@ -32,34 +32,28 @@
 
 当前仓库已经跟踪完整源码，不需要日常维护两套文件。归档的覆盖包不参与 CMake、不自动同步，也不保证与当前源码一致。旧拼装脚本保存在同一归档目录用于追溯；**不要从项目根目录执行旧脚本**，其中的覆盖操作会回退代码，旧清理脚本还会删除目录。
 
-根目录 `setup-complete-code.sh` 现在仅检查完整源码，`clean-up.sh` 改为调用普通构建清理，不再删除源码。已有的 `temp-source-clones/` 是本机忽略的历史下载缓存，没有删除。
+`make setup` 检查随附源码，`make clean` 清理 `build/` 和根目录的 `pbmc`。`temp-source-clones/` 是本机忽略的历史下载缓存。
 
 ## lib 放什么
 
 | 类型 | 位置和处理方式 |
 |---|---|
-| 随工程构建的第三方源码/头文件 | `lib/roundingsat`、`lib/flow-cutter-pace17`、`lib/mpfr`、`lib/mtl` |
+| 随工程构建的第三方源码/头文件 | `lib/roundingsat`、`lib/flow-cutter-pace17`、`lib/mtl` |
 | 依赖的源码分发包 | `utils/archives/`：m4、GMP、GLPK；保留各包原许可 |
 | 本地 m4、GMP/GMPXX | `.deps/local/`，由 `make deps-gmp` 从源码安装并执行 GMP 自检 |
 | 本机编译安装的 GLPK | `.deps/glpk-4.65/{include,lib}`，不进 Git |
 | 可选外部 PaToH | `PBMC_PATOH_ROOT` 指定前缀，或本地 `lib/patoh/{include,lib}` |
-| MPFR、Boost、zlib 与默认构建的 GMP | 按 README 安装；审稿人构建显式使用本地 GMP，不复制本机 `/usr/lib` |
+| Boost 头文件与默认构建的 GMP | 按 README 安装；审稿人构建显式使用本地 GMP，不复制本机 `/usr/lib` |
 
-`lib/` 只是组织目录，不意味着把所有库都改为预编译二进制。预编译库还涉及平台和编译器兼容性。特别注意 `lib/mpfr/mpreal.h` 是 C++ 包装，构建仍需要系统 MPFR/GMP。
+`lib/` 只是组织目录，不意味着把所有库都改为预编译二进制。预编译库还涉及平台和编译器兼容性。
 
-## 可执行文件为什么保留 bin
+## 可执行文件和测试目录
 
-根目录 `./pbmc` 与 `./bin/pbmc` 对算法性能没有区别。PBMC 有 Release、Debug、LP、LP Debug 多种构建，继续用 `bin/`、`bin-debug/`、`bin-lp/`、`bin-debug-lp/` 便于辨认和清理，也兼容已有实验脚本。直接 CMake 构建时程序仍输出到对应的 build 目录。
+Make 构建将 `pbmc` 放在项目根目录。Release 使用 `build/`，其他构建配置各用一个子目录。直接使用 CMake 时，程序位于指定的构建目录。六个手动运行的 OPB 测例放在 `tests/examples/`，专项回归在 `tests/inprocessing/`。
 
-## 其他 mode 的清理边界
+## 精确计数接口
 
-本次保留 `MC/WMC/PMC/WPMC`、d-DNNF 和相关库依赖。后续若收敛为 MC，不能只删 `Config.cc` 中的选项或 `Main.cc` 的入口：
-
-- 权重和 MPFR 数值类型贯穿 `Counter`、`ComponentManager`、缓存、实例解析和 d-DNNF。
-- 投影集合影响变量重编号、投影/非投影分量、缓存与分支选择。
-- 某些 d-DNNF 类型和辅助方法也被 MC 模板引用。
-
-建议先固定现有 MC 的精确计数及性能基线，再单独移除 mode 入口、专用分支、模板实例化和不再需要的依赖，每一步运行精确计数回归。目录整理本身不承诺加速。
+计数、分量和缓存共用 GMP 整数类型 `mpz_class`。已删除 WMC、PMC、WPMC、d-DNNF 和旧 CNF 预处理入口。PB 输入规范化与根部推理在 `src/core/Instance.cc`，变量编号使用 OPB 中的原始顺序，外部评分也按该顺序读取。已有脚本可继续使用 `-mode=0`。
 
 ## VCIS 实现核查
 
@@ -85,9 +79,8 @@
 make setup
 make test
 make check
-make test-lp
 ```
 
 `examples_exact_mc` 用独立穷举验证六个 README 测例在默认设置和 TD/VCIS 组合下的精确计数。`heuristic_unit` 直接检查关闭 TD 时不合入系数评分、原有 TD 自动跳过路径以及系数相位开关，避免“计数正确但开关无效”漏检。
 
-审稿人依赖入口：`make reviewer`、`make reviewer-lp`、`make check-reviewer`。源码包位于 `utils/archives/`；配置阶段检查所需依赖，详细边界见 [依赖说明](../../utils/README.md)。
+审稿人依赖入口：`make reviewer`、`make check-reviewer`。源码包位于 `utils/archives/`；配置阶段检查所需依赖，详细边界见 [依赖说明](../../utils/README.md)。

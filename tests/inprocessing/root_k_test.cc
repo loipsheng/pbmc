@@ -10,10 +10,10 @@ void require(bool value, const char* message) {
 	if (!value) throw std::logic_error(message);
 }
 
-GPMC::PBInstance<mpz_class> load(const std::string& text) {
-	GPMC::PBInstance<mpz_class> input;
+GPMC::PBInstance load(const std::string& text) {
+	GPMC::PBInstance input;
 	std::istringstream stream(text);
-	input.load(stream, false, false, false);
+	input.load(stream);
 	return input;
 }
 
@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
 			for (int i = 1; i < argc; ++i) {
 				std::ifstream source(argv[i]);
 				if (!source) throw std::invalid_argument("cannot open root K input");
-				GPMC::PBInstance<mpz_class> input;
-				input.load(source, false, false, false);
+				GPMC::PBInstance input;
+				input.load(source);
 				GPMC::RootK result;
 				result.compute(input.root, input.clauses);
 				std::cout << "c o Root K input = " << argv[i] << '\n';

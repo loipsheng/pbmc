@@ -6,24 +6,22 @@
 #include <utility>
 #include <vector>
 
-class SCTestCounter final : public GPMC::PBcounter<mpz_class> {
+class SCTestCounter final : public GPMC::PBcounter {
 public:
 	explicit SCTestCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
-		pbins.renumberVar();
-		pbins.makeRenumberedCoeffPositive();
-		pbins.simplifyRenumberedConstraint();
+		pbins.prepareRows();
+		pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
-		copyPBInsNPVar();
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), nPVars(), constraints, ca, rows_, &simp_rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return true;
 	}
@@ -163,6 +161,11 @@ public:
 	bool disjointIndex() {
 		return unchanged(false) && simp_stats.sc_candidates == 0 &&
 				simp_stats.sc_occurrences == 2 * rows_.size();
+	}
+
+	bool unsaturatedHelper() {
+		decide(4);
+		return !runPropagationWithoutLearnt(true) && commit(1, 3, false);
 	}
 };
 
@@ -321,6 +324,15 @@ int main() {
 		for (int variable = 1; variable <= 40; variable += 2)
 			formula << "+1 x" << variable << " +1 x" << variable + 1 << " >= 1 ;\n";
 		if (!counter.prepare(formula.str()) || !counter.disjointIndex()) return 14;
+	}
+	{
+		auto config = scConfig();
+		SCTestCounter counter(config);
+		counter.init();
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+5 x1 +3 x2 +2 x3 >= 5 ;\n"
+				"+5 x2 +3 x3 +2 x4 >= 5 ;\n") || !counter.unsaturatedHelper())
+			return 15;
 	}
 	return 0;
 }

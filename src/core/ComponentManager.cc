@@ -17,79 +17,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 using namespace GPMC;
 
-#define CACHE
-
-template <typename T_data>
-void ComponentManager<T_data>::init(int nvars, int npvars, const vec<CRef>& sclauses, const ClauseAllocator& sca){
-	simp_rows_ = nullptr;
-	vec< vec<Var> > binlinks(nvars);
-	vec< vec<ClID> > occ(nvars);
-
-	occlists_.growTo(nvars);
-	var_frequency_.growTo(nvars);
-
-	for(int i = 0; i < sclauses.size(); i++) {
-		Clause& sc = (Clause &)sca[sclauses[i]];
-		if(sc.size() == 2) {
-			binlinks[var(sc[0])].push(var(sc[1]));
-			binlinks[var(sc[1])].push(var(sc[0]));
-			var_frequency_[var(sc[0])]++;
-			var_frequency_[var(sc[1])]++;
-		}
-		else {	// sc.size() > 2 (because bcp was already done and satisfied clauses were removed)
-			clauses_.push(ca_.alloc(sc));
-			for(int j = 0; j < sc.size(); j++){
-				occ[var(sc[j])].push(clauses_.size()-1);
-				var_frequency_[var(sc[j])]++;
-			}
-		}
-	}
-
-	occ_pool_.clear();
-	for(Var v = 0; v < nvars; v++) {
-		occlists_[v] = occ_pool_.size();
-
-		vec<Var>& bl = binlinks[v];
-		sort(bl);
-		Var prev = var_Undef;
-		for(int i = 0; i < bl.size(); i++)
-			if(bl[i] != prev) {
-				occ_pool_.push(bl[i]);
-				prev = bl[i];
-			}
-		occ_pool_.push(var_Undef);
-
-		vec<ClID>& ocl = occ[v];
-		for(int i = 0; i < ocl.size(); i++)
-			occ_pool_.push(ocl[i]);
-		occ_pool_.push(clid_Undef);
-	}
-
-	varseen_.growTo(nvars, SC_CANDIDATE);
-	clseen_.growTo(clauses_.size(), SC_CANDIDATE);
-	npvars_ = npvars;
-
-#ifdef CACHE
-	cache_.init(config.cachesize, config.cacheMode,
-			config.cacheKeySingleSort, config.cacheKeyProfile);
-	CachedComponent<T_data>::adjustPackSize(nvars, clauses_.size());
-#endif
-
-	nodeMgr.init(npvars_);
-
-	initComponentStack(nvars, clauses_.size());
-	initDecisionStack();
-
-	components = 1;
-	num_try_split = 0;
-}
-
-
-// component manager init for roundingsat pb data structures
-#define CACHE
-
-template <typename T_data>
-void ComponentManager<T_data>::init(int nvars, int npvars,
+void ComponentManager::init(int nvars,
 		const vector<rs::CRef>& sconstraints, const rs::ConstraintAllocator& sca,
 		const vector<RowInfo>& rows, const SimpRows* simp_rows) {
 	simp_rows_ = simp_rows;
@@ -99,7 +27,6 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 	for (const RowInfo& row : rows)
 		if (heuristic_.needsWeights() && row.state == RowState::ATTACHED)
 			heuristic_solver_rows_.emplace(row.solver_id, row.version);
-	vec< vec<Var> > binlinks(nvars);
 	vec< vec<ClID> > occ(nvars); // using clid here because rs::ID is unsigned and we use negative values as seperator values
 	unordered_map<uint64_t, RowVersionID> versions;
 	unordered_map<RowVersionID, const RowInfo*> row_info;
@@ -164,16 +91,6 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 	occ_pool_.clear();
 	for(Var v = 0; v < nvars; v++) {
 		occlists_[v] = occ_pool_.size();
-		vec<Var>& bl = binlinks[v];
-		sort(bl);
-		Var prev = var_Undef;
-		for(int i = 0; i < bl.size(); i++)
-			if(bl[i] != prev) {
-				occ_pool_.push(bl[i]);
-				prev = bl[i];
-			}
-		occ_pool_.push(var_Undef);
-
 		vec<ClID>& ocl = occ[v];
 		for(int i = 0; i < ocl.size(); i++)
 			occ_pool_.push(ocl[i]);
@@ -183,15 +100,12 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 	varseen_.growTo(nvars, SC_CANDIDATE);
 	clseen_.growTo(constraints_.size(), SC_CANDIDATE);
 	gaps_.resize(constraints_.size());
-	npvars_ = npvars;
 
-#ifdef CACHE
 	cache_.init(config.cachesize, config.cacheMode,
-			config.cacheKeySingleSort, config.cacheKeyProfile);
-	CachedComponent<T_data>::adjustPackSize(nvars, constraints_.size());
-#endif
+			config.cacheKeySingleSort, config.cacheKeyProfile, config.cacheMaxCells,
+			config.cacheMaxAgeInserts);
+	CachedComponent::adjustPackSize(nvars, constraints_.size());
 
-	nodeMgr.init(npvars_);
 
 	initComponentStack(nvars, constraints_.size());
 	initDecisionStack();
@@ -201,21 +115,18 @@ void ComponentManager<T_data>::init(int nvars, int npvars,
 }
 // end of init for roundingsat pb data structures
 
-template <typename T_data>
-bool ComponentManager<T_data>::hasRowBind(RowVersionID version) const {
+bool ComponentManager::hasRowBind(RowVersionID version) const {
 	return row_binds_.find(version) != row_binds_.end();
 }
 
-template <typename T_data>
-const ComponentBind& ComponentManager<T_data>::rowBind(RowVersionID version) const {
+const ComponentBind& ComponentManager::rowBind(RowVersionID version) const {
 	auto found = row_binds_.find(version);
 	if (found == row_binds_.end())
 		throw logic_error("unknown row version in ComponentManager");
 	return found->second;
 }
 
-template <typename T_data>
-bool ComponentManager<T_data>::validRowBind(
+bool ComponentManager::validRowBind(
 		RowVersionID version, uint64_t solver_id) const {
 	auto found = row_binds_.find(version);
 	if (found == row_binds_.end()) return false;
@@ -226,8 +137,7 @@ bool ComponentManager<T_data>::validRowBind(
 	return pbca_[binding.cref].id == solver_id;
 }
 
-template <typename T_data>
-bool ComponentManager<T_data>::effectiveRow(ClID clid,
+bool ComponentManager::effectiveRow(ClID clid,
 		vector<pair<rs::Lit, rs::BigCoef>>& terms, rs::BigVal& degree) const {
 	if (clid < 0 || static_cast<size_t>(clid) >= constraints_.size() ||
 			static_cast<size_t>(clid) >= clid_binds_.size())
@@ -263,8 +173,7 @@ bool ComponentManager<T_data>::effectiveRow(ClID clid,
 	return true;
 }
 
-template <typename T_data>
-ReferenceKey ComponentManager<T_data>::referenceKey(
+ReferenceKey ComponentManager::referenceKey(
 		Component& component, const vec<lbool>& assigns, bool sort_records) const {
 	struct ResidualRow {
 		bool active = false;
@@ -345,9 +254,16 @@ ReferenceKey ComponentManager<T_data>::referenceKey(
 		if (gap <= 0) return result;
 
 		rs::BigVal available = 0;
-		for (const auto& term : terms) available += term.second;
+		rs::BigCoef minimum = 0;
+		for (const auto& term : terms) {
+			available += term.second;
+			if (minimum == 0 || term.second < minimum) minimum = term.second;
+		}
 		if (terms.empty() || available < gap)
 			throw logic_error("residual key reached an unpropagated conflict");
+		// Boolean gap saturation: every nonzero attainable LHS is at least
+		// minimum, so all thresholds in (0, minimum] have identical models.
+		if (gap < minimum) gap = minimum;
 
 		sort(terms.begin(), terms.end(),
 				[](const auto& left, const auto& right) {
@@ -433,11 +349,10 @@ ReferenceKey ComponentManager<T_data>::referenceKey(
 	return result;
 }
 
-template <typename T_data>
-void ComponentManager<T_data>::initComponentStack(int nvars, int nlongcls) {
+void ComponentManager::initComponentStack(int nvars, int nlongcls) {
 	comp_stack_.clear();
 	comp_stack_.reserve(nvars + 1);
-	comp_stack_.push_back(new Component(nvars, nlongcls, true));
+	comp_stack_.push_back(new Component(nvars, nlongcls));
 
 	Component & orig = *(comp_stack_[0]);
 	for(Var  v = 0; v < nvars; v++)    orig.pushVar(v);
@@ -445,24 +360,19 @@ void ComponentManager<T_data>::initComponentStack(int nvars, int nlongcls) {
 	for(ClID c = 0; c < nlongcls; c++) orig.pushClID(c);
 	orig.closeClID();
 
-#ifdef CACHE
 	vec<lbool> assigns(nvars + 1, l_Undef);
 	CacheEntryID id = cache_.createEntryFor(*comp_stack_.back(), comp_stack_.size() - 1, *this, assigns);
 	comp_stack_.back()->set_id(id);
-#endif
 }
 
-template <typename T_data>
-void ComponentManager<T_data>::initDecisionStack()
+void ComponentManager::initDecisionStack()
 {
 	dl_.clear();
-	dl_.push_back(Decision<T_data>(0,0));
+	dl_.push_back(Decision(0,0));
 	dl_.back().changeBranch();
-	dl_.back().setNodeIdx(nodeMgr.newNode(DT_AND));
 }
 
-template <typename T_data>
-int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const vec<T_data>& lit_weight){
+int ComponentManager::splitComponent(const vec<lbool>& assigns){
 	// Root propagation/simplification has reached a fixpoint. Build before
 	// decomposition so the static order covers every root component.
 	if (heuristic_.kind() == BranchHeuristic::SHP && !heuristic_.rootOrderInitialized()) {
@@ -470,8 +380,7 @@ int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const ve
 		heuristic_.initializeRootOrder(buildHeuristicView(assigns, true));
 	}
 	int p; Var v; ClID c;
-	T_data tmp_model_count;
-	NodeIndex cachedNode = UNDEF_NODE;
+	mpz_class tmp_model_count;
 
 	unsigned oldtop = comp_stack_.size();
 	unsigned boundary = oldtop;
@@ -496,24 +405,15 @@ int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const ve
 		if (varseen_[v] == SC_CANDIDATE) {
 			searchComponent(v, assigns, nvars_in_comp, ncls_in_comp);
 			if (nvars_in_comp == 1) {
-				if(isPVar(v)){
-					if(config.weighted)
-						dl_.back().increaseModels(lit_weight[toInt(mkLit(v, true))]+lit_weight[toInt(mkLit(v, false))], true);
-					else
-						dl_.back().increaseModels((T_data)2, true);
-
-					if(config.ddnnf) addNode(nodeMgr.getDCNode(v));
-				}
-				else
-					dl_.back().increaseModels((T_data)1, true);
+				dl_.back().increaseModels(mpz_class(2), true);
 				varseen_[v] = SC_DONE;
 			}else{
-				comp_stack_.push_back(new Component(nvars_in_comp, ncls_in_comp, isPVar(v)));
+				comp_stack_.push_back(new Component(nvars_in_comp, ncls_in_comp));
 
 				Component & newcomp = *(comp_stack_.back());
 				// Each component gets its own cursor. The parent's seed stays
 				// unchanged for siblings and for the opposite value branch.
-				newcomp.heuristic_inherited = topDecision().heuristic_seed;
+				if (usesHeuristicPath()) newcomp.heuristic_inherited = topDecision().heuristic_seed;
 
 				int pp; Var vv; ClID cc;
 				for (pp = 0; (vv = targetcomp[pp]) != var_Undef; pp++)
@@ -528,37 +428,28 @@ int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const ve
 						clseen_[cc] = SC_DONE;
 					}
 				newcomp.closeClID();
-#ifndef CACHE
-				if(isPVar(v)) boundary++;
-#endif
-#ifdef CACHE
-				// caching
 				CacheEntryID id = this->cache_.createEntryFor(
 						*comp_stack_.back(), comp_stack_.size() - 1, *this, assigns);
 				if (id != 0) {
 					comp_stack_.back()->set_id(id);
 					assert(cache_.hasEntry(id));
 					assert(cache_.hasEntry(targetcomp.id()));
-					if (cache_.requestValueOf(*comp_stack_.back(), tmp_model_count, cachedNode)) {
+					if (cache_.requestValueOf(*comp_stack_.back(), tmp_model_count)) {
 						dl_.back().increaseModels(tmp_model_count, true);
-						if(config.ddnnf && cachedNode != TOP_NODE) {
-							addNode(cachedNode);
-						}
 						cache_.eraseEntry(id);
 						delete comp_stack_.back();
 						comp_stack_.pop_back();
 					} else {
 						cache_.entry(id).set_father(targetcomp.id());
 						cache_.add_descendant(targetcomp.id(), id);
-						if(isPVar(v)) boundary++;
+						boundary++;
 					}
 				}
-#endif
 			}
 		}
 	}
 
-	Decision<T_data>& curdl = dl_.back();
+	Decision& curdl = dl_.back();
 	curdl.setSplitCompsEnd(comp_stack_.size());
 
 	for (auto i = oldtop; i < boundary; i++)
@@ -571,8 +462,7 @@ int ComponentManager<T_data>::splitComponent(const vec<lbool>& assigns, const ve
 	return comp_stack_.size() - oldtop;
 }
 
-template <class T_data>
-void ComponentManager<T_data>::searchComponent(Var seed_var, const vec<lbool>& assigns, int& nvars_in_comp, int& ncls_in_comp){
+void ComponentManager::searchComponent(Var seed_var, const vec<lbool>& assigns, int& nvars_in_comp, int& ncls_in_comp){
 	vec<Var> vars_in_comp;
 
 	ncls_in_comp = 0;
@@ -583,18 +473,7 @@ void ComponentManager<T_data>::searchComponent(Var seed_var, const vec<lbool>& a
 	for(p = 0; p < vars_in_comp.size(); p++){
 		v1 = vars_in_comp[p];
 
-		uint32_t q;
-		for(q = occlists_[v1]; (v2 = occ_pool_[q]) != var_Undef; q++){
-			if(varseen_[v2] == SC_CANDIDATE) {
-				assert(value(v2,assigns)==l_Undef);
-				vars_in_comp.push(v2);
-				varseen_[v2] = SC_SEEN;
-				var_frequency_[v1]++;
-				var_frequency_[v2]++;
-			}
-		}
-
-		for(++q; (c = occ_pool_[q]) != clid_Undef; q++) {
+		for (const int* row = rowOccurrences(v1); (c = *row) != clid_Undef; ++row) {
 			if(clseen_[c] == SC_CANDIDATE) {
 				vector<pair<rs::Lit, rs::BigCoef>> effective;
 				rs::BigVal gap = 0;
@@ -661,64 +540,8 @@ void ComponentManager<T_data>::searchComponent(Var seed_var, const vec<lbool>& a
 
 }
 
-template <class T_data>
-Var ComponentManager<T_data>::pickBranchVar(const vec<double>& activity, const vec<double>& exscore)
-{
-	Component& c = topComponent();
-	assert(dl_.back().SplitCompsEnd() == comp_stack_.size());
-
-	assert(c.nVars() > 0);
-	Var maxv = var_Undef;
-	double max_score_a = -1;
-	double max_score_f = -1;
-
-	if(config.varSelectionHueristics == 0) {
-		int p;
-		for(p=0; isPVar(c[p]) && c[p] != var_Undef; p++) {
-			double score_f = var_frequency_[c[p]] + exscore[c[p]];
-			double score_a = activity[c[p]];
-			if( score_f > max_score_f) {
-				max_score_f = score_f;
-				max_score_a = score_a;
-				maxv = c[p];
-			} else if ( score_f >= max_score_f * 0.90 && score_a > max_score_a * 1.5) {
-				max_score_a = score_a;
-				maxv = c[p];
-			}
-		}
-	} else {
-		double max_score_td = -1;
-		int p;
-		for(p=0; isPVar(c[p]) && c[p] != var_Undef; p++) {
-			double score_td = exscore[c[p]];
-			double score_f = var_frequency_[c[p]];
-			double score_a = activity[c[p]];
-
-			if(score_td > max_score_td) {
-				max_score_td = score_td;
-				max_score_f = score_f;
-				max_score_a = score_a;
-				maxv = c[p];
-			}
-			else if( score_td == max_score_td) {
-				if(score_f > max_score_f) {
-					max_score_f = score_f;
-					max_score_a = score_a;
-					maxv = c[p];
-				} else if (score_f == max_score_f && score_a > max_score_a) {
-					max_score_a = score_a;
-					maxv = c[p];
-				}
-			}
-		}
-	}
-	assert(maxv != var_Undef);
-	return maxv;
-}
-
 // overloading to use activity of rs for pb
-template <class T_data>
-Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity, const vec<double>& exscore) {
+Var ComponentManager::pickBranchVar(const vector<rs::ActValV>& activity, const vec<double>& exscore) {
 
 	Component& c = topComponent();
 	assert(dl_.back().SplitCompsEnd() == comp_stack_.size());
@@ -730,9 +553,9 @@ Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 
 	if(config.varSelectionHueristics == 0) {
 		int p;
-		for(p=0; isPVar(c[p]) && c[p] != var_Undef; p++) {
+		for(p=0; c[p] != var_Undef; p++) {
 			double score_f = var_frequency_[c[p]] + exscore[c[p]];
-			double score_a = (double) activity[c[p]];
+			double score_a = (double) activity[c[p] + 1];
 			if( score_f > max_score_f) {
 				max_score_f = score_f;
 				max_score_a = score_a;
@@ -745,10 +568,10 @@ Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 	} else {
 		double max_score_td = -1;
 		int p;
-		for(p=0; isPVar(c[p]) && c[p] != var_Undef; p++) {
+		for(p=0; c[p] != var_Undef; p++) {
 			double score_td = exscore[c[p]];
 			double score_f = var_frequency_[c[p]];
-			double score_a = (double) activity[c[p]];
+			double score_a = (double) activity[c[p] + 1];
 
 			if(score_td > max_score_td) {
 				max_score_td = score_td;
@@ -772,18 +595,25 @@ Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 	return maxv;
 }
 
-template <typename T_data>
-void ComponentManager<T_data>::bumpHeuristicConflict(uint64_t solver_id) {
+void ComponentManager::bumpHeuristicConflict(uint64_t solver_id) {
 	if (!heuristic_.needsWeights()) return;
 	auto found = heuristic_solver_rows_.find(solver_id);
 	heuristic_.bumpRows(found == heuristic_solver_rows_.end()
 			? vector<RowVersionID>{} : vector<RowVersionID>{found->second});
 }
 
-template <typename T_data>
-HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& assigns, bool root,
+HeuristicView ComponentManager::buildHeuristicView(const vec<lbool>& assigns, bool root,
 		bool numeric) {
 	const auto start = std::chrono::steady_clock::now();
+	auto view = buildHeuristicScope(assigns, root);
+	fillHeuristicRows(view, assigns, numeric);
+	heuristic_.addViewSeconds(std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - start).count());
+	return view;
+}
+
+HeuristicView ComponentManager::buildHeuristicScope(
+		const vec<lbool>& assigns, bool root) {
 	Component& component = topComponent();
 	HeuristicView view;
 	for (int i = 0; i < component.nVars(); ++i) {
@@ -794,10 +624,17 @@ HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& ass
 		if (assigns[v] != l_Undef)
 			throw logic_error("heuristic component contains an assigned or invalid variable");
 		view.variables.push_back(v);
-		if (isPVar(v)) view.eligible.push_back(v);
+		view.eligible.push_back(v);
 	}
 	std::sort(view.variables.begin(), view.variables.end());
 	std::sort(view.eligible.begin(), view.eligible.end());
+	return view;
+}
+
+void ComponentManager::fillHeuristicRows(
+		HeuristicView& view, const vec<lbool>& assigns, bool numeric) {
+	heuristic_.noteRowView(numeric);
+	Component& component = topComponent();
 	for (int i = component.nVars() + 1;
 			i < component.nVars() + component.nlongCls() + 1; ++i) {
 		const ClID clid = component[i];
@@ -806,13 +643,13 @@ HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& ass
 		if (!effectiveRow(clid, terms, gap)) continue;
 		HeuristicRow row;
 		row.version = clid_binds_.at(clid).version;
-		row.failure_weight = heuristic_.weight(row.version);
+		if (heuristic_.needsWeights()) row.failure_weight = heuristic_.weight(row.version);
 		for (const auto& term : terms) {
 			const Var v = rs::toVar(term.first) - 1;
 			if (v < 0 || v >= assigns.size() || term.second <= 0)
 				throw logic_error("invalid heuristic effective PB term");
 			if (assigns[v] == l_Undef) {
-				row.support.push_back(v);
+				if (!numeric) row.support.push_back(v);
 				available += term.second;
 			} else if ((term.first > 0 && assigns[v] == l_True) ||
 					(term.first < 0 && assigns[v] == l_False)) gap -= term.second;
@@ -833,61 +670,56 @@ HeuristicView ComponentManager<T_data>::buildHeuristicView(const vec<lbool>& ass
 			for (const auto& term : ordered) {
 				if (term.first == previous) throw logic_error("non-canonical duplicate numeric PB variable");
 				previous = term.first;
+				row.support.push_back(term.first);
 				row.coefficients.push_back(term.second);
 			}
 			row.gap = mpz_class(gap.template convert_to<std::string>());
 		}
-		std::sort(row.support.begin(), row.support.end());
-		row.support.erase(std::unique(row.support.begin(), row.support.end()), row.support.end());
+		if (!numeric) {
+			std::sort(row.support.begin(), row.support.end());
+			row.support.erase(std::unique(row.support.begin(), row.support.end()), row.support.end());
+		}
 		for (Var v : row.support)
 			if (!std::binary_search(view.variables.begin(), view.variables.end(), v))
 				throw logic_error("heuristic residual support escapes component");
 		view.rows.push_back(std::move(row));
 	}
-	heuristic_.addViewSeconds(std::chrono::duration<double>(
-			std::chrono::steady_clock::now() - start).count());
-	return view;
 }
 
-template <typename T_data>
-Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
+Var ComponentManager::pickBranchVar(const vector<rs::ActValV>& activity,
 		const vec<double>& exscore, const vec<lbool>& assigns) {
+	if (config.dynamicVCIS == DynamicVCISMode::Off && config.heuristic == BranchHeuristic::Legacy)
+		return pickBranchVar(activity, exscore);
+	const auto start = std::chrono::steady_clock::now();
+	auto view = buildHeuristicScope(assigns, false);
+	const bool dynamic = config.dynamicVCIS != DynamicVCISMode::Off;
+	const bool needs_rows = dynamic
+			? (!usesHeuristicPath() || !hasPoolCandidate(view, topComponent().heuristic_inherited))
+			: heuristic_.needsResidualRows(view, topComponent().heuristic_inherited);
+	if (needs_rows) fillHeuristicRows(view, assigns, dynamic);
+	heuristic_.addViewSeconds(std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - start).count());
 	if (config.dynamicVCIS != DynamicVCISMode::Off) {
-		HeuristicView view;
 		Component& component = topComponent();
-		for (int i = 0; i < component.nVars(); ++i) {
-			const Var v = component[i];
-			if (v < 0 || v >= assigns.size() || assigns[v] != l_Undef)
-				throw logic_error("invalid dynamic VCIS component candidate");
-			view.variables.push_back(v);
-			if (isPVar(v)) view.eligible.push_back(v);
-		}
-		std::sort(view.variables.begin(), view.variables.end());
-		std::sort(view.eligible.begin(), view.eligible.end());
-		if (!dynamicVCISPersistent(config.dynamicVCIS) ||
-				!hasDynamicPoolCandidate(view, component.heuristic_inherited))
-			view = buildHeuristicView(assigns, false, true);
 		vector<double> td, frequency, acts;
-		for (Var v : view.variables) {
+		if (needs_rows) for (Var v : view.variables) {
 			if (static_cast<size_t>(v) >= dynamic_td_.size())
 				throw logic_error("dynamic VCIS TD snapshot was not initialized");
 			td.push_back(dynamic_td_[v]); frequency.push_back(var_frequency_[v]);
-			// Preserve the current legacy PB overload's activity indexing.
-			acts.push_back(static_cast<double>(activity[v]));
+			// PBMC IDs are zero-based; RoundingSat reserves activity[0].
+			acts.push_back(static_cast<double>(activity[v + 1]));
 		}
 		auto result = selectDynamicVCIS(view, td, frequency, acts, config.dynamicVCIS,
-			config.vcisScale, config.vcisPoolSize, component.heuristic_inherited, dynamic_stats_);
+			config.vcisScale, config.vcisPoolSize, component.heuristic_inherited, dynamic_stats_, config.heuristicPool);
 		if (result.status != HeuristicStatus::Selected ||
 				!std::binary_search(view.eligible.begin(), view.eligible.end(), result.variable))
 			throw logic_error("dynamic VCIS did not return an eligible variable");
-		component.heuristic_child = result.child_state;
+		if (usesHeuristicPath()) component.heuristic_child = result.child_state;
 		return result.variable;
 	}
-	if (config.heuristic == BranchHeuristic::Legacy) return pickBranchVar(activity, exscore);
-	const HeuristicView view = buildHeuristicView(assigns);
 	if (view.eligible.empty()) throw logic_error("counting component has no heuristic candidates");
 	auto result = heuristic_.select(view, topComponent().heuristic_inherited);
-	topComponent().heuristic_child = result.child_state;
+	if (usesHeuristicPath()) topComponent().heuristic_child = result.child_state;
 	Var variable = result.variable;
 	if (result.status != HeuristicStatus::Selected) {
 		heuristic_.noteFallback();
@@ -899,77 +731,14 @@ Var ComponentManager<T_data>::pickBranchVar(const vector<rs::ActValV>& activity,
 	return variable;
 }
 
-template <class T_data>
-void ComponentManager<T_data>::removeCachePollutions() {
+void ComponentManager::removeCachePollutions() {
 	assert(topDecision().baseComp() == comp_stack_.size()-1);
 	cache_.cleanAllDescendantsOf(comp_stack_.back()->id(), topDecision().numComps());
 }
 
-template <class T_data>
-void ComponentManager<T_data>::setDecisionNode(Lit l)
-{
-	NodeIndex n = nodeMgr.newNode(DT_AND);
-	nodeMgr.addEdge(n, nodeMgr.Literal(l));
-	dl_.back().setNodeIdx(n);
-}
-template <class T_data>
-void ComponentManager<T_data>::addNode(NodeIndex x, NodeIndex to)
-{
-	assert(x != nullptr && !nodeMgr.isTop(x));
-
-	NodeIndex n = to;
-
-	if(x == BOTTOM_NODE) {
-		nodeMgr.deleteNodes(n);
-		dl_.back().setNodeIdx(BOTTOM_NODE);
-	}
-	else {
-		nodeMgr.addEdge(n, x);
-	}
-}
-template <class T_data>
-NodeIndex ComponentManager<T_data>::makeBranchNode(Var x)
-{
-	NodeIndex nodes[2];
-	for(auto branch : {0, 1}) {
-		NodeIndex n = nodes[branch] = dl_.back().getBranchNodeIdx(branch);
-
-		if(n != BOTTOM_NODE) {
-			DTNode& v = nodeMgr.Node(n);
-			assert(v.Type() == DT_AND);
-			if(v.Children().size() == 1) {
-				// remove a trivial AND Node
-				nodes[branch] = v.Children()[0];
-				nodeMgr.delEdge(n, v.Children()[0]);
-				nodeMgr.removeNode(n);
-			}
-		}
-	}
-
-	return nodeMgr.OR(x, nodes[0], nodes[1]);
-}
-template <class T_data>
-void ComponentManager<T_data>::removeChildComponentNodes()
-{
-	NodeIndex node = dl_.back().getNodeIdx();
-	vector<NodeIndex>& children = nodeMgr.Node(node).Children();
-	for(int i=children.size()-1; i>=0; i--) {
-		DT_NodeType t = nodeMgr.Node(children[i]).Type();
-		if(t == DT_AND || t == DT_OR || t == DT_DC) {
-			std::swap(children[i], children.back());
-			nodeMgr.delEdge(node, children.back());
-			if(nodeMgr.Node(children.back()).Parents().size() == 0) {
-				nodeMgr.deleteNodes(children.back());
-				children.pop_back();
-			}
-		}
-	}
-}
-
 #ifndef LOW_PREC
 
-template <class T_data>
-int ComponentManager<T_data>::gap(const vec<lbool>& assigns, int clID)
+int ComponentManager::gap(const vec<lbool>& assigns, int clID)
 {
 	rs::CRef cref = constraints_[clID];
 	const rs::Constr& C = pbca_[cref];
@@ -998,8 +767,7 @@ int ComponentManager<T_data>::gap(const vec<lbool>& assigns, int clID)
 }
 #else
 
-template <class T_data>
-int ComponentManager<T_data>::gap(const vec<lbool>& assigns, int clID)
+int ComponentManager::gap(const vec<lbool>& assigns, int clID)
 {
 	rs::CRef cref = constraints_[clID];
 	const rs::Constr& C = pbca_[cref];
@@ -1027,7 +795,3 @@ int ComponentManager<T_data>::gap(const vec<lbool>& assigns, int clID)
 	return intgap;
 }
 #endif
-
-
-template class GPMC::ComponentManager<mpz_class>;
-template class GPMC::ComponentManager<mpfr::mpreal>;

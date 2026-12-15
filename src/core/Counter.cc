@@ -5,8 +5,8 @@ Use of this source code is governed by an MIT-style license that can be found in
 */
 
 #include <gmpxx.h>
-#include "mpfr/mpreal.h"
 #include "core/Counter.h"
+#include "preprocessor/IFlowCutter.h"
 #include "utils/Output.h"
 #include <chrono>
 #include "mtl/Sort.h"
@@ -54,61 +54,15 @@ void printLpTime(const char* name, double total, double glpk, double check, doub
 //=================================================================================================
 // Constructor
 
-template <typename T_data>
-PBcounter<T_data>::PBcounter(Configuration& config_) :
-  sat                (false)
-, npmodels           (0)
-, config             (config_.cntr)
-, tdconfig           (config_.td)
-, conflicts_pre      (0)
-, decisions_pre      (0)
-, propagations_pre   (0)
-, conflicts_sg       (0)
-, decisions_sg       (0)
-, propagations_sg    (0)
-, sats               (0)
-, nbackjumps         (0)
-, nbackjumps_sp      (0)
-, nbackjumps_with_lit(0)
-, nbackjumps_without_lit(0)
-, nchronological_backtracks(0)
-, reduce_dbs_pre     (0)
-, npvars             (0)
-, npvars_isolated    (0)
-, limlevel           (0)
-, last_suc           (false)
-, last_bklevel       (0)
-, last_cr            (rs::CRef_Undef)
-, last_lit           (0) // 0 should not be able valid lit in rs since 1 indexed 
-, gweight            (1)
-, on_bj              (config_.cntr.backjump)
-, progress           (INIT)
-, verbosity_c        (1)
-{
-	// verbosity = 0; // no verbosity here since that is a glucose member
-	// showModel = false; // also a glucose thing
-
-	switch(config_.cntr.mode) {
-	case MC:
-		wc = false, mc = true; break;
-	case WMC:
-		wc = true, mc = true; break;
-	case PMC:
-		wc = false, mc = false; break;
-	case WPMC:
-		wc = true, mc = false; break;
-	}
-
-	pp.setConfig(config_.pp);
-	cmpmgr.setConfig(config_.cm);
+PBcounter::PBcounter(Configuration& options)
+	: config(options.cntr), tdconfig(options.td), on_bj(options.cntr.backjump) {
+	cmpmgr.setConfig(options.cm);
 }
 //=================================================================================================
 // Load instance
-template <typename T_data>
-void PBcounter<T_data>::load(std::istream& in)
+void PBcounter::load(std::istream& in)
 {
-	// ins.load(in, wc, !mc, config.keepVarMap);
-	pbins.load(in, wc, !mc, config.keepVarMap);
+	pbins.load(in);
 	root_k = {};
 	if (config.simplify())
 		root_k.compute(pbins.root, pbins.clauses);
@@ -129,58 +83,8 @@ void PBcounter<T_data>::load(std::istream& in)
 }
 //=================================================================================================
 // Preprocessing
-template <typename T_data>
-bool PBcounter<T_data>::preprocess()
+SimpResult PBcounter::simplifyNode()
 {
-	// NOTE/TODO: we are not calling preprocess in main_pbmc, so consider moving some relevant parts to main_pbmc
-
-	bool done = pbins.unsat || pbins.vars == 0;
-
-	if(pbins.unsat) {
-		npmodels = 0;
-		if(config.ddnnf) cmpmgr.setRoot(BOTTOM_NODE);
-		progress = COMPLETED_BYPP;
-	}
-	else if (pbins.vars == 0) {
-		if(wc) {
-			npmodels = pbins.gweight;
-			gweight = pbins.gweight;
-		}
-		else {
-			npmodels = ((T_data)1) << pbins.freevars;
-			npvars_isolated = pbins.freevars;
-		}
-
-		if(config.ddnnf)
-			cmpmgr.setRoot(TOP_NODE);
-
-		progress = COMPLETED_BYPP;
-	}
-	else {
-		progress = PREPROCESSED;
-		if (config.pp_outfile != "NULL") {
-			printf("c o outputing simplified CNF...");
-			ofstream out(config.pp_outfile);
-			if (out) {
-				// pbins.toDimacs(out); // not implemented
-				out.close();
-				printf("done\n");
-			}
-			else {
-				std::cerr << "Cannot open file:" << config.pp_outfile << std::endl;
-			}
-		}
-	}
-
-	return done;
-}
-
-
-template <typename T_data>
-SimpResult PBcounter<T_data>::simplifyNode()
-{
-	if(config.mode != MC || config.ddnnf)
-		throw std::logic_error("recursive simplification is available only for exact MC");
 
 	std::vector<int> prefix;
 	prefix.reserve(trail_lim.size());
@@ -200,7 +104,7 @@ SimpResult PBcounter<T_data>::simplifyNode()
 	validateRows(true);
 	simp_rows_.validate(decisionLevel());
 #endif
-	const SimpResult result = Simplifier<T_data>::run(*this);
+	const SimpResult result = Simplifier::run(*this);
 #ifndef NDEBUG
 	simp_rows_.validate(decisionLevel());
 #endif
@@ -223,8 +127,7 @@ SimpResult PBcounter<T_data>::simplifyNode()
 	return result;
 }
 
-template <typename T_data>
-rs::CeArb PBcounter<T_data>::makeCe(const PBconstraint& row) {
+rs::CeArb PBcounter::makeCe(const PBconstraint& row) {
 	if (row.lits.size() != row.coeffs.size())
 		throw std::invalid_argument("PB row has mismatched literal and coefficient counts");
 	rs::CeArb ce = this->cePools.takeArb();
@@ -237,8 +140,7 @@ rs::CeArb PBcounter<T_data>::makeCe(const PBconstraint& row) {
 	return ce;
 }
 
-template <typename T_data>
-PBconstraint PBcounter<T_data>::contentOf(
+PBconstraint PBcounter::contentOf(
 		const rs::CeArb& ce, SourceRowID source) const {
 	PBconstraint result;
 	result.constraintId = static_cast<Int>(source);
@@ -254,8 +156,7 @@ PBconstraint PBcounter<T_data>::contentOf(
 	return result;
 }
 
-template <typename T_data>
-PBconstraint PBcounter<T_data>::contentOf(
+PBconstraint PBcounter::contentOf(
 		const rs::Constr& constraint, SourceRowID source) const {
 	PBconstraint result;
 	result.constraintId = static_cast<Int>(source);
@@ -269,8 +170,7 @@ PBconstraint PBcounter<T_data>::contentOf(
 	return result;
 }
 
-template <typename T_data>
-bool PBcounter<T_data>::addDir(const PBconstraint& row, EqualityGroupID group,
+bool PBcounter::addDir(const PBconstraint& row, EqualityGroupID group,
 		RowSide side, RowVersionID version, const rs::CeSuper& ce,
 		RowInfo& result) {
 	const size_t before = this->constraints.size();
@@ -305,8 +205,7 @@ bool PBcounter<T_data>::addDir(const PBconstraint& row, EqualityGroupID group,
 	return true;
 }
 
-template <typename T_data>
-bool PBcounter<T_data>::addEq(const PBconstraint& row) {
+bool PBcounter::addEq(const PBconstraint& row) {
 	const SourceRowID source = static_cast<SourceRowID>(row.constraintId);
 	const EqualityGroupID group_id = groups_.size() + 1;
 	const RowVersionID lower_version = rows_.size() + 1;
@@ -346,11 +245,11 @@ bool PBcounter<T_data>::addEq(const PBconstraint& row) {
 	return true;
 }
 
-template <typename T_data>
-bool PBcounter<T_data>::addRows() {
+bool PBcounter::addRows() {
+	solver_slots_.clear();
 	rows_.clear();
 	groups_.clear();
-	for (const PBconstraint& original : pbins.renumberedClauses) {
+	for (const PBconstraint& original : pbins.preparedRows) {
 		if (original.constraintId <= 0)
 			throw std::logic_error("canonical PB row is missing its source identity");
 		if (original.equals) {
@@ -381,33 +280,38 @@ bool PBcounter<T_data>::addRows() {
 	return true;
 }
 
-template <typename T_data>
-rs::CRef PBcounter<T_data>::solverRef(RowVersionID version) const {
-	const RowInfo* row = nullptr;
-	for (const RowInfo& candidate : rows_) {
-		if (candidate.version != version) continue;
-		if (row != nullptr)
-			throw std::logic_error("duplicate PB row version");
-		row = &candidate;
-	}
-	if (row == nullptr)
-		throw std::logic_error("unknown PB row version");
-	if (row->state == RowState::ROOT_TRUE) return rs::CRef_Undef;
-
-	rs::CRef result = rs::CRef_Undef;
-	for (rs::CRef cr : this->constraints) {
-		if (this->ca[cr].id != row->solver_id) continue;
-		if (result != rs::CRef_Undef)
-			throw std::logic_error("duplicate RoundingSat logical constraint ID");
-		result = cr;
-	}
-	if (result == rs::CRef_Undef)
-		throw std::logic_error("attached PB row has no live RoundingSat constraint");
-	return result;
+const RowInfo& PBcounter::rowInfo(RowVersionID version) const {
+	// addRows()/addEq() assign immutable, consecutive one-based versions.
+	if (version == NO_ROW_VERSION || version > rows_.size() ||
+			rows_[version - 1].version != version)
+		throw std::logic_error("unknown or misplaced PB row version");
+	return rows_[version - 1];
 }
 
-template <typename T_data>
-void PBcounter<T_data>::validateRows(bool component_bound) const {
+rs::CRef PBcounter::solverRef(RowVersionID version) const {
+	const RowInfo& row = rowInfo(version);
+	if (row.state == RowState::ROOT_TRUE) return rs::CRef_Undef;
+
+	auto found = solver_slots_.find(row.solver_id);
+	if (found != solver_slots_.end() && found->second < this->constraints.size()) {
+		const rs::CRef cr = this->constraints[found->second];
+		if (this->ca[cr].id == row.solver_id) return cr;
+	}
+	// reduceDB() can remove/reorder entries. Check the logical ID on every
+	// hit and rebuild lazily when a slot becomes stale. garbage_collect()
+	// only relocates CRefs, which are always read from the live vector above.
+	solver_slots_.clear();
+	solver_slots_.reserve(this->constraints.size());
+	for (size_t i = 0; i < this->constraints.size(); ++i)
+		if (!solver_slots_.emplace(this->ca[this->constraints[i]].id, i).second)
+			throw std::logic_error("duplicate RoundingSat logical constraint ID");
+	found = solver_slots_.find(row.solver_id);
+	if (found == solver_slots_.end())
+		throw std::logic_error("attached PB row has no live RoundingSat constraint");
+	return this->constraints[found->second];
+}
+
+void PBcounter::validateRows(bool component_bound) const {
 	unordered_set<RowVersionID> versions;
 	for (const RowInfo& row : rows_) {
 		if (row.version == NO_ROW_VERSION || !versions.insert(row.version).second)
@@ -450,53 +354,7 @@ void PBcounter<T_data>::validateRows(bool component_bound) const {
 
 //=================================================================================================
 // Auxilary helper methods:
-template <typename T_data>
-Glucose::Lit PBcounter<T_data>::rsLitToGlucoseLit(rs::Lit l) {
-	assert(l != 0);
-	Glucose::Lit gl;
-	if (l > 0) {
-		gl = Glucose::mkLit(rs::toVar(l), true);
-	} else {
-		gl = Glucose::mkLit(rs::toVar(l), false);
-	}
-	return gl;
-}
-
-template <typename T_data>
-Glucose::Lit PBcounter<T_data>::rsLitToGlucoseLit(rs::Lit l, bool offset) {
-	assert(l != 0);
-	Glucose::Lit gl;
-	if (l > 0) {
-		if (offset) {
-			gl = Glucose::mkLit(rs::toVar(l)-1, true);
-		} else {
-			gl = Glucose::mkLit(rs::toVar(l), true);
-		}
-	} else {
-		if (offset) {
-			gl = Glucose::mkLit(rs::toVar(l)-1, false);
-		} else {
-			gl = Glucose::mkLit(rs::toVar(l), false);
-		}
-	}
-	return gl;
-}
-
-template <typename T_data>
-rs::Lit PBcounter<T_data>::glucoseLitToRSLit(Glucose::Lit l) {
-	int glInt = Glucose::toInt(l);
-	bool sign = (glInt % 2) != 0; // if 1 means it is a positive lit, else negative
-	rs::Lit rsLit;
-	if (sign) {
-		rsLit = (glInt - 1) / 2;
-	} else {
-		rsLit = -(glInt / 2);
-	}
-	return rsLit;
-}
-
-template <typename T_data>
-void PBcounter<T_data>::syncAssign() {
+void PBcounter::syncAssign() {
 	// off by 1 because assign should be 0 index as passing to cmpmgr
 	// Pos index according to variables
 	for (rs::Var v=1; v < Pos.size(); v++) {
@@ -519,13 +377,7 @@ void PBcounter<T_data>::syncAssign() {
 	return;
 }
 
-template <typename T_data>
-void PBcounter<T_data>::copyPBInsNPVar() {
-	npvars = pbins.npvars;
-}
-
-template<typename T_data>
-void PBcounter<T_data>::copyPBInsPhase() {
+void PBcounter::copyPBInsPhase() {
 	if (!config.useCoeffPhase) return;
 	for (int i = 0; i < pbins.phase.size(); i++) {
 		// phase[i+1] = pbins.phase[i]; // phase in counter is 1 indexed, pashe in pbins is 0 indexed
@@ -542,9 +394,8 @@ void PBcounter<T_data>::copyPBInsPhase() {
 // RS solver state checkpoint helper methods:
 // for backjump simulations
 
-template <typename T_data>
 template <typename V_data>
-void PBcounter<T_data>::checkpointVector(std::vector<V_data> &source, std::vector<V_data> &target) {
+void PBcounter::checkpointVector(std::vector<V_data> &source, std::vector<V_data> &target) {
 	for (int i=0; i < source.size(); i++) {
 		if (i >= target.size()) {
 			// target.push_back(source[i]);
@@ -560,65 +411,11 @@ void PBcounter<T_data>::checkpointVector(std::vector<V_data> &source, std::vecto
 	}
 }
 
-template <typename T_data>
-void PBcounter<T_data>::checkpointSolverState(){
-	assert(has_checkpoint_simulated_state == false);
-	// copy _Level and Level
-	assert(_Sim_Level.size() == _Level.size());
-	for (int i=0; i < _Level.size(); i++) {
-		if (_Sim_Level[i] != _Level[i]) {
-			_Sim_Level[i] = _Level[i];
-		}
-	}
-	// copy _adj and adj
-	assert(_adj.size() == _sim_adj.size());
-	for (int i=0; i < _adj.size(); i++) {
-		if (!(_adj[i] == _sim_adj[i])) {
-			checkpointVector(_adj[i], _sim_adj[i]); // for each literal watch vector, check if same, otherwise checkpoint
-		}
-	}
-	checkpointVector(trail, sim_trail);
-	checkpointVector(trail_lim, sim_trail_lim);
-	checkpointVector(Pos, sim_Pos);
-	has_checkpoint_simulated_state = true;
-	return;
-}
-
-template <typename T_data>
-void PBcounter<T_data>::resumeSolverCheckpoint(){
-	assert(has_checkpoint_simulated_state == true);
-	// resume slack from backjumping
-	assert(trail.size() <= sim_trail.size());
-	for (int i=trail.size(); i < sim_trail.size(); i++) {
-		rs::Lit cur_lit = sim_trail[i];
-	}
-	// resume trail, trail_lim, pos
-	checkpointVector(sim_trail, trail);
-	checkpointVector(sim_trail_lim, trail_lim);
-	checkpointVector(sim_Pos, Pos);
-	// resume level
-	assert(_Sim_Level.size() == _Level.size());
-	for (int i=0; i < _Level.size(); i++) {
-		if (_Sim_Level[i] != _Level[i]) {
-			_Level[i] = _Sim_Level[i];
-		}
-	}
-	assert(_adj.size() == _sim_adj.size());
-	for (int i=0; i < _adj.size(); i++) {
-		if (!(_adj[i] == _sim_adj[i])) {
-			checkpointVector(_sim_adj[i], _adj[i]); // for each literal watch vector, check if same, otherwise checkpoint
-		}
-	}
-	has_checkpoint_simulated_state = false;
-	return;
-}
-
 //=================================================================================================
 // RS solver modified methods:
 
 // from rs solver, just removed the processLearntStack call, to call processLearntStack in conflict analysis routine instead
-template <typename T_data>
-rs::CeSuper PBcounter<T_data>::runPropagationWithoutLearnt(bool onlyUnitPropagation){
+rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation){
 	while (qhead < (int)trail.size()) {
 		rs::Lit p = trail[qhead++];
 		std::vector<rs::Watch>& ws = adj[-p];
@@ -667,8 +464,7 @@ rs::CeSuper PBcounter<T_data>::runPropagationWithoutLearnt(bool onlyUnitPropagat
 
 //=================================================================================================
 // Major methods:
-template <typename T_data>
-bool PBcounter<T_data>::countModels()
+bool PBcounter::countModels()
 {
 
 	if (progress != PREPROCESSED) {
@@ -677,8 +473,6 @@ bool PBcounter<T_data>::countModels()
 	}
 
 	import(); 
-	setSearchBelowNonProjectionVarOrder(); // setting variable ordering for solveSATFixedOrder
-	solves = starts = 0;
 	count_main();
 	// cancelUntil(0);
 	backjumpTo(0);
@@ -687,14 +481,10 @@ bool PBcounter<T_data>::countModels()
 	return !rs::asynch_interrupt;
 }
 
-template <typename T_data>
-void PBcounter<T_data>::count_main()
+void PBcounter::count_main()
 {
 	int          backtrack_level;
-	vec<Lit>     learnt_clause,selectors;
-	// vec<Lit>     selectors;
-	vector<rs::CeSuper> out_constraint_vec; // added to pass around cesuper objects from function calls
-	unsigned int nblevels,szWoutSelectors;
+	vector<rs::CeSuper> out_constraint_vec;
 
 	btStateT bstate = RESOLVED;
 	limlevel = 0;
@@ -702,29 +492,14 @@ void PBcounter<T_data>::count_main()
 	simp_node_.clear();
 	simp_dirty_.clear();
 	validateRows(false);
-	cmpmgr.init(nVars(), nPVars(), this->constraints, this->ca, rows_, &simp_rows_);
+	cmpmgr.init(nVars(), this->constraints, this->ca, rows_, &simp_rows_);
 	validateRows(true);
 
 	for(;;) {
 		assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
 		if(rs::asynch_interrupt) return;
 
-		int bpos = trail.size();
-		for(int i = 0; i < unitcls.size(); i++){
-			decide(unitcls[i]);
-			activity[rs::toVar(unitcls[i])] = 0; // activitiy here calls rs:Solver:::activity
-		}
-		if(decisionLevel() == 0) unitcls.clear();
 		rs::CeSuper confl = runPropagationWithoutLearnt(true);
-		if(config.watchCand) {
-			for(int i = bpos; i < trail.size(); i++){
-				// offset by 1 when passing to cmpmgr
-				if( (rs::toVar(trail[i]) -1) < npvars && cmpmgr.isDecCand((rs::toVar(trail[i])) -1)) {
-					if(wc) cmpmgr.topDecision().mulBranchWeight(lit_weight[toInt(rsLitToGlucoseLit(trail[i],true))]);
-					if(config.ddnnf) cmpmgr.addLitNode(rsLitToGlucoseLit(trail[i], true));
-				}
-			}
-		}
 
 		SimpResult simplified;
 		if(!confl && config.simplify()) {
@@ -740,24 +515,19 @@ void PBcounter<T_data>::count_main()
 
 		if(confl){
 			// CONFLICT
-			if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
 
 			conflicts++;
 
 			if(decisionLevel() == 0) break;
 
-			// selectors just used for selecting literals in conflict analysis, to put into learnt_clause, which is just a single clause from conflict analysis.
-			learnt_clause.clear();
-			selectors.clear();
-
 			out_constraint_vec.clear();
 
-			bool suc = analyzePBMC2(confl, out_constraint_vec, backtrack_level, nblevels);
+			bool suc = analyzePBMC2(confl, out_constraint_vec, backtrack_level);
 			if(!suc) {
 				nanalysis_fallbacks++;
 				// Native conflict proves this branch impossible, but analysis did
 				// not produce an attachable constraint. Do not restart it unchanged.
-				cmpmgr.topDecision().increaseModels((T_data)0, false);
+				cmpmgr.topDecision().increaseModels((mpz_class)0, false);
 				bstate = backtrack();
 			} else {
 				assert(out_constraint_vec.size() == 1);
@@ -778,58 +548,21 @@ void PBcounter<T_data>::count_main()
 
 			// SPLIT THE CURRENT COMPONENT
 			syncAssign(); // syncing assign with current Pos and trail for splitComponent below
-			int nsplitcomps = cmpmgr.splitComponent(assigns, lit_weight); 
+			int nsplitcomps = cmpmgr.splitComponent(assigns);
 			simp_node_.clear(); // decomposition starts a new component visit
 			if(nsplitcomps == 0) {
 				// NO NEW COMPONENT (#MODELS of the current component is found)
-				cmpmgr.topDecision().increaseModels((T_data)1, true);
+				cmpmgr.topDecision().increaseModels((mpz_class)1, true);
 				bstate = backtrack();
 			}
 			else {
 				bstate = GO_TO_NEXT_COMP;
-
-				// PROCESS COMPONENTS WITHOUT PROJECTION VARS FIRST
-				lbool sat_status = l_Undef;
-				while(cmpmgr.topDecision().hasUnprocessedSplitComp()
-						&& !cmpmgr.topComponent().hasPVar()) {
-					// sat_status = solveSAT(); // SAT solving, i.e., try to find only one model
-					sat_status = solveSATFixedOrder(); // SAT solving, i.e., try to find only one model
-
-					if(sat_status == l_True) {
-						sats++;
-						cmpmgr.topDecision().increaseModels((T_data)1, true);
-						if(!cmpmgr.topComponent().hasPVar())
-							cmpmgr.cacheModelCountOf(cmpmgr.topComponent().id(),1,TOP_NODE);
-						cmpmgr.eraseComponentStackID();
-						cmpmgr.popComponent();
-					}
-					else if(sat_status == l_False) break;
-					else { assert(rs::asynch_interrupt); rs::asynch_interrupt = true; return;}
-				}
-
-				if(sat_status == l_False){
-					while(cmpmgr.topDecision().hasUnprocessedSplitComp())
-						cmpmgr.popComponent();
-					cmpmgr.removeCachePollutions();
-
-					if(!last_suc) {
-						nbackjumps_sp++;
-						bjResolve(last_bklevel);
-						bstate = RESOLVED;
-						continue;
-					}
-
-					bstate = Resolve(last_bklevel, last_cr, last_lit);
-				} else if(!cmpmgr.topDecision().hasUnprocessedSplitComp()){
-					bstate = backtrack();
-				}
 			}
 		}
 
 		if(bstate == EXIT) break;
 		else if(bstate == RESOLVED) continue;
 
-		assert(cmpmgr.topComponent().hasPVar());
 
 		// cleanup from rs solver
 		if (rs::stats.NCONFL >= (rs::stats.NCLEANUP + 1) * nconfl_to_reduce) {
@@ -844,30 +577,14 @@ void PBcounter<T_data>::count_main()
 		Var dec_var = cmpmgr.pickBranchVar(activity, exscore, assigns);
 		decisions++;
 
-		Lit dlit = mkLit(dec_var+1, (phase.at(dec_var +1) > 0) ); 
-		Lit offsetDlit = mkLit(dec_var, (phase.at(dec_var +1) > 0) ); 
-		decide(glucoseLitToRSLit(dlit));
+		decide(phase.at(dec_var + 1));
 		cmpmgr.pushDecision(trail.size());
-		if(config.watchCand) {
-			if(wc) cmpmgr.topDecision().setBranchWeight(lit_weight[toInt(offsetDlit)]);
-			if(config.ddnnf) cmpmgr.setDecisionNode(offsetDlit);
-			cmpmgr.setDecCand();
-		}
 	}
 	sat = cmpmgr.topDecision().hasModel();
-	if(config.ddnnf) {
-		cmpmgr.setRoot(cmpmgr.makeBranchNode(UNDEF_VAL)); // abuse makeBranchNode ...
-		cmpmgr.NodeManager().compressANDs();
-	}
-
-	if(wc)
-		npmodels = cmpmgr.topDecision().totalModels() * gweight;
-	else
-		npmodels = cmpmgr.topDecision().totalModels() << nIsoPVars();
+	npmodels = cmpmgr.topDecision().totalModels();
 }
 
-template <typename T_data>
-bool PBcounter<T_data>::analyzePBMC2(rs::CeSuper conflict, vector<rs::CeSuper>& out_learnt, int& out_btlevel, unsigned int& lbd) {
+bool PBcounter::analyzePBMC2(rs::CeSuper conflict, vector<rs::CeSuper>& out_learnt, int& out_btlevel) {
 	assert(conflict->hasNegativeSlack(Level));
 
 	if (logger) logger->logComment("Analyze", rs::stats);
@@ -945,48 +662,15 @@ bool PBcounter<T_data>::analyzePBMC2(rs::CeSuper conflict, vector<rs::CeSuper>& 
 }
 
 
-template <typename T_data>
-inline void PBcounter<T_data>::bjResolve(int level) {
+void PBcounter::bjResolve(int level) {
 	backjumpTo(level); // this is roundingsat backtrack function
 	cmpmgr.backjumpTo(level); // backjumpto is the component manager's backtrack function
 	cmpmgr.removeCachePollutions();
-	cmpmgr.topDecision().increaseModels((T_data)0, false);	// reset
-	if(config.ddnnf) cmpmgr.removeChildComponentNodes();
+	cmpmgr.topDecision().increaseModels((mpz_class)0, false);	// reset
 }
 
-template <typename T_data>
-inline btStateT PBcounter<T_data>::Resolve(int bk_level, rs::CRef cr, rs::Lit lit) {
-	int level = std::max(bk_level, limlevel);
-	bool canjump = on_bj && level+1 < decisionLevel() && (double)level/decisionLevel() < config.bj_threshold;
-	if(canjump) {
-		nbackjumps++;
-		nbackjumps_with_lit++;
-		bjResolve(level);
-		if(cr != rs::CRef_Undef) {
-			uncheckedEnqueue(lit, cr);
-			if(config.watchCand) {
-				if((rs::toVar(lit) -1 ) < npvars && cmpmgr.isDecCand((rs::toVar(lit))-1 )) {
-					if(wc) cmpmgr.topDecision().mulBranchWeight(lit_weight[toInt(rsLitToGlucoseLit(lit, true))]);
-					// if(config.ddnnf) cmpmgr.addLitNode(rsLitToGlucoseLit(lit));
-					if(config.ddnnf) cmpmgr.addLitNode(rsLitToGlucoseLit(lit, true));
-				}
-			}
-		}
-		if(nbackjumps > nPVars()) {
-			on_bj = false;
-		}
-		return RESOLVED;
-	}
-	else {
-		cmpmgr.topDecision().increaseModels((T_data)0, false);	// set 0 (no model found at the current branch)
-		if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
-		return backtrack();
-	}
-}
-
-template <typename T_data>
 // this version of resolve does not have asserting lit but instead flags the situation so that propagation next round can handle the lit
-inline btStateT PBcounter<T_data>::ResolveWithoutLit(int bk_level, rs::CeSuper& constraint) {
+btStateT PBcounter::ResolveWithoutLit(int bk_level, rs::CeSuper& constraint) {
 	int level = std::max(bk_level, limlevel);
 	// limlevel protects counted branches. A higher, conflicting level cannot
 	// substitute for the learned constraint's assertion level.
@@ -994,7 +678,6 @@ inline btStateT PBcounter<T_data>::ResolveWithoutLit(int bk_level, rs::CeSuper& 
 			(double)level/decisionLevel() < config.bj_threshold;
 	if(canjump) {
 		nbackjumps++;
-		nbackjumps_without_lit++;
 		bjResolve(level);
 		if(constraint->hasNegativeSlack(Level))
 			throw std::logic_error("learned PB constraint conflicts at the actual backjump level");
@@ -1011,21 +694,19 @@ inline btStateT PBcounter<T_data>::ResolveWithoutLit(int bk_level, rs::CeSuper& 
 		}
 		cBumpActivity(ca[cr]);
 
-		if(nbackjumps > nPVars()) {
+		if(nbackjumps > nVars()) {
 			on_bj = false;
 		}
 		return RESOLVED;
 	}
 	else {
-		cmpmgr.topDecision().increaseModels((T_data)0, false);	// set 0 (no model found at the current branch)
-		if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
+		cmpmgr.topDecision().increaseModels((mpz_class)0, false);	// set 0 (no model found at the current branch)
 		return backtrack();
 	}
 }
 
-template <typename T_data>
-btStateT PBcounter<T_data>::closeBranch() {
-	if(config.mode != MC || config.ddnnf || simp_active_ ||
+btStateT PBcounter::closeBranch() {
+	if(simp_active_ ||
 			qhead != static_cast<int>(trail.size()) ||
 			cmpmgr.topDecision().hasUnprocessedSplitComp())
 		throw std::logic_error("simplification conflict requires a real MC node at fixpoint");
@@ -1033,13 +714,12 @@ btStateT PBcounter<T_data>::closeBranch() {
 	// Proof premises must belong to this component under the real trail.
 	// A probe or a conflict depending on another component is not sufficient.
 	conflicts++;
-	cmpmgr.topDecision().increaseModels((T_data)0, false);
+	cmpmgr.topDecision().increaseModels((mpz_class)0, false);
 	cmpmgr.removeCachePollutions();
 	return backtrack();
 }
 
-template <typename T_data>
-btStateT PBcounter<T_data>::backtrack() {
+btStateT PBcounter::backtrack() {
 	if (decisionLevel() == 0)
 		return EXIT;
 	nchronological_backtracks++;
@@ -1047,7 +727,6 @@ btStateT PBcounter<T_data>::backtrack() {
 		assert(decisionLevel() > 0);
 		assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
 
-		if(wc) cmpmgr.topDecision().mulLitsWeights();
 		if (cmpmgr.topDecision().isFirstBranch()) {
 			// FirstBranch
 			rs::Lit dlit = trail[trail_lim.back()];
@@ -1056,24 +735,12 @@ btStateT PBcounter<T_data>::backtrack() {
 
 			limlevel = decisionLevel();
 			cmpmgr.topDecision().changeBranch();
-			if(wc) cmpmgr.topDecision().setBranchWeight(lit_weight[toInt(rsLitToGlucoseLit(-dlit, true))]); 
-			if(config.ddnnf) cmpmgr.setDecisionNode(rsLitToGlucoseLit(-dlit, true));
 			return RESOLVED;
 		} else {
 			// SecondBranch
 			cmpmgr.prevDecision().increaseModels(
 					cmpmgr.topDecision().totalModels(), cmpmgr.topDecision().hasModel());
-			NodeIndex snode = UNDEF_NODE;
-			if(config.ddnnf) {
-				// Var x = var(trail[trail_lim.last()]);
-				rs::Var x = rs::toVar(trail[trail_lim.back()]);
-				// snode = cmpmgr.makeBranchNode(x);
-				assert(x-1 >= 0);
-				snode = cmpmgr.makeBranchNode(x - 1);
-				if(snode != BOTTOM_NODE)
-					cmpmgr.addNode(snode, cmpmgr.prevDecision().getNodeIdx());
-			}
-			cmpmgr.cacheModelCountOf(cmpmgr.topComponent().id(), cmpmgr.topDecision().totalModels(), snode);
+			cmpmgr.cacheModelCountOf(cmpmgr.topComponent().id(), cmpmgr.topDecision().totalModels());
 			cmpmgr.eraseComponentStackID();
 
 			cancelCurDL();
@@ -1084,7 +751,6 @@ btStateT PBcounter<T_data>::backtrack() {
 				while (cmpmgr.topDecision().hasUnprocessedSplitComp())
 					cmpmgr.popComponent();
 				cmpmgr.removeCachePollutions();
-				if(config.ddnnf) cmpmgr.addNode(BOTTOM_NODE);
 			} else if (cmpmgr.topDecision().hasUnprocessedSplitComp()) {
 				limlevel = decisionLevel() + 1;
 				return GO_TO_NEXT_COMP;
@@ -1099,509 +765,15 @@ btStateT PBcounter<T_data>::backtrack() {
 	return EXIT;
 }
 
-template <typename T_data>
-void PBcounter<T_data>::cancelCurDL() {
+void PBcounter::cancelCurDL() {
 	backjumpTo(decisionLevel()-1);
 	syncAssign();
 }
 
-// included for convenience to match rs with glucose, to use when solving in solveSAT
-template <typename T_data>
-void PBcounter<T_data>::newDecisionLevel() {
-	trail_lim.push_back(trail.size());
-}
-
-template <typename T_data>
-lbool PBcounter<T_data>::solveSAT(void) {
-	int sat_start_dl = decisionLevel();
-
-	vec<Var> vs; // coming from component, this should be glucose 0 index var
-	Var v;
-	Component & c = cmpmgr.topComponent();
-	syncAssign();
-	for (auto i = 0; (v = c[i]) != var_Undef; i++) {
-		assert(assigns[v] == l_Undef);
-		if (assigns[v] == l_Undef) {vs.push(v);}
-	}
-
-	// saving what is in the order heap at the moment
-	std::vector<rs::Var> temp_order_heap_elements = order_heap.tree;
-	order_heap.clear();
-	std::vector<rs::ActValV> temp_activity = activity;
-
-	// filling counter order heap with subset of variables from component manager
-	for(int i = 0; i < vs.size(); i++) {
-		order_heap.insert(vs[i] + 1); // since vs is 0 indexed variables and order heap is 1 indexed variables 
-	}
-
-
-	solves++;
-
-	conflictsRestarts = 1;
-
-	uint64_t old_conflicts = conflicts;
-	uint64_t old_decisions = decisions;
-	uint64_t old_propagations = propagations;
-
-	lbool status = l_Undef;
-	while (status == l_Undef && !rs::asynch_interrupt) {
-		status = searchBelow(sat_start_dl);
-	}
-
-	conflicts_sg += conflicts - old_conflicts;
-	decisions_sg += decisions - old_decisions;
-	propagations_sg += propagations - old_propagations;
-
-	backjumpTo(sat_start_dl);
-
-	// restoring activity values
-	for(int i=0; i<activity.size(); i++) {
-		activity[i] = temp_activity[i];
-	}
-	// restoring order heap elements here
-	for (rs::Var var : temp_order_heap_elements) {
-		order_heap.insert(var);
-	}
-	return status;
-}
-
-
-template <typename T_data>
-lbool PBcounter<T_data>::solveSATFixedOrder(void) {
-	int sat_start_dl = decisionLevel();
-	search_below_variable_order_stack.clear();
-	solve_sat_stack_sorting_set.clear();
-
-	Var v;
-	Component & c = cmpmgr.topComponent();
-	syncAssign();
-	for (auto i = 0; (v = c[i]) != var_Undef; i++) {
-		assert(assigns[v] == l_Undef);
-		if (assigns[v] == l_Undef) {
-			solve_sat_stack_sorting_set.insert(v+1); // ordering stack should be 1 indexed variables
-		}
-	}
-	for (int i=0; i < search_below_variable_order.size(); i++) {
-		if (solve_sat_stack_sorting_set.find(search_below_variable_order[i]) != solve_sat_stack_sorting_set.end()) {
-			search_below_variable_order_stack.push_back(search_below_variable_order[i]);
-		}
-	}
-
-	solves++;
-	conflictsRestarts = 1;
-
-	uint64_t old_conflicts = conflicts;
-	uint64_t old_decisions = decisions;
-	uint64_t old_propagations = propagations;
-
-	lbool status = l_Undef;
-	while (status == l_Undef && !rs::asynch_interrupt) {
-		// status = searchBelow(sat_start_dl);
-		status = searchBelowFixedOrder(sat_start_dl);
-	}
-
-	conflicts_sg += conflicts - old_conflicts;
-	decisions_sg += decisions - old_decisions;
-	propagations_sg += propagations - old_propagations;
-
-	backjumpTo(sat_start_dl);
-	return status;
-}
-
-/**
- * - runpropagationwithlimitlevel
- * - processLearnStackWithLimit
- * 		- point is to return failure if resolution backtracks to the threshold limit decision level
- * -> the runpropagationwithlimit should then detect if processlearnedstack failed, if failed then return some dummy conflict object so that the main loop detects decisionlevel <= limitlevel and returns unsat
-*/
-
-template <typename T_data>
-lbool PBcounter<T_data>::searchBelowFixedOrder(int start_dl) {
-	firstRun = false;
-	std::vector<int> assumptions_lim = {0};
-	assumptions_lim.reserve((int)assumptions.size() + 1);
-	bool runLP = false;
-	while (true) {
-		if (rs::asynch_interrupt || (rs::options.time_limit.get() != -1.0 && rs::stats.getTime() > rs::options.time_limit.get()))
-			throw rs::asynchInterrupt;
-		std::pair<rs::CeSuper, bool> prop_result = rs::aux::timeCall<std::pair<rs::CeSuper, bool>>([&] { return runPropagationWithLimitLevel(runLP, start_dl); }, rs::stats.PROPTIME);
-		rs::CeSuper confl = prop_result.first;
-		bool prop_suc = prop_result.second;
-		runLP = !confl;
-		if (confl) {
-			assert(confl->hasNegativeSlack(Level));
-			vDecayActivity();
-			cDecayActivity();
-			rs::stats.NCONFL++;
-			nconfl_to_restart--;
-			if (decisionLevel() <= start_dl) {
-				assert(!prop_suc); // must have had a conflict from failing to backtrack to assertion level which is above start_dl.
-				return l_False;
-			} else if (decisionLevel() >= (int)assumptions_lim.size()) {
-				std::pair<rs::CeSuper, bool> analyze_result = rs::aux::timeCall<std::pair<rs::CeSuper, bool>>([&] { return analyzeWithLimitLevel(confl, start_dl); }, rs::stats.CATIME);
-				rs::CeSuper analyzed = analyze_result.first;
-				bool analyze_suc = analyze_result.second;
-				if (!analyze_suc) {
-					return l_False; // unsat since assertion level needs to go above start_dl
-				}
-				assert(analyzed);
-				assert(analyzed->hasNegativeSlack(getLevel()));
-				assert(analyzed->isSaturated());
-				if (learnedStack.size() > 0 && learnedStack.back()->orig == rs::Origin::FARKAS)
-					learnConstraint(analyzed, rs::Origin::LEARNEDFARKAS);
-				else
-					learnConstraint(analyzed, rs::Origin::LEARNED);
-			} else {
-				return l_False;
-			}
-		} else {  // no conflict
-			if (nconfl_to_restart <= 0) {
-				// restarts, just start from start_dl again
-				backjumpTo(start_dl);
-				double rest_base = luby(rs::options.lubyBase.get(), ++rs::stats.NRESTARTS);
-				nconfl_to_restart = (long long)rest_base * rs::options.lubyMult.get();
-			}
-			if (rs::stats.NCONFL >= (rs::stats.NCLEANUP + 1) * nconfl_to_reduce) {
-				if (rs::options.verbosity.get() > 0) puts("c INPROCESSING");
-				++rs::stats.NCLEANUP;
-				reduceDB(config.simplify());
-				while (rs::stats.NCONFL >= rs::stats.NCLEANUP * nconfl_to_reduce) nconfl_to_reduce += rs::options.dbCleanInc.get();
-				if (lpSolver) rs::aux::timeCall<void>([&] { lpSolver->inProcess(); }, rs::stats.LPTOTALTIME);
-				return l_Undef; // signalling not completed to the main solveSAT loop
-			}
-			rs::Lit next = 0;
-			if ((int)assumptions_lim.size() > decisionLevel() + 1) assumptions_lim.resize(decisionLevel() + 1);
-			if (assumptions_lim.back() < (int)assumptions.size()) {
-				for (int i = (decisionLevel() == 0 ? 0 : trail_lim.back()); i < (int)trail.size(); ++i) {
-					rs::Lit l = trail[i];
-					if (assumptions.has(-l)) {  // found conflicting assumption
-						return l_False; // signalling unsat
-					}
-				}
-			}
-			while (assumptions_lim.back() < (int)assumptions.size()) {
-				assert(decisionLevel() == (int)assumptions_lim.size() - 1);
-				rs::Lit l_assump = assumptions.getKeys()[assumptions_lim.back()];
-				assert(!rs::isFalse(Level, l_assump));  // otherwise above check should have caught this
-				if (rs::isTrue(Level, l_assump)) {      // assumption already propagated
-					++assumptions_lim.back();
-				} else {  // unassigned assumption
-					next = l_assump;
-					assumptions_lim.push_back(assumptions_lim.back() + 1);
-					break;
-				}
-			}
-			if (next == 0) next = pickBranchLitFixedOrder(assumptions.isEmpty() && rs::options.cgSolutionPhase);
-			if (next == 0) {
-				assert(search_below_variable_order_stack.empty());
-				lastSol.clear();
-				lastSol.resize(getNbVars() + 1);
-				lastSol[0] = 0;
-				for (Var v = 1; v <= getNbVars(); ++v) lastSol[v] = rs::isTrue(Level, v) ? v : -v;
-				backjumpTo(start_dl);
-				return l_True;
-			}
-			decide(next);
-		}
-	}
-}
-
-template<typename T_data>
-rs::Lit PBcounter<T_data>::pickBranchLitFixedOrder(bool lastSolPhase) {
-	rs::Var next = 0;
-	while (next == 0 || !rs::isUnknown(Pos, next)) {
-		if (search_below_variable_order_stack.empty()) {
-			return 0;
-		} else {
-			next = search_below_variable_order_stack.back();
-			search_below_variable_order_stack.pop_back();
-		}
-	}
-	assert(phase[0] == 0);
-	assert(lastSol[0] == 0);
-	return (lastSolPhase && (int)lastSol.size() > next) ? lastSol[next] : phase[next];
-	// return next;
-}
-
-
-template <typename T_data>
-lbool PBcounter<T_data>::searchBelow(int start_dl) {
-	firstRun = false;
-	std::vector<int> assumptions_lim = {0};
-	assumptions_lim.reserve((int)assumptions.size() + 1);
-	bool runLP = false;
-	while (true) {
-		if (rs::asynch_interrupt || (rs::options.time_limit.get() != -1.0 && rs::stats.getTime() > rs::options.time_limit.get()))
-			throw rs::asynchInterrupt;
-		std::pair<rs::CeSuper, bool> prop_result = rs::aux::timeCall<std::pair<rs::CeSuper, bool>>([&] { return runPropagationWithLimitLevel(runLP, start_dl); }, rs::stats.PROPTIME);
-		rs::CeSuper confl = prop_result.first;
-		bool prop_suc = prop_result.second;
-		runLP = !confl;
-		if (confl) {
-			assert(confl->hasNegativeSlack(Level));
-			vDecayActivity();
-			cDecayActivity();
-			rs::stats.NCONFL++;
-			nconfl_to_restart--;
-			if (decisionLevel() <= start_dl) {
-				assert(!prop_suc); // must have had a conflict from failing to backtrack to assertion level which is above start_dl.
-				return l_False;
-			} else if (decisionLevel() >= (int)assumptions_lim.size()) {
-				std::pair<rs::CeSuper, bool> analyze_result = rs::aux::timeCall<std::pair<rs::CeSuper, bool>>([&] { return analyzeWithLimitLevel(confl, start_dl); }, rs::stats.CATIME);
-				rs::CeSuper analyzed = analyze_result.first;
-				bool analyze_suc = analyze_result.second;
-				if (!analyze_suc) {
-					return l_False; // unsat since assertion level needs to go above start_dl
-				}
-				assert(analyzed);
-				assert(analyzed->hasNegativeSlack(getLevel()));
-				assert(analyzed->isSaturated());
-				if (learnedStack.size() > 0 && learnedStack.back()->orig == rs::Origin::FARKAS)
-					learnConstraint(analyzed, rs::Origin::LEARNEDFARKAS);
-				else
-					learnConstraint(analyzed, rs::Origin::LEARNED);
-			} else {
-				return l_False;
-			}
-		} else {  // no conflict
-			if (nconfl_to_restart <= 0) {
-				// restarts, just start from start_dl again
-				backjumpTo(start_dl);
-				double rest_base = luby(rs::options.lubyBase.get(), ++rs::stats.NRESTARTS);
-				nconfl_to_restart = (long long)rest_base * rs::options.lubyMult.get();
-			}
-			if (rs::stats.NCONFL >= (rs::stats.NCLEANUP + 1) * nconfl_to_reduce) {
-				if (rs::options.verbosity.get() > 0) puts("c INPROCESSING");
-				++rs::stats.NCLEANUP;
-				reduceDB(config.simplify());
-				while (rs::stats.NCONFL >= rs::stats.NCLEANUP * nconfl_to_reduce) nconfl_to_reduce += rs::options.dbCleanInc.get();
-				if (lpSolver) rs::aux::timeCall<void>([&] { lpSolver->inProcess(); }, rs::stats.LPTOTALTIME);
-				return l_Undef; // signalling not completed to the main loop
-			}
-			rs::Lit next = 0;
-			if ((int)assumptions_lim.size() > decisionLevel() + 1) assumptions_lim.resize(decisionLevel() + 1);
-			if (assumptions_lim.back() < (int)assumptions.size()) {
-				for (int i = (decisionLevel() == 0 ? 0 : trail_lim.back()); i < (int)trail.size(); ++i) {
-					rs::Lit l = trail[i];
-					if (assumptions.has(-l)) {  // found conflicting assumption
-						return l_False; // signalling unsat
-					}
-				}
-			}
-			while (assumptions_lim.back() < (int)assumptions.size()) {
-				assert(decisionLevel() == (int)assumptions_lim.size() - 1);
-				rs::Lit l_assump = assumptions.getKeys()[assumptions_lim.back()];
-				assert(!rs::isFalse(Level, l_assump));  // otherwise above check should have caught this
-				if (rs::isTrue(Level, l_assump)) {      // assumption already propagated
-					++assumptions_lim.back();
-				} else {  // unassigned assumption
-					next = l_assump;
-					assumptions_lim.push_back(assumptions_lim.back() + 1);
-					break;
-				}
-			}
-			if (next == 0) next = pickBranchLit(assumptions.isEmpty() && rs::options.cgSolutionPhase);
-			if (next == 0) {
-				assert(order_heap.empty());
-				// assert(checkSAT()); // might not be correct assert since component might not contain all variables
-				lastSol.clear();
-				// We want to keep track of the full solution for e.g. branching heuristics based on last found solution
-				lastSol.resize(getNbVars() + 1);
-				lastSol[0] = 0;
-				for (Var v = 1; v <= getNbVars(); ++v) lastSol[v] = rs::isTrue(Level, v) ? v : -v;
-				backjumpTo(start_dl);
-				return l_True;
-			}
-			decide(next);
-		}
-	}
-}
-
-
-template<typename T_data>
-std::pair<rs::CeSuper, bool> PBcounter<T_data>::analyzeWithLimitLevel(rs::CeSuper conflict, int limit_level) {
-	assert(conflict->hasNegativeSlack(Level));
-
-	rs::CeSuper confl = prepareConflictConstraint(conflict);
-	confl->sortInDecreasingCoefOrder();
-	assignActiveSet(confl);
-
-	// setting up temp data structure for simulated backjumping and analysis
-	int sim_decision_level = decisionLevel();
-	checkpointVector(_Level, _Sim_Level); // cloning _Level to _Sim_Level
-	checkpointVector(Pos, sim_Pos); // cloning Pos to sim_Pos
-	int dl_trail_sim_idx_pointer_start = trail_lim[sim_decision_level-1];
-	int trail_end_sim_idx_pointer = trail.size() -1;
-
-	while (sim_decision_level > 0) {
-		dl_trail_sim_idx_pointer_start = trail_lim[sim_decision_level-1];
-		rs::Lit l = trail[trail_end_sim_idx_pointer];
-		if (confl->hasLit(-l)) {
-			assert(confl->hasNegativeSlack(Sim_Level));
-			rs::AssertionStatus status = confl->isAssertingBefore(Sim_Level, sim_decision_level);
-			// Conflict constraint could now be asserting after removing some assignments.
-			if (status == rs::AssertionStatus::ASSERTING) break;
-			// Constraint is already falsified by before last decision on trail.
-			else if (status == rs::AssertionStatus::FALSIFIED) {
-				assert(sim_decision_level >= 0);
-				for (int i = dl_trail_sim_idx_pointer_start; i < trail.size(); i++) {
-					rs::Lit c_lit = trail[i];
-					rs::Var c_var = rs::toVar(c_lit);
-					if (Sim_Level[c_lit] == rs::INF && sim_Pos[c_var] == rs::INF) {
-						break; // break for loop, reached previous round simulated remove
-					}
-					Sim_Level[c_lit] = rs::INF;
-					sim_Pos[c_var] = rs::INF;
-				}
-				trail_end_sim_idx_pointer = dl_trail_sim_idx_pointer_start - 1;
-				sim_decision_level--;
-				continue;
-			}
-
-			rs::Constr& reasonC = getReasonConstraint(l);
-			reasonC.resolveWith(confl, l, &actSet, *this, sim_Pos, Sim_Level); // resolve with simulated state
-		}
-		assert(!(sim_decision_level < 0));
-		rs::Var v = rs::toVar(l);
-		Sim_Level[l] = rs::INF;
-		sim_Pos[v] = rs::INF;
-		trail_end_sim_idx_pointer--;
-		if (dl_trail_sim_idx_pointer_start > trail_end_sim_idx_pointer) {
-			sim_decision_level--;
-		}
-	}
-	bumpLiteralActivity();
-
-
-	if (sim_decision_level < limit_level) {
-		return {confl, false};
-	}
-	if (sim_decision_level == limit_level && !confl->hasNegativeSlack(Sim_Level)) {
-		return {confl, false};
-	}
-	assert(confl->hasNegativeSlack(Sim_Level));
-	return {confl, true};
-}
-
-
-template <typename T_data>
-std::pair<rs::CeSuper, bool> PBcounter<T_data>::runPropagationWithLimitLevel(bool onlyUnitPropagation, int limit_level) {
-	rs::CeSuper confl = processLearnedStackWithLimitLevel(limit_level);
-	if (confl) {
-		// essentially assertion level of learn clause < limit level, so thats why confl is returned by processLearnedStackWithLimitLevel, this indicates failure to resolve and learn conflict
-		return {confl, false};
-	}
-	while (qhead < (int)trail.size()) {
-		rs::Lit p = trail[qhead++];
-		std::vector<rs::Watch>& ws = adj[-p];
-		for (int it_ws = 0; it_ws < (int)ws.size(); ++it_ws) {
-			int idx = ws[it_ws].idx;
-			if (idx < 0 && rs::isTrue(Level, idx + rs::INF)) {
-				assert(dynamic_cast<rs::Clause*>(&(ca[ws[it_ws].cref])) != nullptr);
-				continue;
-			}  // blocked literal check
-			rs::CRef cr = ws[it_ws].cref;
-			rs::WatchStatus wstat = checkForPropagation(cr, ws[it_ws].idx, -p);
-			if (wstat == rs::WatchStatus::DROPWATCH)
-				rs::aux::swapErase(ws, it_ws--);
-			else if (wstat == rs::WatchStatus::CONFLICTING) {  // clean up current level and stop propagation
-				++rs::stats.NTRAILPOPS;
-				for (int i = 0; i <= it_ws; ++i) {
-					const rs::Watch& w = ws[i];
-					if (w.idx >= rs::INF) ca[w.cref].undoFalsified(w.idx);
-				}
-				--qhead;
-				rs::Constr& C = ca[cr];
-				if (!C.isLocked()) {
-					cBumpActivity(C);
-					recomputeLBD(C);
-				}
-
-				rs::stats.NENCFORMULA += C.getOrigin() == rs::Origin::FORMULA;
-				rs::stats.NENCLEARNED += C.getOrigin() == rs::Origin::LEARNED;
-				rs::stats.NENCBOUND += (C.getOrigin() == rs::Origin::LOWERBOUND || C.getOrigin() == rs::Origin::UPPERBOUND ||
-									C.getOrigin() == rs::Origin::HARDENEDBOUND);
-				rs::stats.NENCCOREGUIDED += C.getOrigin() == rs::Origin::COREGUIDED;
-				rs::stats.NLPENCGOMORY += C.getOrigin() == rs::Origin::GOMORY;
-				rs::stats.NLPENCLEARNEDFARKAS += C.getOrigin() == rs::Origin::LEARNEDFARKAS;
-				rs::stats.NLPENCFARKAS += C.getOrigin() == rs::Origin::FARKAS;
-
-				return {C.toExpanded(cePools), true};
-			}
-		}
-	}
-	if (onlyUnitPropagation) return {rs::CeNull(), true};
-	return {rs::CeNull(), true};
-}
-
-template <typename T_data>
-rs::CeSuper PBcounter<T_data>::processLearnedStackWithLimitLevel(int limit_level) {
-	while (learnedStack.size() > 0) {
-		rs::CeSuper learned = learnedStack.back()->toExpanded(cePools);
-		learnedStack.pop_back();
-		learned->removeUnitsAndZeroes(Level, Pos);
-		learned->sortInDecreasingCoefOrder();
-		int assertionLevel = learned->getAssertionLevel(Level, Pos);
-		if (assertionLevel < limit_level) {
-			// actually should still learn the constraint, just backtrack to limit level instead
-			backjumpTo(limit_level);
-			learned->heuristicWeakening(Level, Pos, rs::stats);
-			learned->postProcess(Level, Pos, false, rs::stats);
-			if (learned->isTautology()) {
-				continue;
-			}
-			rs::CRef cr = attachConstraint(learned, false);
-			rs::Constr& C = ca[cr];
-			// make shift learn constraint but backtrack to limit level instead of assertionlevel above
-			return learned;
-		}
-		backjumpTo(assertionLevel);
-		assert(!learned->hasNegativeSlack(Level));
-		learned->heuristicWeakening(Level, Pos, rs::stats);
-		learned->postProcess(Level, Pos, false, rs::stats);
-		assert(learned->isSaturated());
-		if (learned->isTautology()) {
-			continue;
-		}
-		rs::CRef cr = attachConstraint(learned, false);
-		rs::Constr& C = ca[cr];
-		if (assertionLevel < rs::INF)
-			recomputeLBD(C);
-		else
-			C.setLBD(C.size());  // the LBD of non-asserting constraints is undefined, so we take a safe upper bound
-	}
-	return rs::CeNull();
-}
-
-//======================= methods to help set searchBelow decision variable ordering
-template <typename T_data>
-void PBcounter<T_data>::setSearchBelowNonProjectionVarOrder(){
-	search_below_variable_order.clear(); // clearing the initial order vector
-	std::vector<std::pair<double, rs::Var>> temp_exscore_variable_vector;
-	for (rs::Var v=nPVars() + 1; v <= nVars(); v++) { // 1 indexed variables
-		temp_exscore_variable_vector.push_back(std::make_pair(exscore[v-1], v)); // exscore is 0 indexed
-	}
-	// sorting in ascending order of score, so to pop back first
-	std::sort(
-		temp_exscore_variable_vector.begin(),
-		temp_exscore_variable_vector.end(),
-		[&](const auto& a, const auto& b){
-			return a.first < b.first;
-		}
-	);
-	for (const auto& element:temp_exscore_variable_vector) {
-		search_below_variable_order.push_back(element.second);
-	}
-	return;
-}
-
-//=================================================================================================
-// Print methods:
-template <typename T_data>
-void PBcounter<T_data>::printStats() const
+void PBcounter::printStats() const
 {
 	if(verbosity_c && config.verbosity >= 2) {
-		if(config.mode == MC && progress != INIT) {
+		if(progress != INIT) {
 			pbins.root.print();
 			root_k.print();
 		}
@@ -1616,7 +788,7 @@ void PBcounter<T_data>::printStats() const
 			}
 			printf("c o equality groups        = %zu (attached dirs %zu, root-true dirs %zu)\n",
 					groups_.size(), equality_attached, equality_root_true);
-			if(config.mode == MC && !config.ddnnf) {
+			{
 				printf("c o simplification ablation = %s\n", disabledSimplificationNames(config).c_str());
 				printf("c o simplification calls    = %-11"PRIu64"\n", simp_stats.calls);
 				printf("c o simplification changed  = %-11"PRIu64"\n", simp_stats.changed);
@@ -1625,11 +797,7 @@ void PBcounter<T_data>::printStats() const
 				printf("c o Normalize row wakes     = %-11"PRIu64"\n", simp_stats.norm_wakes);
 				printf("c o Normalize occurrences   = %-11"PRIu64"\n", simp_stats.norm_occurrences);
 				printf("c o simplification time     = %.6f s\n", simp_stats.seconds);
-#ifdef PBMC_USE_GLPK
 				printf("c o LP backend              = GLPK\n");
-#else
-				printf("c o LP backend              = disabled at build time\n");
-#endif
 				printf("c o BRS calls             = %-11"PRIu64"\n", simp_stats.brs_calls);
 				printf("c o BRS rows              = %-11"PRIu64"\n", simp_stats.brs_rows);
 				printf("c o BRS open              = %-11"PRIu64"\n", simp_stats.brs_open);
@@ -1773,29 +941,13 @@ void PBcounter<T_data>::printStats() const
 				printf("c o Overlay next revision   = %-11"PRIu64"\n", simp_rows_.nextRevision());
 				printf("c o Overlay next transaction = %-11"PRIu64"\n", simp_rows_.nextTransaction());
 			}
-			printf("c o conflicts             = %-11"PRIu64" (count %"PRIu64", sat %"PRIu64")\n", conflicts, conflicts-conflicts_sg, conflicts_sg);
-			printf("c o decisions             = %-11"PRIu64" (count %"PRIu64", sat %"PRIu64")\n", decisions, decisions-decisions_sg, decisions_sg);
-			// printf("c o propagations          = %-11"PRIu64" (count %"PRIu64", sat %"PRIu64")\n", propagations, propagations-propagations_sg, propagations_sg);
-			// printf("c o reduce dbs            = %-11"PRIu64"\n", nbReduceDB);
-			// printf("c o learnts (uni/bin/lbd2)= %"PRIu64"/%"PRIu64"/%"PRIu64"\n", nbUn, nbBin, nbDL2);
-
+			printf("c o conflicts             = %" PRIu64 "\n", conflicts);
+			printf("c o decisions             = %" PRIu64 "\n", decisions);
 			printStatsOfCM();
-			// printf("c o isolated_pvars        = %"PRIu64"\n", nIsoPVars());
-			printf("c o SAT calls             = %-11"PRIu64" (SAT %"PRIu64", UNSAT %"PRIu64")\n", solves, sats, solves-sats);
-			printf("c o backjumps             = %-11"PRIu64
-					" (with-lit %"PRIu64", without-lit %"PRIu64", fallback %"PRIu64")\n",
-					nbackjumps+nbackjumps_sp, nbackjumps_with_lit,
-					nbackjumps_without_lit, nbackjumps_sp);
+			printf("c o backjumps             = %" PRIu64 "\n", nbackjumps);
 			printf("c o chronological backs   = %"PRIu64"\n",
 					nchronological_backtracks);
 			printf("c o analysis fallbacks     = %-11"PRIu64"\n", nanalysis_fallbacks);
-			printf("c o\n");
-		}
-		if(config.ddnnf) {
-			printf("c o [d-DNNF Stats]\n");
-			pbins.printVarMapStats();
-			const DTNodeManager& nmgr = cmpmgr.NodeManagerConst();
-			nmgr.printStats();
 			printf("c o\n");
 		}
 
@@ -1803,17 +955,11 @@ void PBcounter<T_data>::printStats() const
 	}
 }
 
-template <typename T_data>
-const char* PBcounter<T_data>::lpBackendName() {
-#ifdef PBMC_USE_GLPK
+const char* PBcounter::lpBackendName() {
     return "GLPK";
-#else
-    return "disabled";
-#endif
 }
 
-template <typename T_data>
-void PBcounter<T_data>::printSummaryStats(double wall_seconds) const {
+void PBcounter::printSummaryStats(double wall_seconds) const {
     printf("Decisions: %" PRIu64 "\n", decisions);
     printf("Conflicts: %" PRIu64 "\n", conflicts);
     cmpmgr.printSummaryStats();
@@ -1825,69 +971,16 @@ void PBcounter<T_data>::printSummaryStats(double wall_seconds) const {
     }
 }
 
-template <typename T_data>
-void PBcounter<T_data>::writeNNF() {
-	if(!config.ddnnf) {
-		cout << "c o No d-DNNF is constructed." << endl;
-		return;
-	}
-
-	ofstream out(config.nnf_outfile);
-	if (out) {
-		if(detailedOutput()) cout << "c o writing d-DNNF to file " << config.nnf_outfile << " ... "; fflush(stdout);
-		pbins.writeVarMap(out);
-		cmpmgr.NodeManager().printNNF(out);
-		if(detailedOutput()) cout << "done" << endl;
-		out.close();
-	}
-	else {
-		cerr << "Cannot open file:" << config.nnf_outfile << endl;
-	}
-}
-
-template <typename T_data>
-T_data PBcounter<T_data>::mcDDNNF() {
-	if(!config.ddnnf) {
-		cout << "c o No d-DNNF is constructed." << endl;
-		return 0;
-	}
-
-	DTNodeManager& nm = cmpmgr.NodeManager();
-	if(wc)
-		return nm.countModel(lit_weight, wc) * gweight;
-	else
-		return nm.countModel(lit_weight, wc) << nIsoPVars();
-}
-
 //=================================================================================================
 // Methods for Importing instance and additional information
-template <class T_data>
-void PBcounter<T_data>::loadWeight()
-{
-	if(!wc) return;
-
-	gweight = pbins.gweight;
-	lit_weight.clear();
-	lit_weight.growTo(2*npvars);
-	for(int i=0; i<npvars; i++) {
-		lit_weight[toInt(mkLit(i))] = pbins.renumbered_lit_weights[toInt(mkLit(i))];
-		lit_weight[toInt(~mkLit(i))] = pbins.renumbered_lit_weights[toInt(~mkLit(i))];
-	}
-}
-
-template <typename T_data>
-void PBcounter<T_data>::import()
+void PBcounter::import()
 {
 	int nvars = pbins.vars;
 	assigns  .growTo(nvars, l_Undef);
-	npvars = pbins.npvars;
-	npvars_isolated = pbins.freevars;
 	sat = !pbins.unsat;
-	loadWeight();
 }
 
-template <typename T_data>
-void PBcounter<T_data>::setExtraVarScore()
+void PBcounter::setExtraVarScore()
 {
 	td_status = config.doTD ? "not run" : "off";
 	exscore.clear();
@@ -1905,8 +998,7 @@ void PBcounter<T_data>::setExtraVarScore()
 	}
 }
 
-template <typename T_data>
-void PBcounter<T_data>::addCoeffVarScore()
+void PBcounter::addCoeffVarScore()
 {
 	/* method to add score to exscore for each variable based on their abs coefficient impact to satisfiability */
 	for (int i = 0; i < getNbVars(); i++) {
@@ -1914,11 +1006,10 @@ void PBcounter<T_data>::addCoeffVarScore()
 	}
 }
 
-template <typename T_data>
-void PBcounter<T_data>::computeTDScore()
+void PBcounter::computeTDScore()
 {
 	int num_var = getNbVars();
-	int num_pvar = this->npvars;
+	const int num_pvar = num_var;
 
 	bool conditionOnCNF = num_var > 20 && num_var <= tdconfig.varlim;
 	if(!(conditionOnCNF || config.alwTD)) {
@@ -1983,21 +1074,9 @@ void PBcounter<T_data>::computeTDScore()
 	if(uselessTD && detailedOutput()) printf("c o ignore td\n");
 }
 
-template <typename T_data>
-void PBcounter<T_data>::setGivenVarScore() {
-	if(!config.keepVarMap || pbins.score.size() == 0) return;
-
-	for(int i=0; i<pbins.gmap.size(); i++) {
-		if(pbins.gmap[i] == lit_Undef) continue;
-
-		Var x = var(pbins.gmap[i]);
-		assert(x < pbins.npvars);
-		if(exscore[x] < pbins.score[i])
-			exscore[x] = pbins.score[i];
-	}
+void PBcounter::setGivenVarScore() {
+	for(std::size_t v = 0; v < pbins.score.size(); ++v)
+		exscore[v] = std::max(exscore[v], pbins.score[v]);
 	pbins.score.clear();
 	pbins.score.shrink_to_fit();
 }
-
-template class GPMC::PBcounter<mpz_class>;
-template class GPMC::PBcounter<mpfr::mpreal>;

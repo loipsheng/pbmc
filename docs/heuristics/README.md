@@ -1,17 +1,72 @@
 # 启发式基准实验
 
+## 启发式命令行
+
+用 `-heuristic=NAME` 选择策略。默认 `dhp-p` 使用 PaToH 对偶超图分区。`vcis` 使用 TD 和静态 VCIS。动态与静态组合仍按 `(TD + PB) / 2` 计算。
+
+| NAME | 选择规则 |
+| --- | --- |
+| `legacy` | PBMC 原有评分选择器。额外分数为零时优先选当前未满足残余约束中出现最多的变量，同频率比较当前冲突活动度，仍相同则保留组件扫描中先遇到的变量 |
+| `td` | 用 TD 分数作为额外分数，系数相位关闭 |
+| `vcis` | TD + 静态 VCIS，系数相位开启 |
+| `dyvcis`、`dyvcis-tight` | 每次实际选点从当前残余行重算动态 VCIS 或紧度加权 VCIS，再与根 TD 分数合成 |
+| `dyvcis-p`、`dyvcis-tight-p` | 刷新时按综合评分排序当前分量的全部候选，后代过滤复用。有可用候选时沿用已有排序，耗尽时重算 |
+| `bc`、`bc-p` | 变量共现图上的介数中心性。BC-P 保存最高中心性并列者，按 Wdeg 排序 |
+| `dhp`、`dhp-p` | 对偶超图二分。DHP-P 保存整个割集，按 Wdeg 降序、变量 ID 升序排列 |
+| `wdeg`、`domwdeg`、`domwdeg-p` | 活跃且含至少两个未赋值变量的行权重之和。布尔域下前两者排序相同，P 版本复用最高加权度并列者 |
+| `random` | 在未赋值候选中均匀随机选择 |
+| `shp` | 根节点构建静态超图分区顺序 |
+
+`-p` 自动启用复用，无候选数量参数。结构策略选点失败时使用 `legacy`。默认 `-vs=1` 依次比较额外分数、残余出现频率和活动度。`-vs=0` 使用“出现频率 + 额外分数”为主分数，允许主分数达到当前最高分 90%、活动度超过当前记录 1.5 倍的变量胜出。动态 VCIS 要求 `-vs=1`。
+
+`-heuristic-seed=N` 默认 1，影响 Random 与 PaToH。`dhp`、`dhp-p`、`shp` 需要 PaToH。TD 调节参数包括 `-alwtd`、`-tdtime`、`-tdvarlim`、`-tddenlim`、`-tdratiolim`、`-twvarlim`、`-tdout`。评分缩放固定为 100。
+
+`dom` 已删除。未赋值布尔变量的域都是 {0,1}，原实现按变量 ID 选第一个候选。旧 `gap*` 名称及 `-td/-no-td/-vcis/-vcis-pool-size/-coef` 已移除。关闭 TD 评分用 `-heuristic=legacy`。外部分数入口 `external` 和 `-varscore` 已移除。
+
+## 动态评分与分区审查
+
+对当前未满足行，设未赋值文字的原系数为 a，扣除已赋真文字贡献后的 RHS 为 s，未赋值系数之和为 U。动态 VCIS 对各关联行的 `min(a,s)/s` 取均值，紧度版本乘上该行的 `s/U` 后取均值，即使用 `min(a,s)/U`。递归赋值、行覆盖改写和回滚都会改变输入。非 P 每次选点重新读取稳定残余状态，P 命中时复用已有排序。各分量的 PB 分数归一到最高 100，再与根 TD 分数平均。
+
+Wdeg 的行权重初始为整数 1。Wdeg、DomWdeg、DomWdeg-P、BC-P 和 DHP-P 使用这些权重。
+
+| 冲突来源 | 加权依据 |
+| --- | --- |
+| 真实传播触发某条约束时发现矛盾 | 首先报告冲突且能映射到原约束的行加 1。参与推导的其他 Reason 不连带加权 |
+| RPR 确认同左式的上下界矛盾 | 两条去重后的依据行各加 1 |
+| SB-LP 的分量模型不可行 | 精确验证模型来源行与真实赋值矛盾后，每条参与验证的行各加 1 |
+| RIR-LP 去掉目标行后其余行已不可行 | 精确验证其余行与真实赋值矛盾后，每条参与验证的行各加 1，目标行排除在外 |
+| RIR-LP 的其余行允许的左式最大值仍小于目标 RHS | 精确验证完整行集与真实赋值矛盾后，每条参与验证的行各加 1，包含目标行 |
+
+SB-LP 和 RIR-LP 以 GLPK 结果提出可能的冲突，再用原约束与真实 trail 做无额外假设的精确验证。RIR-LP 的最大值检查只在最小值不足以证明目标行冗余时进行。它对应 EDPLLSim 的 `<=` 表达下检查最小值高于目标上界，PBMC 使用 `>=`。专用统计 `SB-LP conflicts` 和 `RIR-LP conflicts` 只统计已证实的冲突。上表记录的是证明输入行集，并未计算最小不可满足核心。
+
+BICP 临时探测、未获验证的 LP 候选、冲突分析、回跳和缓存命中零都不会直接更新行权重。化简推出真实赋值后，如果下一轮主搜索传播发现矛盾，仍按正常传播冲突给触发的原约束加权。无法映射的学习约束只增加未映射计数。已积累的权重跨回溯保留，新实例从 1 开始。选点只累加当前有效且至少还有两个未赋值变量的约束行。
+
+BC 与 EDPLLSim 一样从当前行构造变量共现图。同一行中的未赋值变量两两连无向边，多次共现合并为一条边。PBMC 用邻接表和 Brandes 的逐源 BFS 计算最短路径经过各变量的比例。分量断开时只处理可达路径。超过 BC 工作限制时用 Legacy 选点。
+
+DHP-P 与 EDPLLSim 的对偶超图方向一致。当前残余约束是顶点，变量是超边。PaToH 将约束二分，出现在两侧的变量构成割集。布尔域的 Dom/Wdeg 等价于降序 Wdeg，平分时按稳定变量 ID 排序。父决策持有不可变排序，各子分量和两个值分支各自推进游标，并过滤当前分量中已不可选的变量。池命中时跳过残余行构造和 PaToH，耗尽后才尝试新分区。遇到空割集、工作上限或分区失败时用 Legacy。DHP 每次按当前分量分区，并选择割集中 ID 最小的候选。
+
+## 终端摘要与实验统计
+
+`./PBCSim` 在 stderr 显示 `[INFO]` 配置，在 stdout 显示星号分隔的计数、搜索、缓存和资源摘要。`-verb=1` 可省略。回归与实验可运行 `build/PBCSim-stats` 读取 PaToH 调用、候选池和动态评分等详细统计。 [历史输出样例](verb-examples.txt)
+
+`Select_variable count` 是原 `Decisions`，每选一个变量开始枚举加 1，同一变量翻到另一值时沿用该决策。EDPLLSim 在进入变量值循环前增加 `select_count`，两者都按变量枚举事件计数。`Conflicts` 每次真实传播冲突或直接关闭当前分支加 1。后者包括 RPR、已验证的 SB-LP/RIR-LP 矛盾和缓存精确命中零。EDPLLSim 的默认摘要没有同口径的全局冲突数。根预处理中的提前判定可以给出 UNSAT 而搜索冲突为零。
+
+`Decompose count` 每次分量扫描发现第二个非平凡分量时加 1。分成两块、三块或更多都算一次，独立自由变量直接乘进计数。缓存命中仍计入扫描已找到的分量。若零缓存结果在找到第二个分量前终止扫描，该次不加。EDPLLSim 在查当前问题缓存后，对分成至少两个子问题的调用加 1，两边的缓存与扫描时序存在差别。详细日志的旧 `Components` 仍表示根加累计入栈待求的分量，旧 `Split` 仍表示至少留下一个待求分量的扫描次数。
+
+## 基准实验
+
 `scripts/compare_heuristics.py` 串行比较 Legacy、DHP、DHP-P、BC、BC-P 和 SHP，保存可复现命令、求解器与实例 SHA256、原始日志、逐次 JSONL 检查点、完整 JSON 报告和 CSV 汇总。
 
-默认从 Auction、Knapsack、Graph、CostGraph 四个数据族中，在指定变量范围内按声明变量数分位点选样，不使用求解时间筛选实例。每个种子执行一轮，逐实例、逐轮轮换策略执行顺序。比较使用同一求解器、TD 关闭、Legacy VS=1、Legacy 回退和相同资源限制。
+默认从 Auction、Knapsack、Graph、CostGraph 四个数据族中，在指定变量范围内按声明变量数分位点选样，不使用求解时间筛选实例。每个种子执行一轮，逐实例、逐轮轮换策略执行顺序。默认六种策略的 TD 关闭，使用 VS=1、Legacy 回退和相同资源限制。可用 `--modes td vcis dyvcis dyvcis-tight dyvcis-p dyvcis-tight-p` 比较评分策略，TD 按统一名称启用，脚本按所选名称启用 TD。
 
 ```bash
-python3 scripts/compare_heuristics.py --solver build/pbmc \
+python3 scripts/compare_heuristics.py --solver build/PBCSim-stats \
   --output docs/heuristics/example-plain --profile plain \
   --min-vars 20 --max-vars 100 --sample-per-family 3 \
   --timeout 2 --seeds 1 2 3
 ```
 
-`--profile plain` 关闭全部可选递归化简、保留固定 BRS，使用 Legacy 缓存；`--profile residual` 开启递归化简、使用残余缓存。默认缓存预算 128 MiB，虚拟地址空间上限 4096 MiB。输出目录必须不存在。所有进程串行执行；墙钟超时由外层终止当前求解器，不把未完成结果记为计数零。
+`--profile plain` 关闭全部可选递归化简、保留固定 BRS；`--profile simplified` 开启递归化简。所有启发式共用当前残余内容缓存，`--cache-max-cells` 默认 512，0 关闭。虚拟地址空间上限默认 4096 MiB。输出目录必须不存在。所有进程串行执行；墙钟超时由外层终止当前求解器，不把未完成结果记为计数零。
 
 默认 profile 为 plain。显式指定实例时，将实例参数放在选项之前，或用 `--` 与 `--seeds` 这样的可变长选项分隔。
 
@@ -21,6 +76,6 @@ python3 scripts/compare_heuristics.py --solver build/pbmc \
 
 [2026-12-03 首轮结果与结论](RESULTS_20261203_CN.md)包含 288 次正式比较、完整原始数据链接和下一轮实验建议。
 
-开启递归化简的初步试跑曾触发 RUP 临时 ProofSolver 的地址空间耗尽，见 [原异常诊断](residual-rup-diagnosis.txt)、[修复前试跑汇总](residual-pilot-summary.csv) 和 [实例清单](residual-pilot-manifest.json)。该问题已修复并通过普通构建 44 项、GLPK 构建 50 项回归，详见 [RUP 修复与同参数复测](RUP_RESOURCE_FIX_20261203_CN.md)。历史内存失败不能解释为某种启发式较差；后续可用新构建显式选择 `--profile residual` 重新比较。
+开启递归化简的初步试跑曾触发 RUP 临时 ProofSolver 的地址空间耗尽，见 [原异常诊断](residual-rup-diagnosis.txt)、[修复前试跑汇总](residual-pilot-summary.csv) 和 [实例清单](residual-pilot-manifest.json)。该问题已修复并通过普通构建 44 项、GLPK 构建 50 项回归，详见 [RUP 修复与同参数复测](RUP_RESOURCE_FIX_20261203_CN.md)。历史内存失败不能解释为某种启发式较差；后续可用新构建显式选择 `--profile simplified` 重新比较。
 
-求解器默认输出已改为人类可读摘要；实验脚本显式使用 `-verb=2` 收集完整统计。计数与统计由 `scripts/pbmc_output.py` 解析，同时兼容新摘要和历史 `c s`/`c o` 日志。摘要采用墙钟简化耗时，详细日志保留原分项 CPU 计时口径，分析时须区分。
+实验脚本使用 `build/PBCSim-stats` 收集完整统计。`scripts/pbmc_output.py` 可以同时解析 PBCSim 摘要和 `c s`、`c o` 日志。摘要采用墙钟简化耗时，实验统计采用对应的分项计时口径。

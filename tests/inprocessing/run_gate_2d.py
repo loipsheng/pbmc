@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 2D component-cache bypass tests for exact MC."""
+"""Gate 2D component-cache disabled tests for exact MC."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 
 def run(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-verb=2", "-no-td", "-mode=0", *options, str(instance)],
+        [str(solver), "-heuristic=legacy", "-mode=0", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -49,18 +49,18 @@ def stat(output: str, name: str, label: str) -> int:
 
 def check_case(solver: Path, instance: Path, *options: str) -> None:
     expected = count_models(instance)
-    legacy = run(solver, instance, "-simp-cache=legacy", *options)
-    bypass = run(solver, instance, "-simp-cache=bypass", "-cs=1", *options)
-    values = (count(legacy, "legacy"), count(bypass, "bypass"))
+    enabled = run(solver, instance, "-cache-max-cells=20", *options)
+    disabled = run(solver, instance, "-cache-max-cells=0", *options)
+    values = (count(enabled, "enabled"), count(disabled, 0))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if "c o Cache mode            = legacy" not in legacy.stdout:
-        raise AssertionError("legacy mode was not reported")
-    if "c o Cache mode            = bypass" not in bypass.stdout:
-        raise AssertionError("bypass mode was not reported")
-    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache reduce"):
-        if stat(bypass.stdout, name, "bypass") != 0:
-            raise AssertionError(f"bypass performed a real {name.lower()}")
+    if "c o Cache enabled         = yes" not in enabled.stdout:
+        raise AssertionError("enabled mode was not reported")
+    if "c o Cache enabled         = no" not in disabled.stdout:
+        raise AssertionError("disabled mode was not reported")
+    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache limit cleanups"):
+        if stat(disabled.stdout, name, 0) != 0:
+            raise AssertionError(f"disabled performed a real {name.lower()}")
 
 
 def random_opb(rng: random.Random, index: int) -> str:
@@ -137,12 +137,12 @@ def main() -> int:
 
     rejected = subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
             "-ablation=1:2:3:4:5:6:7:8:9:10",
             "-mode=1",
-            "-simp-cache=bypass",
+            "-cache-max-cells=0",
             str(cases / "or_ge.opb"),
         ],
         text=True,
@@ -151,9 +151,9 @@ def main() -> int:
         check=False,
     )
     if rejected.returncode == 0 or "only supports exact MC" not in rejected.stdout:
-        raise AssertionError("bypass was accepted outside the exact-MC framework")
+        raise AssertionError("disabled was accepted outside the exact-MC framework")
 
-    print("Gate 2D cache bypass ownership and exact-MC tests passed")
+    print("Gate 2D cache disabled ownership and exact-MC tests passed")
     return 0
 
 

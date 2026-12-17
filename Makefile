@@ -7,6 +7,7 @@ ARGS ?=
 SMOKE_INPUT ?= tests/examples/two-components.opb
 GLPK_PREFIX ?= $(CURDIR)/.deps/glpk-4.65
 JOBS ?= 2
+PBMC_USE_PATOH ?= ON
 PBMC_DEPS_ROOT ?= $(CURDIR)/.deps/local
 
 .PHONY: all release debug static deps-glpk \
@@ -14,23 +15,24 @@ PBMC_DEPS_ROOT ?= $(CURDIR)/.deps/local
 
 all: release
 
-define build_pbmc
+define build_pbcsim
 cmake -S . -B "$(1)" -DCMAKE_BUILD_TYPE="$(2)" \
-	-DPBMC_STATIC_BUILD="$(3)" -DPBMC_GMP_ROOT="$(4)" -DPBMC_GLPK_ROOT="$(GLPK_PREFIX)"
+	-DPBMC_STATIC_BUILD="$(3)" -DPBMC_GMP_ROOT="$(4)" -DPBMC_GLPK_ROOT="$(GLPK_PREFIX)" \
+	-DPBMC_USE_PATOH="$(PBMC_USE_PATOH)" -DPBMC_PATOH_ROOT="$(PBMC_PATOH_ROOT)"
 cmake --build "$(1)" -j"$(JOBS)"
-@candidate=$$(mktemp "$(1)/pbmc.XXXXXX") && \
+@candidate=$$(mktemp "$(1)/PBCSim.XXXXXX") && \
 	trap 'rm -f -- "$$candidate"' EXIT && \
-	cp -p "$(1)/pbmc" "$$candidate" && test ! -d ./pbmc && mv -f -- "$$candidate" ./pbmc
+	cp -p "$(1)/PBCSim" "$$candidate" && test ! -d ./PBCSim && mv -f -- "$$candidate" ./PBCSim
 endef
 
 release: deps-glpk
-	$(call build_pbmc,build,Release,OFF,$(PBMC_GMP_ROOT))
+	$(call build_pbcsim,build,Release,OFF,$(PBMC_GMP_ROOT))
 
 debug: deps-glpk
-	$(call build_pbmc,build/debug,Debug,OFF,$(PBMC_GMP_ROOT))
+	$(call build_pbcsim,build/debug,Debug,OFF,$(PBMC_GMP_ROOT))
 
 static: deps-glpk
-	$(call build_pbmc,build/static,Release,ON,$(PBMC_GMP_ROOT))
+	$(call build_pbcsim,build/static,Release,ON,$(PBMC_GMP_ROOT))
 
 deps-gmp:
 	PBMC_DEPS_ROOT="$(PBMC_DEPS_ROOT)" JOBS="$(JOBS)" sh scripts/build_gmp.sh
@@ -41,10 +43,11 @@ doctor:
 	@probe_dir=$$(mktemp -d) && \
 	trap 'rm -rf -- "$$probe_dir"' EXIT && \
 	cmake -S . -B "$$probe_dir" -DBUILD_TESTING=OFF \
-		-DPBMC_GMP_ROOT="$(PBMC_GMP_ROOT)" -DPBMC_GLPK_ROOT="$(GLPK_PREFIX)"
+		-DPBMC_GMP_ROOT="$(PBMC_GMP_ROOT)" -DPBMC_GLPK_ROOT="$(GLPK_PREFIX)" \
+		-DPBMC_USE_PATOH="$(PBMC_USE_PATOH)" -DPBMC_PATOH_ROOT="$(PBMC_PATOH_ROOT)"
 
 reviewer: deps
-	$(call build_pbmc,build/reviewer,Release,OFF,$(PBMC_DEPS_ROOT))
+	$(call build_pbcsim,build/reviewer,Release,OFF,$(PBMC_DEPS_ROOT))
 
 check-reviewer: reviewer
 	ctest --test-dir build/reviewer --output-on-failure -j$(JOBS)
@@ -55,7 +58,7 @@ deps-glpk:
 
 clean:
 	rm -rf -- build
-	rm -f -- pbmc
+	rm -f -- PBCSim
 
 clean-deps:
 	rm -rf "$(CURDIR)/.deps"
@@ -69,14 +72,14 @@ setup:
 		lib/roundingsat/used_licenses/licenses.cpp lib/flow-cutter-pace17/CMakeLists.txt lib/mtl/Vec.h; do \
 		if [ ! -f "$$source" ]; then echo "Missing bundled source: $$source" >&2; exit 1; fi; \
 	done
-	@echo 'PBMC sources are complete. Run make.'
+	@echo 'PBCSim sources are complete. Run make.'
 
 run: release
 	@if [[ -z "$(INPUT)" ]]; then \
 		echo '用法: make run INPUT=path/to/input.opb ARGS="可选参数"'; \
 		exit 2; \
 	fi
-	./pbmc $(ARGS) "$(INPUT)"
+	./PBCSim $(ARGS) "$(INPUT)"
 
 check: release
 	ctest --test-dir build --output-on-failure -j$(JOBS)
@@ -86,21 +89,21 @@ test: release
 		echo "找不到冒烟测试输入: $(SMOKE_INPUT)"; \
 		exit 2; \
 	fi
-	./pbmc "$(SMOKE_INPUT)"
+	./PBCSim "$(SMOKE_INPUT)"
 
 help:
-	@echo 'PBMC 构建命令:'
+	@echo 'PBCSim 构建命令:'
 	@echo '  make                 编译 Release 动态链接版本（等价于 make release）'
-	@echo '  make release         编译 Release 动态链接版本到 ./pbmc'
-	@echo '  make debug           编译 Debug 版本到 ./pbmc'
-	@echo '  make static          编译 Release 静态链接版本到 ./pbmc'
-	@echo '  make doctor          检查 GMP、Boost、GLPK 与编译环境'
+	@echo '  make release         编译 Release 动态链接版本到 ./PBCSim'
+	@echo '  make debug           编译 Debug 版本到 ./PBCSim'
+	@echo '  make static          编译 Release 静态链接版本到 ./PBCSim'
+	@echo '  make doctor          检查 GMP、Boost、GLPK、PaToH 与编译环境'
 	@echo '  make deps-gmp        从随附源码构建 m4、GMP/GMPXX，并运行 GMP 自检'
 	@echo '  make deps            本地安装 m4、GMP/GMPXX 与 GLPK，无 sudo/网络'
-	@echo '  make reviewer        使用本地 GMP、GLPK，输出 ./pbmc'
+	@echo '  make reviewer        使用本地 GMP、GLPK，输出 ./PBCSim'
 	@echo '  make check-reviewer  本地依赖构建及完整 CTest 回归'
 	@echo '  make deps-glpk       从仓库内 GLPK 4.65 压缩包安装到 .deps（无 sudo/网络）'
-	@echo '  make clean           清理 build/ 和 ./pbmc，保留 .deps/'
+	@echo '  make clean           清理 build/ 和 ./PBCSim，保留 .deps/'
 	@echo '  make clean-deps      删除本地 .deps 依赖构建（普通 clean 不删除）'
 	@echo '  make rebuild         清理后重新编译 Release 版本'
 	@echo '  make setup           检查仓库随附的完整源码（不下载、不覆盖）'

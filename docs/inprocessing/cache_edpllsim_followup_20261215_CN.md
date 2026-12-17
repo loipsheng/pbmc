@@ -1,5 +1,9 @@
 # EDPLLSim → PBMC 缓存设计逐项复核（2026-12-15）
 
+> 当前接口更新（2026-12-16）：已删除 `-cs`、`-simp-cache`、旧缓存及模式切换。本文的旧参数和测量仅作为历史记录；当前只有残余内容缓存，`-cache-max-cells=0` 关闭，默认20。参见[项目 README](../../README.md)。
+
+> 配置语义更新（2026-12-16）：当前 `-cache-max-cells` 默认20，0表示关闭缓存。本文记录旧版0=不限的历史行为；当前实现与验证见[最新审查报告](cache_design_audit_20261216_CN.md)。
+
 后续更新：entry 懒淘汰已实现，见 [懒淘汰与等式/排序复核](cache_lazy_20261215_CN.md)。下文第 1 节记录实现前的状态；第 6 节已补正 `simplify()` 调用 `sortMatrix()` 的事实。
 
 本轮指定参考版本为 `AAAI_EDPLLSim-main/`；没有修改该目录。PBMC 的“修改前”指上一轮内存管理优化后的状态。本轮进一步加入数值模板 ID 排序、普通 >= 行的最大 gap 合并、residual key 的 Boolean gap saturation 和可配置准入。

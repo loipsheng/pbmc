@@ -22,15 +22,15 @@ _RIRLP = "1:2:3:4:5:6:7:8:9"
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str, heuristic: str = "legacy"
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            f"-heuristic={heuristic}",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -63,7 +63,7 @@ def stat(output: str, name: str, label: str) -> int:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_commit: bool = True,
 ) -> None:
     expected = count_models(instance)
@@ -78,12 +78,10 @@ def check_case(
         raise AssertionError("enabled RIR-LP was not called")
     if stat(rirlp.stdout, "RIR-LP candidates", "RIR-LP") == 0:
         raise AssertionError(f"{instance.name}: GLPK produced no redundancy candidate")
-    if stat(rirlp.stdout, "RIR-LP exact passed", "RIR-LP") == 0:
-        raise AssertionError(f"{instance.name}: exact checker proved no candidate")
+    if stat(rirlp.stdout, "RIR-LP commits", "RIR-LP") == 0:
+        raise AssertionError(f"{instance.name}: GLPK candidate was not committed")
     commits = stat(rirlp.stdout, "RIR-LP commits", "RIR-LP")
-    if cache == "legacy" and commits != 0:
-        raise AssertionError("legacy RIR-LP published an overlay")
-    if cache != "legacy" and require_commit and commits == 0:
+    if require_commit and commits == 0:
         raise AssertionError(f"{cache}: RIR-LP did not remove its exact candidate")
     if "RIR-LP budgets" in rirlp.stdout:
         raise AssertionError("obsolete simplification quota is still reported")
@@ -113,6 +111,22 @@ def main() -> int:
     parser.add_argument("--solver", required=True, type=Path)
     args = parser.parse_args()
     solver = args.solver.resolve()
+    cases = Path(__file__).with_name("cases")
+    for rule, ablation, fixture in (
+        ("SB-LP", "1:3:4:5:6:7:8:9:10", "rpr_opposite_root.opb"),
+        ("RIR-LP", _RIRLP, "rpr_opposite_root.opb"),
+        ("RIR-LP", _RIRLP, "rpr_opposite_guarded.opb"),
+    ):
+        instance = cases / fixture
+        expected = count_models(instance)
+        for cache in (0, 20):
+            result = run(solver, instance, cache, ablation, "wdeg")
+            if count(result, rule) != expected or stat(result.stdout, f"{rule} conflicts", rule) != 1:
+                raise AssertionError(f"{rule}/{fixture}: expected one exact LP conflict and count {expected}")
+            if stat(result.stdout, "conflicts", rule) != 1 or "Heuristic weights     = updates 2, unmapped 0" not in result.stdout:
+                raise AssertionError(f"{rule}/{fixture}: LP conflict or weights not dispatched")
+            if (stat(result.stdout, "Select_variable count", rule) == 0) != (expected == 0):
+                raise AssertionError(f"{rule}/{fixture}: conflict occurred at the wrong search scope")
 
     with tempfile.TemporaryDirectory(prefix="pbmc-gate5-lp3-") as directory:
         root = Path(directory)
@@ -158,13 +172,13 @@ def main() -> int:
             expected = count_models(instance)
             if expected != int(sat):
                 raise AssertionError("all-fixed fixture has the wrong model count")
-            for cache in ("legacy", "bypass", "residual"):
+            for cache in (0, 20):
                 for ablation in (_OFF, _RIRLP):
                     result = run(solver, instance, cache, ablation)
                     if count(result, "all fixed") != expected or "GLP_EBOUND" in result.stdout:
                         raise AssertionError(f"{instance.name}: {result.stdout}")
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(solver, root / "redundant.opb", cache=cache)
 
         before = root / "model_before.opb"

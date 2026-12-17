@@ -19,28 +19,28 @@ from mc_oracle import count_models
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
     "Cache insert",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -85,7 +85,7 @@ def stable(output: str, label: str) -> dict[str, str]:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_proposal: bool | None = True,
 ) -> None:
     expected = count_models(instance)
@@ -94,10 +94,6 @@ def check_case(
     values = (count(empty, "empty"), count(rpr, "RPR"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if cache == "legacy" and stable(empty.stdout, "empty") != stable(
-        rpr.stdout, "RPR"
-    ):
-        raise AssertionError(f"{instance.name}: legacy RPR changed the search")
     if (
         "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP"
         not in empty.stdout
@@ -122,9 +118,7 @@ def check_case(
         )
     if require_proposal is False and proposals != 0:
         raise AssertionError(f"{cache}: RPR falsely treated a hash bucket as proof")
-    if cache == "legacy" and (revalidations != 0 or commits != 0 or removed != 0):
-        raise AssertionError("legacy RPR published an inactive overlay")
-    if cache != "legacy" and require_proposal is True:
+    if require_proposal is True:
         if commits == 0 or removed != commits or revalidations != commits:
             raise AssertionError(f"{cache}: RPR commit/revalidation mismatch")
 
@@ -204,7 +198,7 @@ def main() -> int:
             solver, root / "hash_bucket_only.opb", require_proposal=False
         )
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(solver, root / "rhs_chain.opb", cache=cache)
 
         rng = random.Random(0x4B2026)

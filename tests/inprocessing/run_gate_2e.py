@@ -19,14 +19,14 @@ from mc_oracle import count_models
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 
 
-def run(solver: Path, instance: Path, mode: str, *options: str) -> subprocess.CompletedProcess:
+def run(solver: Path, instance: Path, mode: int, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={mode}",
+            f"-cache-max-cells={mode}",
             *options,
             str(instance),
         ],
@@ -61,49 +61,34 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
     expected = count_models(instance)
     results = {
         mode: run(solver, instance, mode, *options)
-        for mode in ("legacy", "bypass", "residual")
+        for mode in (0, 20)
     }
     values = tuple(count(results[mode], mode) for mode in results)
-    if values != (expected, expected, expected):
+    if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
     for mode, result in results.items():
-        if f"c o Cache mode            = {mode}" not in result.stdout:
+        if f"c o Cache enabled         = {'yes' if mode else 'no'}" not in result.stdout:
             raise AssertionError(f"{mode}: cache mode was not reported")
-        if mode != "legacy":
-            # Mandatory BRS publishes reversible satisfied-row removals.
-            changes = stat(result.stdout, "Overlay changes", mode)
-            undos = stat(result.stdout, "Overlay undos", mode)
-            rows = stat(result.stdout, "Overlay rows", mode)
-            if undos > changes or rows > changes - undos:
-                raise AssertionError(f"{mode}: invalid BRS overlay lifetime")
-            if stat(result.stdout, "Overlay next revision", mode) != changes + 1:
-                raise AssertionError(f"{mode}: invalid BRS overlay revision")
-            continue
-        for name in (
-            "Overlay rows",
-            "Overlay undo depth",
-            "Overlay changes",
-            "Overlay undos",
-        ):
-            if stat(result.stdout, name, mode) != 0:
-                raise AssertionError(f"{mode}: empty overlay changed state")
-        if stat(result.stdout, "Overlay next revision", mode) != 1:
-            raise AssertionError(f"{mode}: empty overlay consumed a revision")
-        if stat(result.stdout, "Overlay next transaction", mode) != 1:
-            raise AssertionError(f"{mode}: empty overlay consumed a transaction")
-    residual = results["residual"].stdout
+        changes = stat(result.stdout, "Overlay changes", mode)
+        undos = stat(result.stdout, "Overlay undos", mode)
+        rows = stat(result.stdout, "Overlay rows", mode)
+        if undos > changes or rows > changes - undos:
+            raise AssertionError(f"{mode}: invalid BRS overlay lifetime")
+        if stat(result.stdout, "Overlay next revision", mode) != changes + 1:
+            raise AssertionError(f"{mode}: invalid BRS overlay revision")
+    residual = results[20].stdout
     for name in (
         "Cache lookup",
         "Cache hit",
         "Cache insert",
-        "Cache reduce",
+        "Cache limit cleanups",
         "Template request",
         "Template reuse",
         "Template wake",
         "Template reclaim",
     ):
-        stat(residual, name, "residual")
-    baseline = run(solver, instance, "residual", *options,
+        stat(residual, name, 20)
+    baseline = run(solver, instance, 20, *options,
                    "-no-cache-key-single-sort", "-cache-key-profile")
     if count(baseline, "two-sort") != expected:
         raise AssertionError(f"{instance.name}: two-sort count differs from oracle")
@@ -111,17 +96,21 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
         raise AssertionError("two-sort baseline was not selected")
     # Hits/inserts must agree when these small cases do not force eviction.
     # Probe counts may differ: the first missing template stops a lookup.
-    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache reduce"):
+    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache limit cleanups"):
         if stat(residual, name, "single-sort") != stat(baseline.stdout, name, "two-sort"):
             raise AssertionError(f"{instance.name}: {name} differs between sort modes")
     # Admission is a performance policy; rejected states must still preserve
     # traversal/pollution bookkeeping and the exact answer in either cache.
-    for limit in (1, 20):
-        for mode in ("legacy", "residual"):
+    for limit in (0, 1, 20):
+        for mode in (20,):
             capped = run(solver, instance, mode, *options, f"-cache-max-cells={limit}",
                          "-cache-max-age-inserts=1")
             if count(capped, f"{mode}/cells={limit}") != expected:
                 raise AssertionError(f"{instance.name}: admission changed the exact count")
+            if limit == 0:
+                for name in ("Cache lookup", "Cache insert", "Template request"):
+                    if stat(capped.stdout, name, "cache-off") != 0:
+                        raise AssertionError(f"{instance.name}: cells=0 performed {name}")
 
 
 def random_opb(rng: random.Random, index: int) -> str:
@@ -196,7 +185,7 @@ def main() -> int:
             # gap, while admission can reject an ancestor and admit children.
             for limit in (0, 1, 20):
                 for age in (0, 1):
-                    changed_rows = run(solver, instance, "residual", "-vs=0",
+                    changed_rows = run(solver, instance, 20, "-vs=0",
                                        f"-cache-max-cells={limit}",
                                        f"-cache-max-age-inserts={age}")
                     if count(changed_rows, f"live-overlay/cells={limit}/age={age}") != expected:
@@ -206,8 +195,7 @@ def main() -> int:
         raise AssertionError("could not generate enough random exact-MC cases")
 
     two_components = run(
-        solver, cases / "two_components.opb", "residual", "-cs=1",
-        "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0"
+        solver, cases / "two_components.opb", 20, "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0"
     )
     if stat(two_components.stdout, "Cache insert", "two-components") == 0:
         raise AssertionError("residual cache did not store a component")

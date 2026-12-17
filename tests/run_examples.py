@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check README examples, the original TD/VCIS combinations and their guard."""
+"""Check README examples and unified strategy names."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -21,8 +21,8 @@ def main():
     checks = 0
     for case in cases:
         expected = count_models(case)
-        for options in ((), ("-no-td",), ("-no-td", "-vcis=off"),
-                        ("-td", "-vcis=off"), ("-td", "-vcis=on")):
+        for options in ((), ("-heuristic=legacy",), ("-heuristic=td",),
+                        ("-heuristic=vcis",), ("-heuristic=dyvcis-p",)):
             result = subprocess.run([str(args.solver.resolve()), "-mode=0", *options, str(case)],
                                     capture_output=True, text=True, timeout=20)
             count = parse_count(result.stdout)
@@ -30,12 +30,6 @@ def main():
                 raise AssertionError(f"{case.name} {options}: expected {expected}\n"
                                      f"{result.stdout}\n{result.stderr}")
             checks += 1
-    result = subprocess.run([str(args.solver.resolve()), "-vcis=invalid", str(cases[0])],
-                            capture_output=True, text=True, timeout=20)
-    assert result.returncode != 0 and "-vcis must be" in result.stderr
-    result = subprocess.run([str(args.solver.resolve()), "-no-td", "-vcis=on", str(cases[0])],
-                            capture_output=True, text=True, timeout=20)
-    assert result.returncode != 0 and "requires -td" in result.stderr
     print(f"README examples and TD/VCIS checks passed: {checks}")
 
 

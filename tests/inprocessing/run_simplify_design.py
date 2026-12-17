@@ -51,12 +51,12 @@ def main() -> int:
         for index in range(60):
             path.write_text(formula(rng, index))
             expected = count_models(path)
-            for cache in ("legacy", "bypass", "residual"):
+            for cache in (0, 20):
                 for name, enabled in profiles.items():
                     disabled = ":".join(str(rule) for rule in range(1, 11) if rule not in enabled)
                     result = subprocess.run(
-                        [solver, "-verb=2", "-no-td", "-mode=0", "-vs=0",
-                         f"-simp-cache={cache}", f"-ablation={disabled}", str(path)],
+                        [solver, "-heuristic=legacy", "-mode=0", "-vs=0",
+                         f"-cache-max-cells={cache}", f"-ablation={disabled}", str(path)],
                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20,
                     )
                     match = re.search(r"^c s exact arb int (\d+)$", result.stdout, re.MULTILINE)

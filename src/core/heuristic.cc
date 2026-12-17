@@ -57,14 +57,17 @@ void validate(const HeuristicView& view) {
 }
 
 BranchHeuristic parseBranchHeuristic(const std::string& name) {
-    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::Dom,
+    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::TD, BranchHeuristic::VCIS,
+            BranchHeuristic::Gap, BranchHeuristic::GapTight, BranchHeuristic::GapP,
+            BranchHeuristic::GapTightP,
             BranchHeuristic::Random, BranchHeuristic::BC, BranchHeuristic::DHP,
             BranchHeuristic::Wdeg, BranchHeuristic::DomWdeg,
             BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::DomWdeg_P,
             BranchHeuristic::SHP})
         if (name == branchHeuristicName(kind)) return kind;
     throw std::invalid_argument("unsupported -heuristic: " + name +
-        " (available: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp)");
+        " (available: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, "
+        "random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp)");
 }
 
 static DynamicPBScores dynamicPBScores(const HeuristicView& view, bool want_gap, bool want_tight) {
@@ -119,7 +122,12 @@ DynamicPBScores computeDynamicPBScores(const HeuristicView& view) {
 const char* branchHeuristicName(BranchHeuristic kind) {
     switch (kind) {
     case BranchHeuristic::Legacy: return "legacy";
-    case BranchHeuristic::Dom: return "dom";
+    case BranchHeuristic::TD: return "td";
+    case BranchHeuristic::VCIS: return "vcis";
+    case BranchHeuristic::Gap: return "dyvcis";
+    case BranchHeuristic::GapTight: return "dyvcis-tight";
+    case BranchHeuristic::GapP: return "dyvcis-p";
+    case BranchHeuristic::GapTightP: return "dyvcis-tight-p";
     case BranchHeuristic::Random: return "random";
     case BranchHeuristic::BC: return "bc";
     case BranchHeuristic::DHP: return "dhp";
@@ -133,13 +141,29 @@ const char* branchHeuristicName(BranchHeuristic kind) {
     throw std::logic_error("invalid branch heuristic enum");
 }
 
+bool isScoreHeuristic(BranchHeuristic kind) {
+    return kind == BranchHeuristic::Legacy || kind == BranchHeuristic::TD ||
+        kind == BranchHeuristic::VCIS ||
+        dynamicVCISMode(kind) != DynamicVCISMode::Off;
+}
+
+DynamicVCISMode dynamicVCISMode(BranchHeuristic kind) {
+    switch (kind) {
+    case BranchHeuristic::Gap: return DynamicVCISMode::Gap;
+    case BranchHeuristic::GapTight: return DynamicVCISMode::GapTight;
+    case BranchHeuristic::GapP: return DynamicVCISMode::GapP;
+    case BranchHeuristic::GapTightP: return DynamicVCISMode::GapTightP;
+    default: return DynamicVCISMode::Off;
+    }
+}
+
 const char* dynamicVCISName(DynamicVCISMode mode) {
     switch (mode) {
     case DynamicVCISMode::Off: return "off";
-    case DynamicVCISMode::Gap: return "gap";
-    case DynamicVCISMode::GapTight: return "gap-tight";
-    case DynamicVCISMode::GapP: return "gap-p";
-    case DynamicVCISMode::GapTightP: return "gap-tight-p";
+    case DynamicVCISMode::Gap: return "dyvcis";
+    case DynamicVCISMode::GapTight: return "dyvcis-tight";
+    case DynamicVCISMode::GapP: return "dyvcis-p";
+    case DynamicVCISMode::GapTightP: return "dyvcis-tight-p";
     }
     throw std::logic_error("invalid dynamic VCIS mode");
 }
@@ -158,14 +182,14 @@ bool hasPoolCandidate(const HeuristicView& view, const HeuristicPathState& state
 
 HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
     const std::vector<double>& frequency, const std::vector<double>& activity,
-    DynamicVCISMode mode, double scale, std::size_t pool_size,
-    const HeuristicPathState& inherited, DynamicVCISStats& stats, bool use_pool) {
+    DynamicVCISMode mode,
+    const HeuristicPathState& inherited, DynamicVCISStats& stats) {
     const auto start = Clock::now();
     validate(view);
-    if (mode == DynamicVCISMode::Off || !std::isfinite(scale) || scale < 0 || pool_size == 0)
+    if (mode == DynamicVCISMode::Off)
         throw std::logic_error("invalid dynamic VCIS selection inputs");
     ++stats.selections;
-    const bool persistent = use_pool && dynamicVCISPersistent(mode) && pool_size > 1;
+    const bool persistent = dynamicVCISPersistent(mode);
     HeuristicChoice result;
     if (persistent && inherited.pending) {
         auto state = inherited;
@@ -195,7 +219,7 @@ HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<d
             indices.push_back(i); maximum = std::max(maximum, score[i]);
         }
         std::vector<double> extra(td.size(), 0);
-        for (auto i : indices) extra[i] = (td[i] + (maximum > 0 ? scale * score[i] / maximum : 0)) / 2;
+        for (auto i : indices) extra[i] = (td[i] + (maximum > 0 ? heuristicScoreScale * score[i] / maximum : 0)) / 2;
         auto better = [&](std::size_t a, std::size_t b) {
             if (extra[a] != extra[b]) return extra[a] > extra[b];
             if (frequency[a] != frequency[b]) return frequency[a] > frequency[b];
@@ -207,10 +231,10 @@ HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<d
             for (auto i : indices) if (better(i, best)) best = i;
             result = chosen(view.variables[best]);
         } else {
-            const auto count = std::min(pool_size, indices.size());
-            std::partial_sort(indices.begin(), indices.begin() + count, indices.end(), better);
+            std::sort(indices.begin(), indices.end(), better);
             std::vector<Var> order;
-            for (std::size_t i = 0; i < count; ++i) order.push_back(view.variables[indices[i]]);
+            order.reserve(indices.size());
+            for (auto index : indices) order.push_back(view.variables[index]);
             result = chosen(order.front());
             if (order.size() > 1) {
                 result.child_state.pending = std::make_shared<const std::vector<Var>>(std::move(order));
@@ -232,27 +256,21 @@ bool patohAvailable() {
 
 bool isPersistentHeuristic(BranchHeuristic kind) {
     return kind == BranchHeuristic::BC_P || kind == BranchHeuristic::DHP_P ||
-        kind == BranchHeuristic::DomWdeg_P;
+        kind == BranchHeuristic::DomWdeg_P || kind == BranchHeuristic::GapP ||
+        kind == BranchHeuristic::GapTightP;
 }
 
 bool requiresPatoh(BranchHeuristic kind) {
     return kind == BranchHeuristic::DHP || kind == BranchHeuristic::DHP_P || kind == BranchHeuristic::SHP;
 }
 
-BranchHeuristic nonPersistentHeuristic(BranchHeuristic kind) {
-    switch (kind) {
-    case BranchHeuristic::BC_P: return BranchHeuristic::BC;
-    case BranchHeuristic::DHP_P: return BranchHeuristic::DHP;
-    case BranchHeuristic::DomWdeg_P: return BranchHeuristic::DomWdeg;
-    default: return kind;
-    }
-}
-
-void HeuristicEngine::configure(BranchHeuristic kind, std::uint32_t seed, bool use_pool) {
+void HeuristicEngine::configure(BranchHeuristic kind, std::uint32_t seed) {
     if (requiresPatoh(kind) && !patohAvailable())
         throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(kind) +
             " requires PBMC_USE_PATOH=ON");
-    kind_ = use_pool ? kind : nonPersistentHeuristic(kind);
+    // TD/coefficient modes share ComponentManager's score selector. The engine
+    // only owns structural selection and its history/persistent queues.
+    kind_ = isScoreHeuristic(kind) ? BranchHeuristic::Legacy : kind;
     seed_ = seed;
     reset();
 }
@@ -272,7 +290,7 @@ bool HeuristicEngine::needsWeights() const {
 
 bool HeuristicEngine::needsResidualRows(const HeuristicView& scope,
                                       const HeuristicPathState& inherited) const {
-    if (kind_ == BranchHeuristic::Dom || kind_ == BranchHeuristic::Random ||
+    if (kind_ == BranchHeuristic::Random ||
         kind_ == BranchHeuristic::SHP || kind_ == BranchHeuristic::Legacy) return false;
     return !isPersistentHeuristic(kind_) || !hasPoolCandidate(scope, inherited);
 }
@@ -321,8 +339,13 @@ HeuristicChoice HeuristicEngine::select(const HeuristicView& view, const Heurist
         if (persistent) ++stats_.persistent_rebuilds;
         switch (kind_) {
         case BranchHeuristic::Legacy:
+        case BranchHeuristic::TD:
+        case BranchHeuristic::VCIS:
+        case BranchHeuristic::Gap:
+        case BranchHeuristic::GapTight:
+        case BranchHeuristic::GapP:
+        case BranchHeuristic::GapTightP:
             throw std::logic_error("legacy selection must use ComponentManager");
-        case BranchHeuristic::Dom: result = chosen(view.eligible.front()); break;
         case BranchHeuristic::Random:
             result = chosen(view.eligible[std::uniform_int_distribution<std::size_t>(
                 0, view.eligible.size() - 1)(random_)]);

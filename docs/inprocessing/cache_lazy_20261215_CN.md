@@ -1,5 +1,9 @@
 # PBMC entry 懒淘汰与等式、排序复核（2026-12-15）
 
+> 当前接口更新（2026-12-16）：已删除 `-cs`、`-simp-cache`、旧缓存及模式切换。本文的旧参数和测量仅作为历史记录；当前只有残余内容缓存，`-cache-max-cells=0` 关闭，默认20。参见[项目 README](../../README.md)。
+
+> 配置语义更新（2026-12-16）：当前 `-cache-max-cells` 默认20，0表示关闭缓存。本文记录旧版0=不限的历史行为；当前实现与验证见[最新审查报告](cache_design_audit_20261216_CN.md)。
+
 ## 本轮实现的 entry 懒淘汰
 
 默认 `-cache-max-age-inserts=51200`，同 EDPLLSim 的默认年龄。`0` 在 PBMC 中明确表示关闭 entry 年龄淘汰；这与 EDPLLSim 当前 `0` 仍保留零阈值 lazy expiry 的特殊语义不同。legacy 和 residual 均支持，bypass 不执行。

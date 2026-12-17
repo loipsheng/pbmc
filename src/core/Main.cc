@@ -141,14 +141,13 @@ static void printResult(bool sat, const mpz_class& result) {
 		cout << "s " << status << "\nc s type mc\nc s exact arb int " << count << '\n';
 	} else {
 		cout << "Status: " << status << '\n';
-		if (outputVerbosity == 0) cout << "Counting mode: mc\n";
 		cout << "Number of solutions: " << count << '\n';
 	}
 }
 
 //=================================================================================================
 // Main:
-void main_pbmc(PBcounter& S, const string& filename, const Configuration& options,
+void runPBCSim(PBcounter& S, const string& filename, const Configuration& options,
                std::chrono::steady_clock::time_point start)
 {
 	// Loading input
@@ -186,50 +185,34 @@ void main_pbmc(PBcounter& S, const string& filename, const Configuration& option
 		}
 	}
     S.progress = PREPROCESSED;
+    const bool pool_enabled = isPersistentHeuristic(options.cm.heuristic);
     if(detailedOutput()) {
+        printf("c o Branch heuristic      = %s\n", branchHeuristicName(options.cm.heuristic));
+        printf("c o Heuristic policy      = %d\n", options.cm.varSelectionHueristics);
+        printf("c o Heuristic seed        = %u\n", options.cm.heuristicSeed);
+        printf("c o Heuristic pool        = %s\n", pool_enabled ? "on" : "off");
+        printf("c o Heuristic TD          = %s\n", S.config.doTD ? "on" : "off");
+        printf("c o Heuristic VCIS        = %s\n", S.config.dynamicVCIS != DynamicVCISMode::Off
+            ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "static" : "off"));
+        printf("c o Coefficient phase     = %s\n", S.config.useCoeffPhase ? "on" : "off");
         printf("c o Reading and preprocessing finished.\n");
         printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
-    }
-    if(S.config.verbosity == 1) {
-        cerr << "[INFO] Counting mode: mc\n";
-        cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic);
-        if(options.cm.heuristic != BranchHeuristic::Legacy)
-            cerr << " (seed=" << options.cm.heuristicSeed
-                 << ", fallback=" << (options.cm.heuristicFallbackDom ? "dom" : "legacy") << ")";
-        if(isPersistentHeuristic(options.cm.heuristic) || dynamicVCISPersistent(options.cm.dynamicVCIS))
-            cerr << "; candidate pool=" << (options.cm.heuristicPool &&
-                (!dynamicVCISPersistent(options.cm.dynamicVCIS) || options.cm.vcisPoolSize > 1) ? "on" : "off");
-        cerr << "; legacy vs=" << options.cm.varSelectionHueristics
-             << ", VCIS=" << (S.config.dynamicVCIS != DynamicVCISMode::Off
-                 ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "on" : "off"))
-             << ", coefficient phase=" << (S.config.useCoeffPhase ? "on" : "off") << '\n';
+    } else {
+        cerr << "[INFO] Solver: PBCSim\n";
+        cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic) << '\n';
         cerr << "[INFO] Input size: " << S.pbins.root.declared_vars
              << " variables, " << S.pbins.root.rows << " constraints\n";
-        if(S.config.vs_infile != "NULL")
-            cerr << "[INFO] External variable scores: " << S.config.vs_infile << '\n';
-        cerr << "[INFO] Simplification: fixed BRS; optional rules " << (S.config.optionalSimplification() ? "enabled" : "disabled")
-             << " (LP backend: " << S.lpBackendName() << ")\n";
-        cerr << "[INFO] Disabled simplifications: " << disabledSimplificationNames(S.config) << '\n';
-        const char* cache = options.cm.cacheMode == CacheMode::RESIDUAL ? "residual" :
-                            (options.cm.cacheMode == CacheMode::BYPASS ? "bypass" : "legacy");
-        cerr << "[INFO] Cache mode: " << cache << " (limit " << options.cm.cachesize << " MB)";
-        if(options.cm.cacheMaxCells != 0)
-            cerr << "; admission N*M<=" << options.cm.cacheMaxCells;
-        if(options.cm.cacheMode != CacheMode::BYPASS)
-            cerr << "; lazy age=" << options.cm.cacheMaxAgeInserts;
-        if(options.cm.cacheMode == CacheMode::RESIDUAL)
-            cerr << "; key order="
-                 << (options.cm.cacheKeySingleSort ? "single-sort" : "two-sort");
-        cerr << '\n';
+        cerr << "[INFO] Simplification: " << simplificationNames(S.config, true) << '\n';
+        cerr << "[INFO] Disabled simplifications: " << simplificationNames(S.config, false) << '\n';
+        cerr << "[INFO] Cache admission max cells (N*M) = " << options.cm.cacheMaxCells << '\n';
+        cerr << "[INFO] Cache max insertion age = " << options.cm.cacheMaxAgeInserts << '\n';
     }
     bool success = true;
     if(solved_at_root) {
-        if(S.config.verbosity == 1) cerr << "[INFO] Tree decomposition: " << S.td_status << '\n';
         if(detailedOutput()) printf("c o Solved by simplification.\n");
     } else {
         if(detailedOutput()) printf("c o Preparing extra variable scores ...\n");
         S.setExtraVarScore();
-        if(S.config.verbosity == 1) cerr << "[INFO] Tree decomposition: " << S.td_status << '\n';
         if(detailedOutput()) {
             printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
             printf("c o Counting starts ...\n");
@@ -242,15 +225,16 @@ void main_pbmc(PBcounter& S, const string& filename, const Configuration& option
     const double wall_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start).count();
     if(detailedOutput()) {
+        printf("c o Tree decomposition    = %s\n", S.td_status.c_str());
         S.printStats();
         printf("c o [Result]\n");
-    } else if(S.config.verbosity == 1) {
+    } else {
         printf("*************************************\n");
         cout << "Input constraints: " << filename << '\n';
     }
     if(success) printResult(S.sat, S.getMC());
     else printf(detailedOutput() ? "s UNKNOWN\n" : "Status: UNKNOWN\n");
-    if(S.config.verbosity == 1) {
+    if(!detailedOutput()) {
         S.printSummaryStats(wall_seconds);
         printf("Run time (s): %.6f\n", wall_seconds);
         printf("CPU time (s): %.6f\n", cpuTime());
@@ -258,8 +242,8 @@ void main_pbmc(PBcounter& S, const string& filename, const Configuration& option
         if(rss < 0) printf("Peak RSS (MB): N/A\n");
         else printf("Peak RSS (MB): %.3f\n", rss);
         printf("*************************************\n");
-    } else if(detailedOutput()) {
-        printf("c o \nc o PBMC Counting finished.\nc o\n");
+    } else {
+        printf("c o \nc o PBCSim counting finished.\nc o\n");
         printf("c o CPU time    = %.6f s\n", cpuTime());
         printf("c o Real time   = %.6f s\n", wall_seconds);
     }
@@ -281,14 +265,16 @@ int main(int argc, char** argv)
 #endif
 		// Extra options:
 		//
-		IntOption    verb("MAIN", "verb",   "Output level (0=result only, 1=summary, 2=legacy detailed).", 1, IntRange(0, 2));
+#ifdef PBCSIM_DIAGNOSTICS
+        diagnosticOutput = true;
+#else
+        IntOption verb("MAIN", "verb", "Summary output (only 1 is supported).", 1, IntRange(1, 1));
+#endif
 		IntOption    cpu_lim("MAIN", "cpu-lim","Limit on CPU time allowed in seconds.\n", INT32_MAX, IntRange(0, INT32_MAX));
 		IntOption    mem_lim("MAIN", "mem-lim","Limit on memory usage in megabytes.\n", INT32_MAX, IntRange(0, INT32_MAX));
 
 		parseOptions(argc, argv, true);
 		Configuration config;
-        config.cntr.verbosity = verb;
-        outputVerbosity = verb;
         rs::options.verbosity.get() = detailedOutput() ? 1 : 0;
 #if defined(__linux__)
         if(detailedOutput()) printf("c o FPU precision set to double for repeatability.\n");
@@ -296,7 +282,7 @@ int main(int argc, char** argv)
 		string filename = (argc == 1) ? "" : argv[1];
 
 		if(detailedOutput()) {
-			printf("c o "GPMC_VERSION"\n");
+			printf("c o PBCSim diagnostics\n");
 			fflush(stdout);
 		}
 
@@ -322,12 +308,12 @@ int main(int argc, char** argv)
 			if (rl.rlim_max == RLIM_INFINITY || new_mem_lim < rl.rlim_max){
 				rl.rlim_cur = new_mem_lim;
 				if (setrlimit(RLIMIT_AS, &rl) == -1)
-					printf("c o WARNING! Could not set resource limit: Virtual memory.\n");
+					fprintf(stderr, "WARNING! Could not set resource limit: Virtual memory.\n");
 			} }
 
 		PBcounter counter(config);
 		counter.init();
-		main_pbmc(counter, filename, config, start);
+		runPBCSim(counter, filename, config, start);
 
 		fflush(stdout);
 		exit(0);

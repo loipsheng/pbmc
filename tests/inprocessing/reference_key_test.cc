@@ -76,7 +76,7 @@ public:
 		if (rows_.size() != 1) return false;
 		syncAssign();
 		GPMC::ComponentCache& cache = cmpmgr.cache();
-		if (!cache.residual()) return false;
+		if (!cache.enabled()) return false;
 		GPMC::Component& component = cmpmgr.topComponent();
 		const GPMC::CacheEntryID root = component.id();
 		if (root == 0 || !cache.entry(root).hasPendingKey() ||
@@ -124,18 +124,17 @@ public:
 		auto& component = cmpmgr.topComponent();
 		const auto root = component.id();
 		auto accounted = [&]() {
-			return cache.checkMemoryAccounting();
+			return cache.checkMemoryAccounting() && cache.checkLinkConsistency();
 		};
 		if (!accounted() || cache.memoryUsageBytes() >= 1048576) return false;
-		// All entries share one bucket and one template. Exercise removal of
-		// several bucket elements, retained snapshots, and recycled entry IDs.
+		// Repeated keys keep distinct traversal nodes but one stored payload.
 		for (unsigned cycle = 0; cycle < 3; ++cycle) {
+			mpz_class value = 1;
+			mpz_mul_2exp(value.get_mpz_t(), value.get_mpz_t(), 1024);
 			for (unsigned i = 0; i < 300; ++i) {
 				const auto id = cache.createEntryFor(component, i + 1, cmpmgr, assigns);
 				cache.entry(id).set_father(root);
 				cache.add_descendant(root, id);
-				mpz_class value = 1;
-				mpz_mul_2exp(value.get_mpz_t(), value.get_mpz_t(), 1024);
 				cache.storeValueOf(id, value);
 				if (!accounted()) return false;
 				cache.entry(id).eraseComponentStackID();
@@ -143,34 +142,28 @@ public:
 			const auto active = cache.createEntryFor(component, 7, cmpmgr, assigns);
 			cache.entry(active).set_father(root);
 			cache.add_descendant(root, active);
-			cache.storeValueOf(active, mpz_class(13));
-			if (!cache.deleteEntries() || !cache.hasEntry(active) ||
+			cache.storeValueOf(active, value);
+			if (cache.storedEntries() != 1) return false;
+			if (!cache.hasEntry(active) ||
 					!cache.hasEntry(root) || !accounted()) return false;
 			cache.entry(active).eraseComponentStackID();
 			cache.deleteallentries();
 			if (cache.entry(root).first_descendant() != 0 ||
 					cache.templateReferences() != 0 || !accounted()) return false;
 		}
-		// Real byte-pressure eviction, including dynamically allocated GMP limbs.
-		GPMC::CacheEntryID first = 0;
-		uint64_t first_time = 0;
+		// Track and release the actual GMP payload, without a byte-budget trigger.
 		mpz_class large = 1;
 		mpz_mul_2exp(large.get_mpz_t(), large.get_mpz_t(), 65536);
-		for (unsigned i = 0; i < 220; ++i) {
-			const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
-			cache.entry(id).set_father(root);
-			cache.add_descendant(root, id);
-			cache.storeValueOf(id, large);
-			cache.entry(id).eraseComponentStackID();
-			if (!accounted()) return false;
-			if (i == 0) { first = id; first_time = cache.entry(id).creation_time(); }
-		}
-		if (cache.hasEntry(first) && cache.entry(first).creation_time() == first_time)
-			return false;
+		const auto before = cache.memoryUsageBytes();
+		const auto large_entry = cache.createEntryFor(component, 1, cmpmgr, assigns);
+		cache.entry(large_entry).set_father(root);
+		cache.add_descendant(root, large_entry);
+		cache.storeValueOf(large_entry, large);
+		if (cache.memoryUsageBytes() < before + 8192 || !accounted()) return false;
 		cache.deleteallentries();
 		// Cache reset must release populated entries and their template refs.
 		cache.storeValueOf(root, mpz_class(17));
-		cache.init(1, GPMC::CacheMode::RESIDUAL);
+		cache.init();
 		return cache.templateReferences() == 0 && accounted();
 	}
 
@@ -184,10 +177,14 @@ public:
 		const auto root_sequence = cache.entry(root).storedSequence();
 		struct Candidate { GPMC::CacheEntryID id; PBconstraint row; };
 		std::unordered_map<size_t, Candidate> seen;
+		size_t seen_bucket_count = cache.bucketCount();
 		Candidate older{}, newer{};
 		auto insert = [&](long offset) {
 			PBconstraint content = row(0);
 			content.coeffs.front() += offset;
+			// Vary the suffix as well as TemplateID; consecutive IDs alone can
+			// map injectively into these buckets after an encoding change.
+			content.rhs = std::min<long>(content.coeffs.front(), 1 + offset % 31);
 			setSingle(0, content, true);
 			const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
 			cache.entry(id).set_father(root);
@@ -199,6 +196,10 @@ public:
 		// records active until setup is finished, so no stale entry can vanish.
 		for (long offset = 1; offset <= 4096; ++offset) {
 			const auto candidate = insert(offset);
+			if (seen_bucket_count != cache.bucketCount()) {
+				seen.clear();
+				seen_bucket_count = cache.bucketCount();
+			}
 			const auto bucket = cache.entry(candidate.id).compactKey().hash % cache.bucketCount();
 			auto previous = seen.find(bucket);
 			if (previous != seen.end()) {
@@ -371,7 +372,15 @@ public:
 		auto& component = cmpmgr.topComponent();
 		const auto root = component.id();
 		if (cache.entry(root).cacheEligible() != eligible) return false;
-		if (cache.residual() && cache.entry(root).hasPendingKey() != eligible) return false;
+		if (!cache.enabled()) {
+			GPMC::Component empty(2, 0);
+			empty.pushVar(0); empty.pushVar(1); empty.closeVar(); empty.closeClID();
+			const auto skipped = cache.createEntryFor(empty, 1, cmpmgr, assigns);
+			if (cache.entry(skipped).cacheEligible() || cache.entry(skipped).hasPendingKey()) return false;
+			cache.storeValueOf(skipped, mpz_class(4));
+			cache.eraseEntry(skipped);
+		}
+		if (cache.enabled() && cache.entry(root).hasPendingKey() != eligible) return false;
 		cache.storeValueOf(root, mpz_class(19));
 		if (cache.insertionSequence() != (eligible ? 1u : 0u)) return false;
 		const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
@@ -390,7 +399,8 @@ public:
 		for (unsigned index = 0; index < 2; ++index) {
 			PBconstraint content = row(index);
 			for (auto& coefficient : content.coeffs) coefficient = 200;
-			content.rhs = index == 0 ? 255 : 256;
+			content.coeffs.front() = 201; // Keep GCD=1 across the offset byte boundary.
+			content.rhs = index == 0 ? 256 : 257;
 			if (!setSingle(index, content, true)) return false;
 		}
 		auto& cache = cmpmgr.cache();
@@ -419,7 +429,7 @@ public:
 
 GPMC::ReferenceKey makeKey(const std::string& formula) {
 	GPMC::Configuration config;
-	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
+	config.cm.cacheMaxCells = 0;
 	ReferenceCounter counter(config);
 	counter.init();
 	if (!counter.prepare(formula)) return {};
@@ -455,7 +465,7 @@ int main() {
 	if (equality.bytes.empty() || equality == separate_directions) return 3;
 
 	GPMC::Configuration config;
-	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
+	config.cm.cacheMaxCells = 0;
 	ReferenceCounter residual(config);
 	residual.init();
 	if (!residual.prepare(
@@ -539,24 +549,9 @@ int main() {
 	scoped.init();
 	if (!scoped.prepare(ordered) || !scoped.scopedRestore()) return 19;
 
-	GPMC::Configuration legacy_config;
-	legacy_config.cm.cacheMode = GPMC::CacheMode::LEGACY;
-	ReferenceCounter legacy_overlay(legacy_config);
-	legacy_overlay.init();
-	if (!legacy_overlay.prepare(ordered)) return 20;
-	PBconstraint legacy_change = legacy_overlay.row(0);
-	legacy_change.coeffs.front()++;
-	if (!legacy_overlay.setSingle(0, legacy_change, true)) return 21;
-	bool legacy_rejected = false;
-	try {
-		legacy_overlay.key();
-	} catch (const std::logic_error&) {
-		legacy_rejected = true;
-	}
-	if (!legacy_rejected) return 22;
-
 	GPMC::Configuration residual_config;
-	residual_config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+	residual_config.cm.cacheMaxCells = 20;
+	residual_config.cm.cacheMaxCells = INT32_MAX;
 	ReferenceCounter snapshot(residual_config);
 	snapshot.init();
 	if (!snapshot.prepare(ordered) || !snapshot.cacheSnapshot()) return 23;
@@ -590,27 +585,24 @@ int main() {
 		if (churn.probe(key) != 0 || churn.references() != 0 ||
 				!churn.checkMemoryAccounting()) return 28;
 	}
-	residual_config.cm.cachesize = 1;
+
+	const std::string lifecycle_formula = "* #variable= 300 #constraint= 1\n"
+			"+2 x1 +1 ~x2 +1 x3 >= 2 ;\n";
 	ReferenceCounter lifecycle(residual_config);
 	lifecycle.init();
-	if (!lifecycle.prepare(ordered) || !lifecycle.cacheLifecycle()) return 29;
-	legacy_config.cm.cachesize = 1;
-	ReferenceCounter legacy_lifecycle(legacy_config);
-	legacy_lifecycle.init();
-	if (!legacy_lifecycle.prepare(ordered) || !legacy_lifecycle.cacheLifecycle()) return 30;
+	if (!lifecycle.prepare(lifecycle_formula) || !lifecycle.cacheLifecycle()) return 29;
 	ReferenceCounter saturation(residual_config);
 	saturation.init();
 	if (!saturation.prepare(ordered) || !saturation.gapSaturation()) return 31;
-	for (auto mode : {GPMC::CacheMode::LEGACY, GPMC::CacheMode::RESIDUAL}) {
-		for (unsigned limit : {2, 3}) {
-			GPMC::Configuration admission_config;
-			admission_config.cm.cacheMode = mode;
-			admission_config.cm.cacheMaxCells = limit;
-			ReferenceCounter admission(admission_config);
-			admission.init();
-			if (!admission.prepare(ordered) || !admission.admission(limit == 3)) return 32;
-		}
+	for (unsigned limit : {0, 2, 3}) {
+		GPMC::Configuration admission_config;
+
+		admission_config.cm.cacheMaxCells = limit;
+		ReferenceCounter admission(admission_config);
+		admission.init();
+		if (!admission.prepare(ordered) || !admission.admission(limit == 3)) return 32;
 	}
+
 	ReferenceCounter numeric(residual_config);
 	numeric.init();
 	if (!numeric.prepare(
@@ -623,8 +615,8 @@ int main() {
 	if (!changes.prepare(ordered) || !changes.templateChanges()) return 34;
 	for (bool insert_cleanup : {false, true}) {
 		GPMC::Configuration lazy_config;
-		lazy_config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
-		lazy_config.cm.cachesize = 4;
+		lazy_config.cm.cacheMaxCells = 20;
+
 		lazy_config.cm.cacheMaxAgeInserts = 1;
 		ReferenceCounter lazy(lazy_config);
 		lazy.init();

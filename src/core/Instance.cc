@@ -240,23 +240,6 @@ void PBInstance::addClause(const PBconstraint& parsedConstraint) {
 	clauses.push_back(parsedConstraint);
 }
 
-void PBInstance::importVarScore(std::istream& in) {
-	score.assign(vars, 0);
-	std::string line;
-	std::vector<std::string> tokens;
-	while (std::getline(in, line)) {
-		tokens.clear();
-		Tokens(line, tokens);
-		if (tokens.empty()) continue;
-		if (tokens.size() != 2)
-			throw std::invalid_argument("invalid variable score line");
-		const int id = std::stoi(tokens[0]);
-		if (id < 1 || id > vars)
-			throw std::invalid_argument("variable score ID outside the OPB variable range");
-		score[id - 1] = std::stod(tokens[1]);
-	}
-}
-
 void PBInstance::prepareRows() {
 	preparedRows.clear();
 	preparedRows.reserve(clauses.size());

@@ -52,8 +52,8 @@ public:
 
 	bool scRatios() {
 		return simplifyNode().status == GPMC::SimpStatus::ROW_CHANGED &&
-				simp_stats.sc_pairs == 1 && simp_stats.sc_lambdas == 6 &&
-				simp_stats.sc_commits == 1;
+				simp_stats.sc_pairs == 4 && simp_stats.sc_lambdas == 84 &&
+				simp_stats.sc_commits == 2;
 	}
 
 	bool visits() {
@@ -86,7 +86,7 @@ int main() {
 	if (!node.begin(&second, {-1})) return 2;
 	for (auto rule : {GPMC::SimpRule::SC, GPMC::SimpRule::RSR}) {
 		GPMC::Configuration options;
-		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
+		options.cm.cacheMaxCells = 0;
 		for (int id = 1; id <= 10; ++id)
 			if (id != static_cast<int>(rule))
 				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
@@ -99,7 +99,7 @@ int main() {
 	}
 	{
 		GPMC::Configuration options;
-		options.cm.cacheMode = GPMC::CacheMode::BYPASS;
+		options.cm.cacheMaxCells = 0;
 		for (int id = 1; id <= 10; ++id)
 			if (id != static_cast<int>(GPMC::SimpRule::SC))
 				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));

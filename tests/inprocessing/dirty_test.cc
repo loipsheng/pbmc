@@ -59,6 +59,22 @@ public:
 		return stable() && scans() == restored;
 	}
 
+	bool batchNormalization() {
+		decide(3); decide(6);
+		if (runPropagationWithoutLearnt(true)) return false;
+		const auto reasons = Reason;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
+				simp_stats.cs_commits != 2 || simp_stats.gcd_commits != 2) return false;
+		for (const RowInfo& info : rows_) {
+			const auto* row = simp_rows_.find(info.version);
+			if (!row || !row->active || row->content.rhs != 1 ||
+					row->content.coeffs != std::vector<Int>({1, 1})) return false;
+		}
+		if (Reason != reasons) return false;
+		backjumpTo(0);
+		return simp_rows_.size() == 0 && simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
+	}
+
 	bool stageIndependence() {
 		config.ablation.insert(GPMC::SimpRule::CSGCD);
 		config.ablation.insert(GPMC::SimpRule::CARD);
@@ -136,9 +152,9 @@ public:
 	}
 };
 
-GPMC::Configuration config(GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
+GPMC::Configuration config(uint64_t mode = 20) {
 	GPMC::Configuration options;
-	options.cm.cacheMode = mode;
+	options.cm.cacheMaxCells = mode;
 	for (int id = 1; id <= 10; ++id)
 		options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
 	options.cntr.ablation.erase(GPMC::SimpRule::CSGCD);
@@ -151,7 +167,16 @@ constexpr const char* kRow =
 		"+7 x1 +5 x2 +2 x3 >= 7 ;\n";
 
 int main() {
-	for (auto mode : {GPMC::CacheMode::BYPASS, GPMC::CacheMode::RESIDUAL}) {
+	{
+		auto options = config();
+		options.cntr.ablation.insert(GPMC::SimpRule::CARD);
+		DirtyCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 6 #constraint= 2\n"
+				"+7 x1 +5 x2 +2 x3 >= 7 ;\n+7 x4 +5 x5 +2 x6 >= 7 ;\n") ||
+				!counter.batchNormalization()) return 20;
+	}
+
+	for (auto mode : {0, 20}) {
 		auto options = config(mode);
 		DirtyCounter counter(options);
 		counter.init();
@@ -183,10 +208,6 @@ int main() {
 		if (!counter.prepare("* #variable= 4 #constraint= 1\n"
 				"+4 x1 +2 x2 +2 x3 +1 x4 = 4 ;\n") || !counter.equalityAndGC()) return 6;
 	}
-	{
-		auto options = config(GPMC::CacheMode::LEGACY);
-		DirtyCounter counter(options); counter.init();
-		if (!counter.prepare(kRow) || !counter.legacyDoesNotRescan()) return 7;
-	}
+
 	return 0;
 }

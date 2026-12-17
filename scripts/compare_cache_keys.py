@@ -16,7 +16,7 @@ def run(solver, instance, single_sort, profile, timeout, options):
     with tempfile.TemporaryDirectory(prefix="pbmc-cache-key-") as directory:
         rss = Path(directory) / "rss"
         command = ["/usr/bin/time", "-f", "%M", "-o", str(rss), str(solver),
-                   "-verb=2", "-no-td", "-mode=0", "-simp-cache=residual",
+                   "-heuristic=legacy", "-mode=0",
                    *options,
                    "-cache-key-single-sort" if single_sort else "-no-cache-key-single-sort",
                    "-cache-key-profile" if profile else "-no-cache-key-profile",
@@ -50,7 +50,7 @@ def run(solver, instance, single_sort, profile, timeout, options):
             "lookups": lookups, "hits": hits,
             "hit_rate": f"{hits / lookups:.9f}" if lookups else "",
             "inserts": stats.get("Cache insert", ""),
-            "reductions": stats.get("Cache reduce", ""),
+            "limit_cleanups": stats.get("Cache limit cleanups", ""),
             "peak_rss_kb": rss_lines[-1] if rss_lines and rss_lines[-1].isdigit() else "",
         }
         if status != "ok":
@@ -60,7 +60,7 @@ def run(solver, instance, single_sort, profile, timeout, options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--solver", required=True, type=Path)
+    parser.add_argument("--solver", required=True, type=Path, help="Use build/PBCSim-stats for detailed statistics.")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=60)

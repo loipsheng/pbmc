@@ -381,7 +381,8 @@ class BoolOption : public Option
 
         fprintf(stderr, "  -%s, -no-%s", name, name);
 
-        for (uint32_t i = 0; i < 32 - strlen(name)*2; i++)
+        const size_t width = strlen(name) * 2;
+        for (size_t i = width; i < 32; ++i)
             fprintf(stderr, " ");
 
         fprintf(stderr, " ");

@@ -1,38 +1,37 @@
 # PBMC 启发式设计与源码对齐实现指南 v2
 
-修订日期：2026-12-15。适用当前 `src/` 工程布局。本文区分原有行为、用户设计的动态评分和分阶段实施记录；可运行配置见第 3.2、4、8、9 节。研究构想来自用户提供的原指南，工程事实以本节列出的源码为依据。
+修订日期：2026-12-17。适用当前 `src/` 工程布局。策略入口已统一为 `-heuristic=NAME`，默认 `vcis`，其语义仍为 TD + 静态 VCIS；第 8 至 10 节记录历史实现，现行接口见第 11 节。完整当前输入/输出清单见 [启发式说明](../docs/heuristics/README.md)，本轮变化见第 11 节。
 
 ## 1 当前源码事实与原指南的差异
 
 | 功能 | 当前源码入口 | 核实结果 |
 | --- | --- | --- |
 | 静态系数评分和相位 | `src/core/Instance.cc::computeVarCoeffScore` | 逐行贡献截断、聚合、全局最大值归一化，并记录最大单行贡献的文字相位 |
-| TD 与静态 VCIS 合成 | `src/core/Counter.cc::setExtraVarScore/addCoeffVarScore` | 外部 varscore 优先；否则请求 TD 时计算 TD，再合入 VCIS |
+| TD 与静态 VCIS 合成 | `src/core/Counter.cc::setExtraVarScore/addCoeffVarScore` | 按策略计算 TD 或合入 VCIS |
 | TD 分数 | `src/core/Counter.cc::computeTDScore` | 按 TD 质心距离缩放至 coef；实际可能因变量数、密度或树宽条件跳过 |
 | 最终选择 | `src/core/ComponentManager.cc::pickBranchVar` 的 PB 重载 | VS=1 以 exscore 为首关键字，再频率，再 activity；VS=0 使用频率与 exscore 之和及活动度阈值 |
 | 相位使用 | `src/core/Main.cc`、`Counter.cc::copyPBInsPhase/count_main` | Main 按 useCoeffPhase 决定是否复制系数相位，count_main 从 phase 决定第一分支 |
-| 已迁移的结构策略 | `src/core/heuristic.h/.cc` | Dom、Random、Wdeg、DomWdeg、DHP、DHP-P、BC、BC-P、DomWdeg-P、SHP |
+| 已迁移的结构策略 | `src/core/heuristic.h/.cc` | Random、Wdeg、DomWdeg、DHP、DHP-P、BC、BC-P、DomWdeg-P、SHP |
 | 当前残余行视图 | `ComponentManager::effectiveRow/buildHeuristicView` | 读取化简覆盖层、扣除真实赋值贡献；结构视图保存支持，numeric=true 时保存精确系数和 gap |
 | P 状态 | `HeuristicPathState`、Component 和 Decision | 不可变候选顺序与分支独立游标；第二值分支和子组件从决策快照继承 |
-| 当前配置 | `src/core/Config.cc/.h` | heuristic 默认 legacy；vcis 支持 auto/on/off/gap/gap-tight/gap-p/gap-tight-p；随机种子默认 1 |
+| 当前配置 | `src/core/Config.cc/.h` | heuristic 默认 vcis；支持 TD、静态/动态 VCIS 与结构策略的统一名称；随机种子默认 1 |
 
-当前默认结构选择仍是 Legacy，静态 VCIS 是与 TD 合成的附加项，不是 `-heuristic=vcis` 独立策略。原指南的 gpmc、vcis、gap 等模式名不能直接作为现有命令使用。旧目录 `core/`、覆盖目录 `pbmc-mod/` 已不再是当前构建入口；`archive/upstream-overlays/` 是历史材料，本轮不主动回写。
+默认 `-heuristic=vcis` 通过原 Legacy 评分选择器执行 TD + 静态 VCIS，并非新增只用 VCIS 的算法。`td`、`vcis`、`dyvcis` 等已成为正式统一名称；`gpmc/hp` 等未实现名称仍不能使用。旧目录 `core/`、覆盖目录 `pbmc-mod/` 已不再是当前构建入口；`archive/upstream-overlays/` 是历史材料。
 
 ### 1.1 TD 与静态 VCIS 的真实关系
 
-设缩放常数为 C，即 `-coef`，默认 100。TD 生成有效分数时：
+设缩放常数为 C，固定为 100。TD 生成有效分数时：
 
 ```text
 TD(x) = C * (max_distance - distance[x]) / max_distance
 exscore(x) = (TD(x) + StaticVCIS(x)) / 2
 ```
 
-这是实际合成方式，不是把 GPMC 的完整变量选择压成一个标量后简单相加。VS=1 的比较次序是 exscore、初始化时的变量出现频率、当前 activity；VS=0 的阈值规则并不构成普通的全序，不能拿一个统一排序函数冒充完全相同的行为。频率并非逐节点重算的残余度数。2026-12-15 修正了 PB 重载的活动度索引：0 基变量 v 对应 RoundingSat 的 activity[v+1]；Glucose 的 vec 重载仍使用其正确的 0 基索引。
+这是实际合成方式，不是把 GPMC 的完整变量选择压成一个标量后简单相加。VS=1 的比较次序是 exscore、当前有效残余行的变量出现频率、当前 activity；VS=0 的阈值规则并不构成普通的全序，不能拿一个统一排序函数冒充完全相同的行为。分量分解会重新统计未满足有效行的出现频率。2026-12-15 修正了 PB 重载的活动度索引：0 基变量 v 对应 RoundingSat 的 activity[v+1]；Glucose 的 vec 重载仍使用其正确的 0 基索引。
 
 有三个必须保留的配置分支：
 
-- 指定 `-varscore` 时，走外部分数路径，跳过 TD 与 VCIS 合成。
-- `-no-td` 时不调用 addCoeffVarScore；`-vcis=on -no-td` 在配置阶段被拒绝。
+- `-heuristic=legacy` 不计算 TD 或 VCIS 额外分数。
 - 请求 TD 但 computeTDScore 被条件跳过时，仍可能执行 addCoeffVarScore，得到 StaticVCIS/2。TD 开关打开不等于 TD 分数实际非零。
 
 ### 1.2 静态 VCIS 与论文公式不能混写
@@ -125,21 +124,21 @@ ExtraDynamic(x) = (FrozenTD(x) + PB(x)) / 2
 
 ### 3.2 兼容的命令行方案
 
-已扩展已有 `-vcis`，没有新增名为 vcis 的独立 heuristic：
+当前统一名称如下。
 
 | 参数组合 | 语义 | 当前状态 |
 | --- | --- | --- |
-| legacy + td + vcis=auto/on | TD 与原静态 VCIS | 已实现 |
-| legacy + td + vcis=off | TD，无静态 VCIS，系数相位也关闭 | 已实现；有相位混杂 |
-| legacy + no-td + vcis=auto | 无 TD/VCIS 附加分，仍可保留系数相位 | 已实现 |
-| legacy + td + vcis=gap | TD + Dynamic GapMean | 已实现 |
-| legacy + td + vcis=gap-tight | TD + GapTightMean | 已实现 |
-| legacy + td + vcis=gap-p | 综合排序 Top-K 复用 | 已实现 |
-| legacy + td + vcis=gap-tight-p | 对应综合排序 Top-K 复用 | 已实现 |
+| heuristic=vcis（默认） | TD 与原静态 VCIS | 已实现 |
+| heuristic=td | TD，无静态 VCIS，沿用旧 vcis=off 的系数相位关闭行为 | 已实现；有相位混杂 |
+| heuristic=legacy | 无 TD/VCIS 附加分，保留系数相位 | 已实现 |
+| heuristic=dyvcis | TD + Dynamic GapMean | 已实现 |
+| heuristic=dyvcis-tight | TD + GapTightMean | 已实现 |
+| heuristic=dyvcis-p | 综合排序复用 | 已实现 |
+| heuristic=dyvcis-tight-p | 对应综合排序复用 | 已实现 |
 
-第一版动态集成限制为 exact MC、无 d-DNNF、heuristic=legacy、请求 TD、VS=1、不使用外部 varscore。与 DHP/BC 同时指定动态 VCIS 时明确拒绝，不让一个选项悄悄失效。TD 实际被跳过时记录 TD 状态，数值按 FrozenTD=0 合成，沿用既有初始化分支语义。
+当前动态策略通过其 heuristic 名称自动选择 TD 框架，要求 VS=1。内部仍使用 Legacy 评分选择器；旧 TD/VCIS 选择开关已删除。TD 实际被跳过时记录 TD 状态，数值按 FrozenTD=0 合成。当前工程已统一为 exact MC，LP 为必需依赖。
 
-VS=0 的动态接线和相位独立控制不在第一版范围内。不增加 only、static mean、tight sum 等额外实验模式。当前不支持 gpmc/vcis/hp 等独立 heuristic 模式名；结构分区名称沿用现有 dhp。
+VS=0 的动态接线和相位独立控制仍未实现。不增加 only、static mean、tight sum 等额外实验模式。`vcis` 名称表示已有 TD 组合，结构分区名称沿用 dhp。
 
 ## 4 P 模式设计与已有结构 P 的区别
 
@@ -147,13 +146,9 @@ VS=0 的动态接线和相位独立控制不在第一版范围内。不增加 on
 
 没有 -P 的策略不建立、不消费、不继承可复用候选池。每次选择所需的 eligible 集合、临时评分数组或一次性割集不属于持久候选池。非 P 的 DHP/BC 每次决策重算，Legacy 读取静态 exscore；新增非 P 动态模式在每次决策前重新计算动态项。公共状态结构中存在空 pending 字段不代表该模式启用了池。
 
-新 Gap-P/GapTight-P 在刷新时按最终综合排序取 Top-K，候选总数包括本次立即选择的变量，保存剩余部分。K=1 表示后代没有可复用项，应与非 P 模式逐次重算的选择一致。`-vcis-pool-size` 默认 16，参数不得与简化阈值或既有工作预算共用。
+动态 P 在刷新时排序当前分量的全部可选变量，立即选择首项，后代过滤复用余下顺序。只剩一个候选时直接选择，候选耗尽时释放该分支的列表引用。策略名的 `-p` 自动启用候选复用。
 
-第一版仅支持 VS=1，因此综合排序为 ExtraDynamic 降序、初始化时的出现频率降序、当前 activity 降序，最后稳定变量 ID 升序。当前已核验并修正 PB 活动度编号，见第 1.1、9 节。
-
-现在统一由 `-heuristic-pool` 控制候选复用，默认开启，但只在 `-P` 模式生效。`-no-heuristic-pool` 令 BC-P/DHP-P/DomWdeg-P 分别按 BC/DHP/DomWdeg 运行，gap-p/gap-tight-p 分别按 gap/gap-tight 每次重算；此时不创建、消费或继承候选池。DomWdeg 仍维护评分需要的失败权重，而 BC/DHP 停止维护仅用于 P 并列排序的权重。该开关与旧 `watchCand` 无关，后者服务于原有计数/d-DNNF 流程。
-
-结构 P 的候选只有一个时不分配共享列表；两类 P 消费最后一个候选后，后代状态立即释放已耗尽列表。父节点/兄弟/相反赋值分支仍拥有独立游标，不能因此清空它们的未消费状态。动态 K=1 即使收到旧池也必须忽略，行为等于非 P。
+动态策略使用 VS=1，按 ExtraDynamic、当前残余出现频率、活动度降序选点，完全相同时用稳定变量 ID 升序。
 
 复用现有不可变列表与分支游标生命周期：组件保存输入状态，决策节点保存选点后的后代初始快照；子组件和相反赋值分支分别继承，回跳释放离开的状态。缓存命中不恢复旧队列，候选信息不进入计数缓存 key。
 
@@ -169,11 +164,11 @@ VS=0 的动态接线和相位独立控制不在第一版范围内。不增加 on
 
 ## 6 DHP 等已有实现的边界
 
-DHP、DHP-P、BC、BC-P、SHP、Dom、Random、Wdeg、DomWdeg、DomWdeg-P 已有代码及回归测试。DHP 使用“约束为顶点、变量为超边”的对偶超图；PaToH seed 默认 1，每次调用显式设定。SHP 在根稳定后、首次分解前按广度顺序建立静态排列，之后只扫描分支局部游标。
+DHP、DHP-P、BC、BC-P、SHP、Random、Wdeg、DomWdeg、DomWdeg-P 已有代码及回归测试。DHP 使用“约束为顶点、变量为超边”的对偶超图；PaToH seed 默认 1，每次调用显式设定。SHP 在根稳定后、首次分解前按广度顺序建立静态排列，之后只扫描分支局部游标。
 
 这些策略位于独立 HeuristicEngine 路径，不自动叠加 TD 的 exscore。不要为了实现动态 VCIS 修改它们的数学定义，也不把 DHP-P 当作 Gap-P 的替代实现。新数值字段和接口须保持这些策略及其默认选择行为回归。
 
-## 7 实施顺序和验收门槛
+## 7 初版实施顺序和验收门槛（历史）
 
 1. 完成当前指南的源码审查与修订，保留旧静态行为并列出差异。
 2. 实现数值残余视图与纯动态评分内核；验证手算、负文字、覆盖层收缩/删除/撤销、满足行、冲突行和大整数。此阶段不宣称新 CLI 模式已可运行。
@@ -188,7 +183,7 @@ DHP、DHP-P、BC、BC-P、SHP、Dom、Random、Wdeg、DomWdeg、DomWdeg-P 已有
 
 性能实验固定程序版本、相位、TD 设置、简化规则、缓存、回跳、资源上限与种子，分别报告完成数、超时、决策数、组件分解/缓存命中、视图构建时间、评分和候选管理时间。不能只通过已完成子集的平均时间排名。
 
-## 8 本轮交付状态
+## 8 初版交付状态（历史）
 
 已完成指南修订及第 2 步：HeuristicRow 增加可选的对齐系数和 gap；buildHeuristicView 默认保持结构路径，仅 numeric=true 时收集精确数值；computeDynamicPBScores 返回 GapMean、GapTightMean。
 
@@ -209,3 +204,17 @@ DHP、DHP-P、BC、BC-P、SHP、Dom、Random、Wdeg、DomWdeg、DomWdeg-P 已有
 Gap 的贡献仍为 `min(a,s)/s`；GapTight 的贡献仍为 `min(a,s)/U`，其中 U 是该行全部未赋值文字的原系数和，T=`s/U`。满足行不参与均值，负文字按真实赋值扣减 gap，覆盖层变化/Undo 取当前有效内容，最终仍为 `(FrozenTD + PB)/2`。浮点评分只影响选点，不进入 LP 证明或计数缓存键。
 
 审查详情与本轮验证结果见 [启发式与 LP 审查记录](../docs/heuristics/REVIEW_20261215_CN.md)。上一节测试数字属于先前交付，不替代本轮验收。
+
+## 10 统一策略入口（第一版历史）
+
+`-heuristic` 增加 `td/vcis/gap/gap-tight/gap-p/gap-tight-p/external`，与既有结构策略共用命名及日志入口。默认从旧标签 `legacy` 改为 `vcis`，保持旧默认 TD+VCIS 数学行为；显式 `legacy` 现在对应关闭 TD/VCIS 的原频率/活动度基线。
+
+原 TD/VCIS 选择开关只作兼容解析，并解析成真实策略枚举；新名称与旧选择开关冲突时报错。`-heuristic-pool-size`、`-heuristic-scale` 为正式调节参数，旧 `-vcis-pool-size/-coef` 保留别名，冲突值不能按顺序覆盖。TD 的 time/force/图规模等参数仍是选中 TD 策略后的调节项。
+
+详细日志对所有策略统一输出配置名称、关闭复用后的有效名称、policy、scale、seed、fallback、pool、TD 请求、VCIS 类型和相位；包括在根直接求解的情况。实际 TD 状态另行输出，保留动态/结构策略各自的真实运行统计。简洁摘要继续将 `[INFO]` 配置写 stderr，结果写 stdout。
+
+算法评分、P 池生命周期、简化、缓存和计数协议不因接口统一而重写。结构策略默认不再构造不用的 TD 分数；失败回退 `legacy` 使用未叠加 TD 的频率/活动度基线。当前参数与输出表、例子及本轮验证见 [启发式说明](../docs/heuristics/README.md)。
+
+## 11 当前命令与 P 语义
+
+动态入口为 `dyvcis`、`dyvcis-tight`、`dyvcis-p`、`dyvcis-tight-p`。旧兼容参数、候选池开关和大小参数均已移除。结构策略回退到 Legacy，纯 Dom 因布尔域等大已移除。`external` 与 `-varscore` 已移除。当前命令、Wdeg 及 LP 冲突归因、BC 与 DHP-P 分区审查和输出样例见 [启发式说明](../docs/heuristics/README.md)。

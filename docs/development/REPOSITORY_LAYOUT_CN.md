@@ -1,4 +1,4 @@
-# PBMC 目录整理与实现核查
+# PBCSim 目录整理与实现核查
 
 本次以完整源码为唯一开发入口，按 EDPLLSim 的 `src/`、`lib/` 思路分组；保留 PBMC 内部子目录，避免把相互配合的模块压成一个难查找的平面目录。当前只维护原生 OPB 的无权精确计数路径。
 
@@ -21,7 +21,7 @@
 
 源码 `#include "core/..."` 等写法保留，CMake 用 `src/` 和 `lib/` 作为头文件搜索根。这样历史文档中的符号、模块名仍可直接检索。旧的文档描述旧布局和旧 TD/VCIS 耦合时，以本文及当前 README 为准。
 
-`AAAI_EDPLLSim/` 仅是参考项目；普通 PBMC 和本地依赖构建已不依赖它。PaToH 可选构建仍保留该参考项目的兼容查找路径。
+默认的 DHP-P 需要 PaToH。构建可从本地 EDPLLSim 参考目录读取 PaToH，也可使用独立安装。
 
 ## mod 是什么
 
@@ -32,7 +32,7 @@
 
 当前仓库已经跟踪完整源码，不需要日常维护两套文件。归档的覆盖包不参与 CMake、不自动同步，也不保证与当前源码一致。旧拼装脚本保存在同一归档目录用于追溯；**不要从项目根目录执行旧脚本**，其中的覆盖操作会回退代码，旧清理脚本还会删除目录。
 
-`make setup` 检查随附源码，`make clean` 清理 `build/` 和根目录的 `pbmc`。`temp-source-clones/` 是本机忽略的历史下载缓存。
+`make setup` 检查随附源码，`make clean` 清理 `build/` 和根目录的 `PBCSim`。`temp-source-clones/` 是本机忽略的历史下载缓存。
 
 ## lib 放什么
 
@@ -42,14 +42,14 @@
 | 依赖的源码分发包 | `utils/archives/`：m4、GMP、GLPK；保留各包原许可 |
 | 本地 m4、GMP/GMPXX | `.deps/local/`，由 `make deps-gmp` 从源码安装并执行 GMP 自检 |
 | 本机编译安装的 GLPK | `.deps/glpk-4.65/{include,lib}`，不进 Git |
-| 可选外部 PaToH | `PBMC_PATOH_ROOT` 指定前缀，或本地 `lib/patoh/{include,lib}` |
+| PaToH（DHP-P） | `PBMC_PATOH_ROOT` 指定前缀，或本地 `lib/patoh/{include,lib}` |
 | Boost 头文件与默认构建的 GMP | 按 README 安装；审稿人构建显式使用本地 GMP，不复制本机 `/usr/lib` |
 
 `lib/` 只是组织目录，不意味着把所有库都改为预编译二进制。预编译库还涉及平台和编译器兼容性。
 
 ## 可执行文件和测试目录
 
-Make 构建将 `pbmc` 放在项目根目录。Release 使用 `build/`，其他构建配置各用一个子目录。直接使用 CMake 时，程序位于指定的构建目录。六个手动运行的 OPB 测例放在 `tests/examples/`，专项回归在 `tests/inprocessing/`。
+Make 构建将 `PBCSim` 放在项目根目录。Release 使用 `build/`，其他构建配置各用一个子目录。直接使用 CMake 时，程序位于指定的构建目录。六个手动运行的 OPB 测例放在 `tests/examples/`，专项回归在 `tests/inprocessing/`。
 
 ## 精确计数接口
 

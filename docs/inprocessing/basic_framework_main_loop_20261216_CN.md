@@ -95,7 +95,7 @@ Cardinality 保持独立，并可在 CS+GCD 被关闭时完整运行。它可在
 ```bash
 cmake --build build -j4
 ctest --test-dir build --output-on-failure -j4
-python3 tests/inprocessing/run_main_loop.py --solver build/pbmc \
+python3 tests/inprocessing/run_main_loop.py --solver build/PBCSim-stats \
   --reference /tmp/pbmc-edpllsim-main-reference
 ```
 

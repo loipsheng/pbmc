@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.5)
-project(pbmc CXX)
+project(PBCSim CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-option(PBMC_STATIC_BUILD "build pbmc as a static execution file" off)
+option(PBMC_STATIC_BUILD "build PBCSim as a static executable" off)
 if(PBMC_STATIC_BUILD)
   set(CMAKE_FIND_LIBRARY_SUFFIXES .a)
 endif()
@@ -35,8 +35,8 @@ add_library(gmpxx UNKNOWN IMPORTED GLOBAL)
 set_target_properties(gmpxx PROPERTIES IMPORTED_LOCATION "${PBMC_GMPXX_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${PBMC_GMPXX_INCLUDE_DIR}" INTERFACE_LINK_LIBRARIES gmp)
 include_directories(BEFORE "${PBMC_GMP_INCLUDE_DIR}" "${PBMC_GMPXX_INCLUDE_DIR}")
-message(STATUS "PBMC GMP: ${PBMC_GMP_LIBRARY}")
-message(STATUS "PBMC GMPXX: ${PBMC_GMPXX_LIBRARY}")
+message(STATUS "PBCSim GMP: ${PBMC_GMP_LIBRARY}")
+message(STATUS "PBCSim GMPXX: ${PBMC_GMPXX_LIBRARY}")
 
 find_path(PBMC_BOOST_INCLUDE_DIR boost/multiprecision/gmp.hpp)
 if(NOT PBMC_BOOST_INCLUDE_DIR)
@@ -46,15 +46,23 @@ include_directories("${PBMC_BOOST_INCLUDE_DIR}")
 
 option(RS_LOWER_PREC "Int256 instead of mpz_int in parts of roundingsat" ON)
 unset(PBMC_USE_GLPK CACHE) # Migrate old caches: GLPK is now required, not a variant.
-option(PBMC_USE_PATOH "enable PaToH-backed DHP, DHP-P and SHP branch heuristics" OFF)
+option(PBMC_USE_PATOH "enable PaToH-backed DHP, DHP-P and SHP branch heuristics" ON)
 set(PBMC_PATOH_ROOT "" CACHE PATH "optional PaToH installation prefix")
 if(PBMC_USE_PATOH)
-  find_path(PBMC_PATOH_INCLUDE_DIR patoh.h HINTS
-    "${PBMC_PATOH_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/include" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/src")
-  find_library(PBMC_PATOH_LIBRARY NAMES patoh HINTS
-    "${PBMC_PATOH_ROOT}/lib" "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/lib" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/lib")
+  unset(PBMC_PATOH_INCLUDE_DIR CACHE)
+  unset(PBMC_PATOH_LIBRARY CACHE)
+  if(PBMC_PATOH_ROOT)
+    find_path(PBMC_PATOH_INCLUDE_DIR patoh.h PATHS "${PBMC_PATOH_ROOT}/include" NO_DEFAULT_PATH)
+    find_library(PBMC_PATOH_LIBRARY NAMES patoh
+      PATHS "${PBMC_PATOH_ROOT}/lib" "${PBMC_PATOH_ROOT}/lib64" NO_DEFAULT_PATH)
+  else()
+    find_path(PBMC_PATOH_INCLUDE_DIR patoh.h HINTS "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim-main/src" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/src")
+    find_library(PBMC_PATOH_LIBRARY NAMES patoh HINTS "${CMAKE_CURRENT_SOURCE_DIR}/lib/patoh/lib"
+      "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim-main/lib" "${CMAKE_CURRENT_SOURCE_DIR}/AAAI_EDPLLSim/lib")
+  endif()
   if(NOT PBMC_PATOH_INCLUDE_DIR OR NOT PBMC_PATOH_LIBRARY)
-    message(FATAL_ERROR "PBMC_USE_PATOH requires patoh.h and libpatoh; set PBMC_PATOH_ROOT or disable it")
+    message(FATAL_ERROR "PBCSim defaults to DHP-P and requires patoh.h and libpatoh. Set PBMC_PATOH_ROOT or configure with -DPBMC_USE_PATOH=OFF for a VCIS-default build.")
   endif()
 endif()
 set(PBMC_GLPK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.deps/glpk-4.65" CACHE PATH "local GLPK installation prefix")
@@ -70,7 +78,7 @@ find_path(PBMC_GLPK_INCLUDE_DIR glpk.h HINTS ${PBMC_GLPK_INCLUDE_HINTS})
 find_library(PBMC_GLPK_LIBRARY NAMES glpk HINTS ${PBMC_GLPK_LIBRARY_HINTS})
 if(NOT PBMC_GLPK_INCLUDE_DIR OR NOT PBMC_GLPK_LIBRARY)
   message(FATAL_ERROR
-    "PBMC requires glpk.h and libglpk; run 'make deps-glpk' or set PBMC_GLPK_ROOT")
+    "PBCSim requires glpk.h and libglpk; run 'make deps-glpk' or set PBMC_GLPK_ROOT")
 endif()
 
 link_directories(/usr/local/lib)
@@ -121,13 +129,15 @@ endif()
 target_include_directories(pbmc PRIVATE ${PBMC_GLPK_INCLUDE_DIR})
 target_link_libraries(pbmc PUBLIC roundingsat flowcutter gmpxx gmp ${PBMC_GLPK_LIBRARY})
 
-add_executable(pbmc-bin src/core/Main.cc)
-set_target_properties(pbmc-bin PROPERTIES OUTPUT_NAME pbmc)
-
-target_link_libraries(pbmc-bin pbmc $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
+add_executable(PBCSim src/core/Main.cc)
+target_link_libraries(PBCSim pbmc $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(PBCSim-stats src/core/Main.cc)
+  target_compile_definitions(PBCSim-stats PRIVATE PBCSIM_DIAGNOSTICS=1)
+  target_link_libraries(PBCSim-stats pbmc)
+
   add_executable(heuristic-test tests/inprocessing/heuristic_test.cc)
   target_link_libraries(heuristic-test pbmc)
   add_test(NAME heuristic_unit COMMAND heuristic-test)
@@ -181,6 +191,10 @@ if(BUILD_TESTING)
     pbmc
   )
   add_test(NAME gate_2e1_reference_key COMMAND reference-key-test)
+
+  add_executable(cache-audit-test tests/inprocessing/cache_audit_test.cc)
+  target_link_libraries(cache-audit-test pbmc)
+  add_test(NAME cache_encoding_and_pollution COMMAND cache-audit-test)
 
   add_executable(cs-test tests/inprocessing/cs_test.cc)
   target_link_libraries(cs-test
@@ -270,168 +284,177 @@ if(BUILD_TESTING)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
-    add_test(NAME revision_main_loop_exact_mc
-      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_main_loop.py
-        --solver $<TARGET_FILE:pbmc-bin>)
-    add_test(NAME revision_simplify_design_exact_mc
-      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_simplify_design.py
-        --solver $<TARGET_FILE:pbmc-bin>)
-    add_test(NAME output_contract
-      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_output.py
-        --solver $<TARGET_FILE:pbmc-bin>)
-    add_test(NAME examples_exact_mc
-      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_examples.py
-        --solver $<TARGET_FILE:pbmc-bin>)
+    set(PBCSIM_DEFAULT_HEURISTIC vcis)
     set(PBMC_HEURISTIC_TEST_ARGS)
     if(PBMC_USE_PATOH)
+      set(PBCSIM_DEFAULT_HEURISTIC dhp-p)
       list(APPEND PBMC_HEURISTIC_TEST_ARGS --patoh)
     endif()
+    add_test(NAME revision_main_loop_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_main_loop.py
+        --solver $<TARGET_FILE:PBCSim-stats>)
+    add_test(NAME revision_simplify_design_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_simplify_design.py
+        --solver $<TARGET_FILE:PBCSim-stats>)
+    add_test(NAME output_contract
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_output.py
+        --solver $<TARGET_FILE:PBCSim> --stats-solver $<TARGET_FILE:PBCSim-stats>
+        --default-heuristic ${PBCSIM_DEFAULT_HEURISTIC})
+    add_test(NAME examples_exact_mc
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_examples.py
+        --solver $<TARGET_FILE:PBCSim>)
     add_test(NAME heuristic_exact_mc
       COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_heuristics.py
-        --solver $<TARGET_FILE:pbmc-bin> ${PBMC_HEURISTIC_TEST_ARGS})
+        --solver $<TARGET_FILE:PBCSim-stats> ${PBMC_HEURISTIC_TEST_ARGS})
     add_test(
       NAME gate_0b_exact_mc
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_0b.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_0e_operator_equality
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_0e.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_1_empty_simplifier
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_1.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_brs_audit
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_2a.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_2b_bicp
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_2b.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
-      NAME gate_2d_cache_bypass
+      NAME cache_disabled_exact_mc
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_2d.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_2e_residual_cache
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_2e.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_3a_cs
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_3a.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_3b_gcd
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_3b.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_3c_cardinality
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_3c.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_3d_sc_committed
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_3d.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_brs_scope
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4a.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_4b_rpr
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4b.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_rpr_opposite
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_rpr_opposite.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_native_conflict
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_native_conflict.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_root_input
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_root_input.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_root_k
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_root_k.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_lp_time
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_lp_time.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
+    )
+    add_test(
+      NAME revision_simplify_pipeline
+      COMMAND ${PYTHON_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_simplify_pipeline.py
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME revision_ablation
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_ablation.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_4c_rsr
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4c.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_4d_rup
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_4d.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_5_lp1_sblp
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp1.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_5_lp2_sclp
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp2.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
     add_test(
       NAME gate_5_lp3_rirlp
       COMMAND ${PYTHON_EXECUTABLE}
               ${CMAKE_CURRENT_SOURCE_DIR}/tests/inprocessing/run_gate_5_lp3.py
-              --solver $<TARGET_FILE:pbmc-bin>
+              --solver $<TARGET_FILE:PBCSim-stats>
     )
   endif()
 endif()

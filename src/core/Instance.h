@@ -45,7 +45,6 @@ public:
 	RootStats root; // parsed before normalization, inference and equality expansion
 
 	void load(std::istream& in);
-	void importVarScore(std::istream& in);
 	void prepareRows();
 	void preprocessRows();
 	void computeVarCoeffScore(double maxCoeffScore, bool alternating = false);
@@ -55,7 +54,6 @@ public:
 	std::vector<PBconstraint> preparedRows;
 	std::unordered_map<int, double> varCoeffScores; // zero-based variable ID to coefficient score
 	std::vector<int> phase; // zero-based variable ID
-	std::vector<double> score; // optional external scores
 	std::unordered_map<rs::Var, bool> inferredAssignment;
 	bool unsat = false;
 	bool inferredUnsat = false;

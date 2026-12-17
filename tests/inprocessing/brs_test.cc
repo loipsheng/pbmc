@@ -110,14 +110,7 @@ public:
 				simp_stats.brs_proposals == 0 && simp_stats.brs_commits == 0;
 	}
 
-	bool legacyProposal(rs::Lit literal) {
-		decide(literal);
-		if (runPropagationWithoutLearnt(true)) return false;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_rows_.size() == 0 && simp_stats.brs_calls == 1 &&
-				simp_stats.brs_proposals == 1 &&
-				simp_stats.brs_removed_rows == 0 && simp_stats.brs_commits == 0;
-	}
+
 
 	bool brsCannotBeAblated(rs::Lit literal) {
 		return singleCommitAndRollback(literal);
@@ -239,9 +232,9 @@ constexpr const char* kEquality =
 		"* #variable= 2 #constraint= 1\n"
 		"+1 x1 +1 x2 = 1 ;\n";
 
-GPMC::Configuration config(GPMC::CacheMode cache) {
+GPMC::Configuration config(uint64_t cache) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = cache;
+	result.cm.cacheMaxCells = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -257,7 +250,7 @@ GPMC::Configuration config(GPMC::CacheMode cache) {
 
 int main() {
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.singleCommitAndRollback(1) ||
@@ -265,64 +258,56 @@ int main() {
 			return 1;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kNegative) || !counter.singleCommitAndRollback(-1))
 			return 2;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kEquality) || !counter.equalityReasonAndRollback())
 			return 3;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kOpen) || !counter.unchanged(1)) return 4;
 	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		BrsCounter counter(options);
-		counter.init();
-		if (!counter.prepare(kPositive) || !counter.legacyProposal(1)) return 5;
-	}
-	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.brsCannotBeAblated(1)) return 6;
 	}
-	for (GPMC::CacheMode cache : {GPMC::CacheMode::BYPASS,
-			GPMC::CacheMode::RESIDUAL, GPMC::CacheMode::LEGACY}) {
+	for (uint64_t cache : {0, 20}) {
 		GPMC::Configuration options = config(cache);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive)) return 7;
-		if (cache == GPMC::CacheMode::LEGACY) {
-			if (!counter.legacyProposal(1)) return 7;
-		} else if (!counter.singleCommitAndRollback(1)) return 7;
+		if (!counter.singleCommitAndRollback(1)) return 7;
 		if (!counter.sharedChecks()) return 7;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kEquality) || !counter.equalityReasonAndRollback() ||
 				!counter.sharedChecks()) return 8;
 	}
 	for (bool stronger : {false, true}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(stronger ? kPositive : kOpen) ||
 				!counter.overlayIsNotMother(stronger)) return 9;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
@@ -331,7 +316,7 @@ int main() {
 				!counter.implicationStartsNewCheck()) return 10;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		BrsCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kOpen) || !counter.siblingStartsNewCheck()) return 11;
@@ -339,17 +324,17 @@ int main() {
 	const std::string disjoint = "* #variable= 5 #constraint= 2\n"
 			"+1 x1 +1 x2 >= 1 ;\n+1 x3 +1 x4 >= 1 ;\n";
 	{
-		auto options = config(GPMC::CacheMode::RESIDUAL);
+		auto options = config(20);
 		BrsCounter counter(options); counter.init();
 		if (!counter.prepare(disjoint) || !counter.incrementalChecks()) return 12;
 	}
 	{
-		auto options = config(GPMC::CacheMode::RESIDUAL);
+		auto options = config(20);
 		BrsCounter counter(options); counter.init();
 		if (!counter.prepare(kOpen) || !counter.rewriteWakesCheck()) return 13;
 	}
 	{
-		auto options = config(GPMC::CacheMode::RESIDUAL);
+		auto options = config(20);
 		BrsCounter counter(options); counter.init();
 		if (!counter.prepare(disjoint) || !counter.pendingSatisfiedRows()) return 14;
 	}

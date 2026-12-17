@@ -29,7 +29,7 @@ enum class SimpStatus : std::uint8_t {
 	IMPLIED,
 	ROW_CHANGED,
 	ROW_REMOVED,
-	CONFLICT, // exact component-local UNSAT proof under the real trail, not a probe
+	CONFLICT, // component-local infeasibility under the real trail, not a probe
 };
 
 struct SimpResult {
@@ -60,6 +60,7 @@ struct SimpUndo {
 class SimpRows {
 	std::unordered_map<RowVersionID, SimpRow> rows_;
 	std::vector<SimpUndo> undo_;
+	std::vector<RowVersionID> touched_;
 	std::uint64_t next_revision_ = 1;
 	std::uint64_t next_transaction_ = 1;
 	std::uint64_t changes_ = 0;
@@ -87,6 +88,8 @@ public:
 	std::uint64_t nextTransaction() const { return next_transaction_; }
 	std::uint64_t changes() const { return changes_; }
 	std::uint64_t undos() const { return undos_; }
+	const std::vector<RowVersionID>& touched() const { return touched_; }
+	void acknowledgeTouches() { touched_.clear(); }
 };
 
 struct SimpStats {
@@ -97,6 +100,7 @@ struct SimpStats {
 	std::uint64_t norm_wakes = 0;
 	std::uint64_t norm_occurrences = 0;
 	std::uint64_t brs_calls = 0;
+	std::uint64_t brs_implied = 0, brs_conflicts = 0;
 	std::uint64_t brs_rows = 0;
 	std::uint64_t brs_open = 0;
 	std::uint64_t brs_satisfied = 0;
@@ -124,26 +128,20 @@ struct SimpStats {
 	std::uint64_t sblp_targets = 0;
 	std::uint64_t sblp_mip_calls = 0;
 	std::uint64_t sblp_candidates = 0;
-	std::uint64_t sblp_exact_checks = 0;
-	std::uint64_t sblp_exact_passed = 0;
-	std::uint64_t sblp_exact_rejected = 0;
 	std::uint64_t sblp_numeric_rejected = 0;
 	std::uint64_t sblp_unknown = 0;
 	std::uint64_t sblp_implied = 0;
+	std::uint64_t sblp_conflicts = 0;
 	std::uint64_t sblp_work = 0;
 	double sblp_seconds = 0.0;
 	double sblp_glpk_seconds = 0.0;
-	double sblp_check_seconds = 0.0;
-	double sblp_check_solve_seconds = 0.0;
 	std::uint64_t sclp_calls = 0;
+	std::uint64_t sclp_conflicts = 0;
 	std::uint64_t sclp_rows = 0;
 	std::uint64_t sclp_terms = 0;
 	std::uint64_t sclp_targets = 0;
 	std::uint64_t sclp_mip_calls = 0;
 	std::uint64_t sclp_candidates = 0;
-	std::uint64_t sclp_exact_checks = 0;
-	std::uint64_t sclp_exact_passed = 0;
-	std::uint64_t sclp_exact_rejected = 0;
 	std::uint64_t sclp_numeric_rejected = 0;
 	std::uint64_t sclp_unknown = 0;
 	std::uint64_t sclp_coefficients = 0;
@@ -153,27 +151,21 @@ struct SimpStats {
 	std::uint64_t sclp_work = 0;
 	double sclp_seconds = 0.0;
 	double sclp_glpk_seconds = 0.0;
-	double sclp_check_seconds = 0.0;
-	double sclp_check_solve_seconds = 0.0;
 	std::uint64_t rirlp_calls = 0;
 	std::uint64_t rirlp_rows = 0;
 	std::uint64_t rirlp_equality_rows = 0;
 	std::uint64_t rirlp_targets = 0;
 	std::uint64_t rirlp_mip_calls = 0;
 	std::uint64_t rirlp_candidates = 0;
-	std::uint64_t rirlp_exact_checks = 0;
-	std::uint64_t rirlp_exact_passed = 0;
-	std::uint64_t rirlp_exact_rejected = 0;
 	std::uint64_t rirlp_numeric_rejected = 0;
 	std::uint64_t rirlp_unknown = 0;
 	std::uint64_t rirlp_revalidations = 0;
 	std::uint64_t rirlp_removed_rows = 0;
 	std::uint64_t rirlp_commits = 0;
+	std::uint64_t rirlp_conflicts = 0;
 	std::uint64_t rirlp_work = 0;
 	double rirlp_seconds = 0.0;
 	double rirlp_glpk_seconds = 0.0;
-	double rirlp_check_seconds = 0.0;
-	double rirlp_check_solve_seconds = 0.0;
 	std::uint64_t cs_calls = 0;
 	std::uint64_t cs_rows = 0;
 	std::uint64_t cs_skipped = 0;
@@ -226,6 +218,7 @@ struct SimpStats {
 	std::uint64_t rsr_commits = 0;
 	std::uint64_t rsr_work = 0;
 	std::uint64_t rup_calls = 0;
+	std::uint64_t rup_variables = 0;
 	std::uint64_t rup_rows = 0;
 	std::uint64_t rup_equality_rows = 0;
 	std::uint64_t rup_targets = 0;
@@ -258,15 +251,13 @@ struct SimpNode {
 struct SimpDirty {
 	enum : unsigned { CS = 1, GCD = 2, CARD = 4, ALL = 7 };
 	struct Row {
-		std::uint64_t revision = 0;
 		unsigned pending = 0; // attached input already passed postProcess()
 		bool brs_pending = true; // satisfaction needs its own first check
 		bool brs_satisfied = false;
 	};
 	std::vector<Row> rows; // frozen ComponentManager ClID, not solver CRef
 	std::vector<int> trail;
-	std::uint64_t undos = 0;
-	void clear() { rows.clear(); trail.clear(); undos = 0; }
+	void clear() { rows.clear(); trail.clear(); }
 };
 
 // SC remembers completed target sweeps, not an O(rows^2) table of row pairs.
@@ -297,6 +288,8 @@ public:
 	static void auditPropagation(PBcounter& counter);
 
 private:
+	static std::vector<const RowInfo*> scopedRows(PBcounter& counter);
+	static PBconstraint baseResidual(PBcounter& counter, const RowInfo& row);
 	static void syncDirty(PBcounter& counter);
 	static bool needs(PBcounter& counter, const RowInfo& row, unsigned stage);
 	static void done(PBcounter& counter, const RowInfo& row, unsigned stage);

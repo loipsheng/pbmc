@@ -38,13 +38,9 @@ public:
 		decide(assignment);
 		if (runPropagationWithoutLearnt(true)) return false;
 		const std::vector<rs::Lit> trail_before = trail;
-		const bool legacy = cmpmgr.cache().legacy();
+
 		const GPMC::SimpStatus status = simplifyNode().status;
-		if (legacy) {
-			return status == GPMC::SimpStatus::UNCHANGED && simp_rows_.size() == 0 &&
-					simp_stats.gcd_calls == 1 && simp_stats.gcd_rows == 1 &&
-					simp_stats.gcd_changed_rows == 1 && simp_stats.gcd_commits == 0;
-		}
+
 		if (status != GPMC::SimpStatus::ROW_CHANGED || trail != trail_before ||
 				Reason != reasons_before || ca.at != allocator_before)
 			return false;
@@ -154,9 +150,9 @@ public:
 };
 
 GPMC::Configuration gcdConfig(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
+		uint64_t mode = 20) {
 	GPMC::Configuration config;
-	config.cm.cacheMode = mode;
+	config.cm.cacheMaxCells = mode;
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -174,7 +170,7 @@ int main() {
 			"* #variable= 5 #constraint= 1\n"
 			"+4 x1 +2 x2 +2 x3 +2 x4 +1 x5 >= 5 ;\n";
 	{
-		GPMC::Configuration config = gcdConfig(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration config = gcdConfig(0);
 		GCDTestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(simple) ||
@@ -220,7 +216,7 @@ int main() {
 		if (!counter.prepare(formula) || !counter.reasonPinned()) return 5;
 	}
 	{
-		GPMC::Configuration config = gcdConfig(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration config = gcdConfig(20);
 		GCDTestCounter counter(config);
 		counter.init();
 		const std::string formula =
@@ -228,13 +224,7 @@ int main() {
 				"+8 x1 +4 x2 +2 x3 +3 x4 >= 9 ;\n";
 		if (!counter.prepare(formula) || !counter.sequence()) return 6;
 	}
-	{
-		GPMC::Configuration config = gcdConfig(GPMC::CacheMode::LEGACY);
-		GCDTestCounter counter(config);
-		counter.init();
-		if (!counter.prepare(simple) ||
-				!counter.division(-5, 3, {2, 1, 1, 1})) return 7;
-	}
+
 	{
 		GPMC::Configuration config = gcdConfig();
 		config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);

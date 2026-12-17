@@ -40,14 +40,9 @@ public:
 		const std::vector<rs::Lit> trail_before = trail;
 		const std::vector<rs::CRef> reasons_before = Reason;
 		const uint32_t allocator_before = ca.at;
-		const bool legacy = cmpmgr.cache().legacy();
+
 		const GPMC::SimpStatus status = simplifyNode().status;
-		if (legacy) {
-			return status == GPMC::SimpStatus::UNCHANGED && simp_rows_.size() == 0 &&
-					simp_stats.cs_calls == 1 && simp_stats.cs_rows == 1 &&
-					simp_stats.cs_changed_rows == 1 &&
-					simp_stats.cs_coefficients == 1 && simp_stats.cs_commits == 0;
-		}
+
 		if (status != GPMC::SimpStatus::ROW_CHANGED) return false;
 		if (trail != trail_before || Reason != reasons_before || ca.at != allocator_before)
 			return false;
@@ -128,9 +123,9 @@ public:
 };
 
 GPMC::Configuration csConfig(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
+		uint64_t mode = 20) {
 	GPMC::Configuration config;
-	config.cm.cacheMode = mode;
+	config.cm.cacheMaxCells = mode;
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -145,7 +140,7 @@ GPMC::Configuration csConfig(
 
 int main() {
 	{
-		GPMC::Configuration config = csConfig(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration config = csConfig(0);
 		CSTestCounter counter(config);
 		counter.init();
 		const std::string formula =
@@ -190,15 +185,7 @@ int main() {
 				"+6 x1 +5 x2 +4 x3 +1 x4 >= 10 ;\n";
 		if (!counter.prepare(formula) || !counter.reasonPinned()) return 5;
 	}
-	{
-		GPMC::Configuration config = csConfig(GPMC::CacheMode::LEGACY);
-		CSTestCounter counter(config);
-		counter.init();
-		const std::string formula =
-				"* #variable= 3 #constraint= 1\n"
-				"+5 x1 +3 x2 +2 x3 >= 5 ;\n";
-		if (!counter.prepare(formula) || !counter.residualSaturation(3)) return 6;
-	}
+
 	{
 		GPMC::Configuration config = csConfig();
 		config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);

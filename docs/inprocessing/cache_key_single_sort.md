@@ -1,5 +1,7 @@
 # PBMC Component Cache 单次记录排序
 
+> 当前接口更新（2026-12-16）：已删除 `-cs`、`-simp-cache`、旧缓存及模式切换。本文的旧参数和测量仅作为历史记录；当前只有残余内容缓存，`-cache-max-cells=0` 关闭，默认20。参见[项目 README](../../README.md)。
+
 后续实现更新见 [EDPLLSim/PBMC 逐项复核](cache_edpllsim_followup_20261215_CN.md)：该轮新增数值模板 ID 排序、同 LHS 最大 gap 合并、residual gap 饱和及可选 N*M 准入。本文下述实现与测量保留为当时版本记录。
 
 审查及实现日期：2026-12-14。
@@ -50,7 +52,7 @@ PBMC 的 `RowTemplatePool::find()` 对 LHS 模板完整字节判等，模板不�
 
 ```bash
 python3 scripts/compare_cache_keys.py \
-  --solver build/pbmc --out /tmp/cache-profile.csv --repeats 5 \
+  --solver build/PBCSim-stats --out /tmp/cache-profile.csv --repeats 5 \
   --solver-option=-ablation=1:2:3:4:5:6:7:8:9:10:11:12 \
   --solver-option=-vs=0 \
   benchmarks/opb/graph/random-gnm-graph-37.mtx.opb

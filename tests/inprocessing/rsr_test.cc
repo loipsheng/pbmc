@@ -97,12 +97,7 @@ public:
 				simp_rows_.find(rows_[1].version) == nullptr;
 	}
 
-	bool legacyProposal() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rsr_calls == 1 && simp_stats.rsr_proposals == 1 &&
-				simp_stats.rsr_revalidations == 0 &&
-				simp_stats.rsr_commits == 0 && simp_rows_.size() == 0;
-	}
+
 
 	bool ablationSkipsRsr() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -162,9 +157,9 @@ constexpr const char* kBridge =
 		"+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
 		"+1 x4 +1 x5 >= 1 ;\n";
 
-GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rsr = false) {
+GPMC::Configuration config(uint64_t cache, bool disable_rsr = false) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = cache;
+	result.cm.cacheMaxCells = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -180,7 +175,7 @@ GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rsr = false) {
 
 int main() {
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RsrCounter counter(options);
 		counter.init();
 		std::ostringstream formula;
@@ -191,49 +186,44 @@ int main() {
 	}
 	for (const char* formula : {
 			kPositive, kNegative, kCoefficients, kLessEqual, kDifferentRhs}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.removesSecond()) return 1;
 	}
 	for (const char* formula : {kCounterexample, kPolarityCounterexample}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.noFalseDelete()) return 2;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kEquality) || !counter.equalityDirection()) return 3;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kLiveReason) || !counter.liveReasonRollback()) return 4;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.overlayHelperBlocked()) return 5;
 	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		RsrCounter counter(options);
-		counter.init();
-		if (!counter.prepare(kPositive) || !counter.legacyProposal()) return 6;
-	}
-	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS, true);
+		GPMC::Configuration options = config(0, true);
 		RsrCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.ablationSkipsRsr()) return 7;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RsrCounter connected(options);
 		connected.init();
 		if (!connected.prepare(kBridge) || connected.split() != 1) return 8;

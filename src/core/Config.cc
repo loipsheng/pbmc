@@ -14,30 +14,21 @@ using namespace GPMC;
 // Options:
 
 // static const char* omain = "GPMC -- MAIN";
-static const char* omain = "PBMC -- MAIN";
+static const char* omain = "PBCSim -- MAIN";
 static IntOption		opt_mode		(omain, "mode", "Compatibility option (0 = exact MC).", 0, IntRange(0, 3));
-static IntOption		opt_vs			(omain, "vs", "Variable Selection Heuristics", 1, IntRange(0,1));
-static StringOption opt_vcis(omain, "vcis", "TD coefficient score: auto, on, off, gap, gap-tight, gap-p, gap-tight-p", "auto");
-static IntOption opt_vcis_pool(omain, "vcis-pool-size", "Dynamic VCIS P pool size, including immediate choice", 16, IntRange(1, INT32_MAX));
-static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, dom, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", "legacy");
+static IntOption opt_vs(omain, "vs", "Compatibility: score ranking policy (0 or 1)", 1, IntRange(0,1));
+static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", patohAvailable() ? "dhp-p" : "vcis");
 static IntOption opt_heuristic_seed(omain, "heuristic-seed", "Branch heuristic random seed", 1, IntRange(0, INT32_MAX));
-static BoolOption opt_heuristic_pool(omain, "heuristic-pool", "Reuse candidates in P heuristics; off uses the corresponding non-P strategy", true);
-static StringOption opt_heuristic_fallback(omain, "heuristic-fallback", "Branch heuristic fallback: legacy or dom", "legacy");
-static IntOption		opt_cachesize	(omain, "cs", "Maximum component cache size (MB) (not strict)", 4000, IntRange(1, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static StringOption opt_ablation (omain, "ablation", "Disabled IDs separated by ':' (1=BICP, 2=SB-LP, 3=CS+GCD, 4=Cardinality, 5=SC, 6=SC-LP, 7=RPR, 8=RSR, 9=RUP, 10=RIR-LP)", "");
-static StringOption	opt_simpcache	(omain, "simp-cache", "Component cache: auto/residual (default), legacy or bypass; BRS is always enabled", "auto");
 static BoolOption opt_cache_key_single_sort(omain, "cache-key-single-sort", "Skip the redundant residual record sort before template encoding", true);
 static BoolOption opt_cache_key_profile(omain, "cache-key-profile", "Measure residual cache key construction time", false);
-static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=unlimited)", 0, IntRange(0, INT32_MAX));
-static IntOption opt_cache_max_age(omain, "cache-max-age-inserts", "Lazy entry eviction after this many subsequent cache insertions (0=off)", 51200, IntRange(0, INT32_MAX));
-static DoubleOption	opt_coef		(omain, "coef", "TDscore coefficient", 100, DoubleRange(0, true, 10000000, true));
-static StringOption	opt_varscore	(omain, "varscore", "Input file for giving scores of variables", "NULL");
+static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=cache off)", defaultCacheMaxCells, IntRange(0, INT32_MAX));
+static IntOption opt_cache_max_age(omain, "cache-max-age-inserts", "Lazy insertion age; at 20*age entries retain about one quarter (0=both off)", 51200, IntRange(0, INT32_MAX));
 
 // static const char* otd = "GPMC -- Tree Decomposition";
-static const char* otd = "PBMC -- Tree Decomposition";
-static BoolOption		opt_td			(otd, "td", "Tree Decomposition", true);
+static const char* otd = "PBCSim -- Tree Decomposition";
 static BoolOption		opt_alwtd		(otd, "alwtd", "Tree Decomposition (definitely, without any conditions)", false);
 static IntOption		opt_td_varlim	(otd, "tdvarlim", "Limit on #Vars in Tree Decomposition", 150000, IntRange(0, INT32_MAX));
 static DoubleOption	opt_td_dlim	(otd, "tddenlim", "Limit on density of graph in Tree Decomposition", 0.10, DoubleRange(0, true, 1, true));
@@ -82,57 +73,29 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 	return result;
 }
 
-static CacheMode parseCacheMode(const char* value) {
-	const std::string mode = value == nullptr ? "" : value;
-	if (mode == "auto") return CacheMode::RESIDUAL;
-	if (mode == "legacy") return CacheMode::LEGACY;
-	if (mode == "bypass") return CacheMode::BYPASS;
-	if (mode == "residual") return CacheMode::RESIDUAL;
-	throw std::invalid_argument("unknown -simp-cache mode: " + mode);
-}
-
 Configuration::Configuration() {
 	if (opt_mode != 0)
-		throw std::invalid_argument("PBMC only supports exact MC (-mode=0)");
-	cntr.coef_tdscore = opt_coef;
+		throw std::invalid_argument("PBCSim only supports exact MC (-mode=0)");
 	cntr.backjump = opt_bj;
 	cntr.bj_threshold = opt_bj_thd;
 	cntr.ablation = parseAblation(opt_ablation);
 	cntr.td_outfile = opt_tdout;
-	cntr.doTD = opt_td || opt_alwtd;
 	cntr.alwTD = opt_alwtd;
-	const std::string vcis = static_cast<const char*>(opt_vcis);
-	for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight, DynamicVCISMode::GapP, DynamicVCISMode::GapTightP})
-		if (vcis == dynamicVCISName(mode)) cntr.dynamicVCIS = mode;
-	if (vcis != "auto" && vcis != "on" && vcis != "off" && cntr.dynamicVCIS == DynamicVCISMode::Off)
-		throw std::invalid_argument("-vcis must be auto, on, off, gap, gap-tight, gap-p, or gap-tight-p");
-	if (vcis == "on" && !cntr.doTD)
-		throw std::invalid_argument("-vcis=on requires -td; standalone VCIS is not supported");
-	cntr.useVCIS = cntr.doTD && vcis != "off" && cntr.dynamicVCIS == DynamicVCISMode::Off;
-	cntr.useCoeffPhase = vcis != "off";
-	cntr.vs_infile = opt_varscore;
-
-
-	cm.varSelectionHueristics = opt_vs;
 	cm.heuristic = parseBranchHeuristic(static_cast<const char*>(opt_heuristic));
-	cm.heuristicPool = opt_heuristic_pool;
-	cm.dynamicVCIS = cntr.dynamicVCIS;
-	cm.vcisPoolSize = opt_vcis_pool;
-	cm.vcisScale = cntr.coef_tdscore;
-	if (cm.dynamicVCIS != DynamicVCISMode::Off &&
-			(cm.heuristic != BranchHeuristic::Legacy || !cntr.doTD || opt_vs != 1 ||
-			 cntr.vs_infile != "NULL"))
-		throw std::invalid_argument("dynamic -vcis requires -heuristic=legacy, -td, -vs=1, and no external varscore");
+	cm.dynamicVCIS = cntr.dynamicVCIS = dynamicVCISMode(cm.heuristic);
+	cntr.useVCIS = cm.heuristic == BranchHeuristic::VCIS;
+	cntr.doTD = cm.heuristic == BranchHeuristic::TD || cntr.useVCIS ||
+			cntr.dynamicVCIS != DynamicVCISMode::Off;
+	cntr.useCoeffPhase = cm.heuristic != BranchHeuristic::TD;
+	if (cntr.alwTD && !cntr.doTD)
+		throw std::invalid_argument("-alwtd requires a TD-based -heuristic");
+	cm.varSelectionHueristics = opt_vs;
+	if (cm.dynamicVCIS != DynamicVCISMode::Off && opt_vs != 1)
+		throw std::invalid_argument("dynamic VCIS requires -vs=1");
 	cm.heuristicSeed = opt_heuristic_seed;
-	const std::string heuristic_fallback = static_cast<const char*>(opt_heuristic_fallback);
-	if (heuristic_fallback != "legacy" && heuristic_fallback != "dom")
-		throw std::invalid_argument("-heuristic-fallback must be legacy or dom");
-	cm.heuristicFallbackDom = heuristic_fallback == "dom";
 	if (requiresPatoh(cm.heuristic) && !patohAvailable())
 		throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(cm.heuristic) +
 				" requires PBMC_USE_PATOH=ON");
-	cm.cachesize = opt_cachesize;
-	cm.cacheMode = parseCacheMode(opt_simpcache);
 	cm.cacheKeySingleSort = opt_cache_key_single_sort;
 	cm.cacheKeyProfile = opt_cache_key_profile;
 	cm.cacheMaxCells = opt_cache_max_cells;
@@ -144,7 +107,7 @@ Configuration::Configuration() {
 	td.timelim = opt_td_to;
 }
 
-std::string GPMC::disabledSimplificationNames(const ConfigCounter& config) {
+std::string GPMC::simplificationNames(const ConfigCounter& config, bool enabled) {
     const std::pair<SimpRule, const char*> rules[] = {
         {SimpRule::BICP, "BICP"}, {SimpRule::SBLP, "SB-LP"},
         {SimpRule::CSGCD, "CS+GCD"}, {SimpRule::CARD, "Cardinality"},
@@ -152,9 +115,9 @@ std::string GPMC::disabledSimplificationNames(const ConfigCounter& config) {
         {SimpRule::RPR, "RPR"}, {SimpRule::RSR, "RSR"},
         {SimpRule::RUP, "RUP"}, {SimpRule::RIRLP, "RIR-LP"}
     };
-    std::string result;
+    std::string result = enabled ? "fixed BRS" : "";
     for(const auto& rule : rules) {
-        if(!config.disabled(rule.first)) continue;
+        if(config.disabled(rule.first) == enabled) continue;
         if(!result.empty()) result += ", ";
         result += rule.second;
     }

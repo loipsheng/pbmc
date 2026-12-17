@@ -66,17 +66,7 @@ public:
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
-	bool legacyProposal(rs::Lit literal) {
-		const rs::CRef cref = solverRef(rows_.front().version);
-		const uint32_t allocator_before = ca.at;
-		const std::vector<rs::CRef> reasons_before = Reason;
-		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_rows_.size() == 0 && solverRef(rows_.front().version) == cref &&
-				ca.at == allocator_before && Reason == reasons_before &&
-				simp_stats.sc_proposals == 1 && simp_stats.sc_coefficients == 1 &&
-				simp_stats.sc_revalidations == 0 && simp_stats.sc_commits == 0 &&
-				literal != 0;
-	}
+
 
 	bool unchanged(bool expect_pair = true) {
 		const uint32_t allocator_before = ca.at;
@@ -154,7 +144,7 @@ public:
 		if (inactive)
 			return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 					simp_stats.sc_commits == 0;
-		return commit(1, 3, false) && simp_stats.sc_pairs == 1 &&
+		return commit(1, 3, false) && simp_stats.sc_pairs == 113 &&
 				simp_stats.sc_occurrences > 0 && simp_stats.sc_candidates > 8;
 	}
 
@@ -194,7 +184,6 @@ public:
 
 	bool pendingTargets() {
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
 				simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
 		const auto* first = simp_rows_.find(rows_[0].version);
 		const auto* second = simp_rows_.find(rows_[2].version);
@@ -220,9 +209,9 @@ public:
 };
 
 GPMC::Configuration scConfig(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL) {
+		uint64_t mode = 20) {
 	GPMC::Configuration config;
-	config.cm.cacheMode = mode;
+	config.cm.cacheMaxCells = mode;
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	config.cntr.ablation.insert(GPMC::SimpRule::CARD);
@@ -241,7 +230,7 @@ int main() {
 			"+8 x1 +3 x2 +2 x3 >= 5 ;\n"
 			"+1 x2 +1 x3 >= 1 ;\n";
 	{
-		GPMC::Configuration config = scConfig(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration config = scConfig(0);
 		SCTestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(positive) || !counter.commit(1, 3)) return 1;
@@ -337,12 +326,7 @@ int main() {
 				"+1 x3 +1 x4 >= 1 ;\n";
 		if (!counter.prepare(formula) || !counter.reasonAndRollback()) return 10;
 	}
-	{
-		GPMC::Configuration config = scConfig(GPMC::CacheMode::LEGACY);
-		SCTestCounter counter(config);
-		counter.init();
-		if (!counter.prepare(positive) || !counter.legacyProposal(1)) return 11;
-	}
+
 	{
 		GPMC::Configuration config = scConfig();
 		config.cntr.ablation.insert(GPMC::SimpRule::SC);

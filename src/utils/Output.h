@@ -3,8 +3,8 @@
 
 namespace GPMC {
 // Shared with TD helpers which do not own a counter configuration.
-inline int outputVerbosity = 1;
-inline bool detailedOutput() { return outputVerbosity >= 2; }
+inline bool diagnosticOutput = false;
+inline bool detailedOutput() { return diagnosticOutput; }
 }
 
 #endif

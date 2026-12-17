@@ -41,4 +41,4 @@ RUP 每次证明都创建局部 `ProofSolver`。其基类构造时分配约束 a
 
 原始数据：[修复后完整报告](benchmark-20261203-residual-fixed/report.json)、[CSV 汇总](benchmark-20261203-residual-fixed/summary.csv)、[清单及配置](benchmark-20261203-residual-fixed/manifest.json)。可执行程序 SHA256 为 `a55c2fb9d6b5c5a426c581a2096d35b964fcb8e21d633727e1f8d140330e7512`；修复前报告记录了旧程序哈希，历史实验数据保留原样。
 
-下一轮可以使用修复后的同一个程序，设置更长时限，成对比较 `--profile plain` 和 `--profile residual`。当前证据支持资源泄漏已在 RUP 临时证明路径上修复；启发式默认值继续保留 Legacy。
+下一轮可以使用修复后的同一个程序，设置更长时限，成对比较 `--profile plain` 和 `--profile simplified`。当前证据支持资源泄漏已在 RUP 临时证明路径上修复；启发式默认值继续保留 Legacy。

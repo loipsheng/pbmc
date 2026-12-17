@@ -23,11 +23,11 @@ def digest(path):
     return value.hexdigest()
 
 
-def run(solver, instance, rule, timeout, cache="residual"):
+def run(solver, instance, rule, timeout, max_cells=512):
     identifier = RULES[rule]
     disabled = [] if identifier is None else [i for i in range(1, 11) if i != identifier]
-    command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0",
-               f"-simp-cache={cache}", "-ablation=" + ":".join(map(str, disabled)),
+    command = [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0",
+               f"-cache-max-cells={max_cells}", "-ablation=" + ":".join(map(str, disabled)),
                str(instance)]
     result = {"rule": rule, "command": command}
     start = time.perf_counter()
@@ -64,15 +64,15 @@ def check_counts(runs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("instances", nargs="+", type=Path)
-    parser.add_argument("--solver", type=Path, required=True)
+    parser.add_argument("--solver", type=Path, required=True, help="Use build/PBCSim-stats for detailed statistics.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=5.0)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--rules", nargs="+", choices=tuple(RULES)[:-1],
                         default=["sblp", "sclp", "rirlp"])
-    parser.add_argument("--cache", choices=("legacy", "bypass", "residual"), default="residual")
+    parser.add_argument("--cache-max-cells", type=int, default=512)
     args = parser.parse_args()
-    if args.repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
+    if args.repeat < 1 or not math.isfinite(args.timeout) or args.timeout <= 0 or not 0 <= args.cache_max_cells <= 2147483647:
         parser.error("repeat and finite timeout must be positive")
     solver = args.solver.resolve(strict=True)
     instances = [path.resolve(strict=True) for path in args.instances]
@@ -83,7 +83,7 @@ def main():
     if args.output.resolve() in [solver, *instances] or args.output.exists() or args.output.is_symlink():
         parser.error("output must be a new report path, not an input or solver")
     report = {"solver": str(solver), "solver_sha256": digest(solver),
-              "timeout": args.timeout, "repeat": args.repeat, "cache": args.cache, "instances": []}
+              "timeout": args.timeout, "repeat": args.repeat, "cache_max_cells": args.cache_max_cells, "instances": []}
     failed = False
     for instance in instances:
         sample = {"path": str(instance), "sha256": digest(instance),
@@ -93,7 +93,7 @@ def main():
             if repetition % 2:
                 jobs.reverse()  # alternate first/second profile, never run paired jobs concurrently
             for rule in jobs:
-                result = run(solver, instance, rule, args.timeout, args.cache)
+                result = run(solver, instance, rule, args.timeout, args.cache_max_cells)
                 result["repetition"] = repetition
                 sample["runs"].append(result)
                 failed |= result["status"] == "error"

@@ -27,14 +27,13 @@ public:
 		copyPBInsPhase();
 		if (!addRows()) return false;
 		import();
-		cmpmgr.init(nVars(), constraints, ca, rows_);
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
 		validateRows(true);
 		return true;
 	}
 
 	bool nativeReasonAndGC() {
-		// Legacy BRS observes satisfaction without publishing row removals.
-		if (!cmpmgr.cache().legacy()) return false;
+		// BRS publishes row removal while native propagation reasons survive GC.
 		if (rows_.size() != 1) return false;
 		decide(-1);
 		if (runPropagationWithoutLearnt(true)) return false;
@@ -45,7 +44,7 @@ public:
 		const rs::ID reason_id = ca[reason2].id;
 		const size_t trail_size = trail.size();
 
-		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED) return false;
 		if (trail.size() != trail_size || Reason[2] != reason2 || Reason[3] != reason3)
 			return false;
 		if (simp_stats.brs_calls != 1 || simp_stats.brs_rows != 1 ||
@@ -138,7 +137,7 @@ constexpr const char* kCleanupFormula =
 int main() {
 	{
 		GPMC::Configuration config;
-		config.cm.cacheMode = GPMC::CacheMode::LEGACY;
+		config.cm.cacheMaxCells = 20;
 		config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 		config.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);
@@ -207,7 +206,7 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+		config.cm.cacheMaxCells = 20;
 		for (int id = 1; id <= 10; ++id)
 			config.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
 		BrsAuditCounter counter(config);
@@ -219,7 +218,7 @@ int main() {
 	}
 	{
 		GPMC::Configuration config;
-		config.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+		config.cm.cacheMaxCells = 20;
 		for (int id = 1; id <= 10; ++id)
 			config.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));
 		BrsAuditCounter counter(config);

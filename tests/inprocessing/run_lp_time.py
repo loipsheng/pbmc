@@ -40,24 +40,16 @@ def check(solver, path, rule, cache, disabled=False):
     for name, identifier in (("SB-LP", 2), ("SC-LP", 6), ("RIR-LP", 10)):
         total = seconds(result.stdout, f"{name} time")
         glpk = seconds(result.stdout, f"{name} GLPK time")
-        exact = seconds(result.stdout, f"{name} exact time")
-        solve = seconds(result.stdout, f"{name} exact solve time")
-        overhead = seconds(result.stdout, f"{name} exact overhead time")
         other = seconds(result.stdout, f"{name} other time")
-        # The existing total is printed to 6 decimals; sub-timers use 9.
-        if exact + 2e-6 < solve or total + 2e-6 < glpk + exact:
-            raise AssertionError(f"{label}: nested timers exceed their parent")
-        if abs(overhead - max(0.0, exact - solve)) > 2e-6:
-            raise AssertionError(f"{label}: incorrect exact-overhead timer")
-        if abs(other - max(0.0, total - glpk - exact)) > 2e-6:
-            raise AssertionError(f"{label}: incorrect other timer")
+        if total + 2e-6 < glpk or abs(other - max(0.0, total - glpk)) > 2e-6:
+            raise AssertionError(f"{label}: invalid GLPK/other timer split")
+        if f"{name} exact checks" in result.stdout or f"{name} exact time" in result.stdout:
+            raise AssertionError(f"{label}: removed secondary PB verification still exposed")
         if disabled or not compiled or identifier != rule:
-            if any((total, glpk, exact, solve, overhead, other)):
+            if any((total, glpk, other)):
                 raise AssertionError(f"{label}: disabled rule accrued time")
-        elif (stat(result.stdout, f"{name} MIP calls", label) == 0 or
-              stat(result.stdout, f"{name} exact checks", label) == 0 or
-              stat(result.stdout, f"{name} exact passed", label) == 0):
-            raise AssertionError(f"{label}: did not exercise GLPK and exact-check paths")
+        elif stat(result.stdout, f"{name} MIP calls", label) == 0:
+            raise AssertionError(f"{label}: GLPK was not exercised")
 
 
 def main():
@@ -74,7 +66,7 @@ def main():
         for rule, formula in formulas.items():
             path = root / f"rule_{rule}.opb"
             path.write_text(formula)
-            for cache in ("legacy", "bypass", "residual"):
+            for cache in (0, 20):
                 check(solver, path, rule, cache)
             check(solver, path, rule, "residual", disabled=True)
     print("LP split CPU timers, disabled paths and exact-MC checks passed")

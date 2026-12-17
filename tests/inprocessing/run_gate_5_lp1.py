@@ -21,14 +21,14 @@ _OFF = "1:2:3:4:5:6:7:8:9:10"
 _SBLP = "1:3:4:5:6:7:8:9:10"
 
 
-def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:
+def run(solver: Path, instance: Path, cache: int, ablation: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -61,7 +61,7 @@ def stat(output: str, name: str, label: str) -> int:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_candidate: bool = True,
 ) -> None:
     expected = count_models(instance)
@@ -77,8 +77,8 @@ def check_case(
     if require_candidate:
         if stat(sblp.stdout, "SB-LP candidates", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: GLPK produced no candidate")
-        if stat(sblp.stdout, "SB-LP exact passed", "SB-LP, SC-LP") == 0:
-            raise AssertionError(f"{instance.name}: exact checker proved no candidate")
+        if stat(sblp.stdout, "SB-LP implied", "SB-LP, SC-LP") == 0:
+            raise AssertionError(f"{instance.name}: GLPK candidate was not committed")
         if stat(sblp.stdout, "SB-LP implied", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: no implication was committed")
 
@@ -135,7 +135,7 @@ def main() -> int:
 
         for filename in ("positive.opb", "negative.opb", "less_equal.opb", "equality.opb", "large_exact.opb"):
             check_case(solver, root / filename)
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(solver, root / "positive.opb", cache=cache)
 
         rng = random.Random(0x51B1)

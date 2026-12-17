@@ -18,12 +18,12 @@ _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "equality groups",
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
@@ -31,7 +31,7 @@ _STABLE_STATS = (
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-verb=2", "-no-td", "-simp-cache=legacy", *options, str(instance)],
+        [str(solver), "-heuristic=legacy", "-cache-max-cells=20", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

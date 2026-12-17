@@ -14,7 +14,8 @@
 namespace GPMC {
 
 enum class BranchHeuristic : std::uint8_t {
-    Legacy, Dom, Random, BC, DHP, Wdeg, DomWdeg, BC_P, DHP_P, DomWdeg_P, SHP
+    Legacy, TD, VCIS, Gap, GapTight, GapP, GapTightP,
+    Random, BC, DHP, Wdeg, DomWdeg, BC_P, DHP_P, DomWdeg_P, SHP
 };
 
 enum class DynamicVCISMode : std::uint8_t { Off, Gap, GapTight, GapP, GapTightP };
@@ -23,9 +24,11 @@ bool dynamicVCISPersistent(DynamicVCISMode mode);
 
 BranchHeuristic parseBranchHeuristic(const std::string& name);
 const char* branchHeuristicName(BranchHeuristic kind);
+bool isScoreHeuristic(BranchHeuristic kind);
+DynamicVCISMode dynamicVCISMode(BranchHeuristic kind);
 bool patohAvailable();
 bool isPersistentHeuristic(BranchHeuristic kind);
-BranchHeuristic nonPersistentHeuristic(BranchHeuristic kind);
+inline constexpr double heuristicScoreScale = 100;
 bool requiresPatoh(BranchHeuristic kind);
 
 struct HeuristicRow {
@@ -78,8 +81,8 @@ bool hasPoolCandidate(const HeuristicView& view, const HeuristicPathState& state
 // TD/frequency/activity vectors align with view.variables. Only P modes persist ranking.
 HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
     const std::vector<double>& frequency, const std::vector<double>& activity,
-    DynamicVCISMode mode, double scale, std::size_t pool_size,
-    const HeuristicPathState& inherited, DynamicVCISStats& stats, bool use_pool = true);
+    DynamicVCISMode mode,
+    const HeuristicPathState& inherited, DynamicVCISStats& stats);
 
 struct HeuristicStats {
     std::uint64_t selections = 0, fallbacks = 0, empty_cuts = 0;
@@ -94,7 +97,7 @@ struct HeuristicStats {
 
 class HeuristicEngine {
 public:
-    void configure(BranchHeuristic kind, std::uint32_t seed, bool use_pool = true);
+    void configure(BranchHeuristic kind, std::uint32_t seed);
     void reset();
     BranchHeuristic kind() const { return kind_; }
     bool needsWeights() const;

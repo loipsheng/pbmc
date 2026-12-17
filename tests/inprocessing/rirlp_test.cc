@@ -65,6 +65,18 @@ public:
 		return !runPropagationWithoutLearnt(true);
 	}
 
+	bool batchRemovals() {
+		const auto reasons = Reason;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simp_stats.rirlp_commits != 2 || Reason != reasons) return false;
+		size_t remaining = 0;
+		for (const auto& info : rows_) {
+			const auto* row = simp_rows_.find(info.version);
+			remaining += row == nullptr || row->active;
+		}
+		return remaining == 1 && simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
+	}
+
 	bool removesTarget() {
 		if (rows_.size() < 5) return false;
 		const RowVersionID target = rows_.front().version;
@@ -76,8 +88,6 @@ public:
 		return removed != nullptr && !removed->active && solverRef(target) == cref &&
 				ca.at == allocator && Reason == reasons &&
 				simp_stats.rirlp_candidates >= 1 &&
-				simp_stats.rirlp_exact_checks >= 1 &&
-				simp_stats.rirlp_exact_passed == 1 &&
 				simp_stats.rirlp_revalidations == 1 &&
 				simp_stats.rirlp_removed_rows == 1 &&
 				simp_stats.rirlp_commits == 1 &&
@@ -86,29 +96,22 @@ public:
 
 	bool targetIsExcluded() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_mip_calls == 2 &&
+				simp_stats.rirlp_mip_calls == 4 &&
 				simp_stats.rirlp_candidates == 0 &&
 				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
 	}
 
-	bool rejectsUnprovedOverlay() {
-		if (rows_.size() != 2) return false;
-		PBconstraint stronger = rows_[1].content;
-		stronger.lits = {1};
-		stronger.coeffs = {1};
-		stronger.rhs = 1;
-		stronger.equals = false;
-		if (!simp_rows_.set(rows_[1], stronger, true, decisionLevel())) return false;
-		const std::vector<rs::CRef> reasons = Reason;
-		const uint32_t allocator = ca.at;
-		const GPMC::SimpResult result = simplifyNode();
-		return result.status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_candidates >= 1 &&
-				simp_stats.rirlp_exact_checks >= 1 &&
-				simp_stats.rirlp_exact_passed == 0 &&
-				simp_stats.rirlp_exact_rejected >= 1 &&
-				simp_stats.rirlp_commits == 0 && Reason == reasons &&
-				ca.at == allocator;
+	bool currentSystemHelpers() {
+		PBconstraint changed = rows_[1].content;
+		changed.lits = rows_[0].content.lits;
+		changed.coeffs = rows_[0].content.coeffs;
+		changed.rhs = rows_[0].content.rhs;
+		if (!simp_rows_.set(rows_[1], changed, true, decisionLevel())) return false;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED) return false;
+		const auto* first = simp_rows_.find(rows_[0].version);
+		const auto* second = simp_rows_.find(rows_[1].version);
+		return first != nullptr && !first->active && second != nullptr && second->active &&
+				simp_stats.rirlp_commits == 1;
 	}
 
 	bool equalityDirection() {
@@ -170,33 +173,40 @@ public:
 		return simp_rows_.find(target) == nullptr && decisionLevel() == 0;
 	}
 
-	bool infeasibleIsUnknown() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_unknown >= 1 &&
-				simp_stats.rirlp_exact_checks == 0 &&
+	bool infeasibleRemainder() {
+		const GPMC::SimpResult result = simplifyNode();
+		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict_rows.size() == rows_.size() - 1 &&
+				std::find(result.conflict_rows.begin(), result.conflict_rows.end(),
+						rows_.front().version) == result.conflict_rows.end() &&
+				simp_stats.rirlp_conflicts == 1 &&
+				simp_stats.rirlp_mip_calls == 1 &&
 				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
+	}
+
+	bool impossibleTarget(bool feasible) {
+		const auto result = simplifyNode();
+		if (feasible) return result.status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.rirlp_conflicts == 0;
+		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict_rows.size() == 2 && simp_stats.rirlp_mip_calls == 2 &&
+				simp_stats.rirlp_conflicts == 1 && simp_stats.rirlp_commits == 0;
 	}
 
 	bool rejectsInexactDouble() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rirlp_numeric_rejected == 1 &&
 				simp_stats.rirlp_mip_calls == 0 && simp_rows_.size() == 0 &&
-				simp_stats.rirlp_glpk_seconds == 0 && simp_stats.rirlp_check_seconds == 0 &&
-				simp_stats.rirlp_check_solve_seconds == 0;
+				simp_stats.rirlp_glpk_seconds == 0;
 	}
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 65 &&
+				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 130 &&
 				simp_rows_.size() == 0 && trail.empty();
 	}
 
-	bool legacyProposal() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_exact_passed == 1 &&
-				simp_stats.rirlp_revalidations == 1 &&
-				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
-	}
+
 
 	bool ablationSkipsRirlp() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -239,17 +249,16 @@ public:
 		}
 		boundFault = 0;
 		return diagnosed && boundError == 1 && trail == before && Reason == reasons &&
-				simp_stats.rirlp_unknown == 0 && simp_stats.rirlp_exact_checks == 0 &&
-				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
+				simp_stats.rirlp_unknown == 0 && simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
 	}
 #endif
 };
 
 GPMC::Configuration config(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
+		uint64_t mode = 20,
 		bool disabled = false) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = mode;
+	result.cm.cacheMaxCells = mode;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::CARD);
@@ -296,8 +305,17 @@ std::string scanFormula() {
 }
 
 int main() {
+	{
+		auto options = config(20);
+		RirlpCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 3\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n") ||
+				!counter.batchRemovals()) return 31;
+	}
 	for (const char* formula : {kFullSearch, kNegative}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.removesTarget()) return 1;
@@ -317,9 +335,9 @@ int main() {
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(
-				"* #variable= 3 #constraint= 2\n"
-				"+1 x1 +1 x2 >= 1 ;\n"
-				"+1 x2 +1 x3 >= 1 ;\n") || !counter.rejectsUnprovedOverlay())
+				"* #variable= 4 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n") || !counter.currentSystemHelpers())
 			return 3;
 	}
 	{
@@ -369,8 +387,17 @@ int main() {
 				"+1 x2 +1 x3 >= 1 ;\n"
 				"+1 x2 +1 ~x3 >= 1 ;\n"
 				"+1 ~x2 +1 x3 >= 1 ;\n"
-				"+1 ~x2 +1 ~x3 >= 1 ;\n") || !counter.infeasibleIsUnknown())
+				"+1 ~x2 +1 ~x3 >= 1 ;\n") || !counter.infeasibleRemainder())
 			return 8;
+	}
+	for (bool feasible : {false, true}) {
+		auto options = config();
+		RirlpCounter counter(options);
+		counter.init();
+		const std::string rhs = feasible ? "1 ;\n" : "2 ;\n";
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= " + rhs + "+1 ~x1 +1 ~x2 +1 ~x3 >= " + rhs) ||
+				!counter.impossibleTarget(feasible)) return 30;
 	}
 	{
 		GPMC::Configuration options = config();
@@ -389,14 +416,9 @@ int main() {
 		counter.init();
 		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 10;
 	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		RirlpCounter counter(options);
-		counter.init();
-		if (!counter.prepare(kFullSearch) || !counter.legacyProposal()) return 11;
-	}
-	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL, true);
+		GPMC::Configuration options = config(20, true);
 		RirlpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kFullSearch) || !counter.ablationSkipsRirlp()) return 12;
@@ -411,9 +433,9 @@ int main() {
 		auto options = config();
 		RirlpCounter counter(options);
 		counter.init();
-		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
-				"+1 x1 +1 x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n") ||
-				!counter.rejectsUnprovedOverlay()) return 14;
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n+1 x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n") ||
+				!counter.currentSystemHelpers()) return 14;
 	}
 	for (bool value : {false, true}) {
 		const std::string literal = value ? "x5" : "~x5";

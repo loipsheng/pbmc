@@ -22,8 +22,8 @@ RPR = "1:2:3:4:5:6:8:9:10"
 
 def run(solver, path, cache, ablation, *options):
     return subprocess.run(
-        [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0",
-         f"-simp-cache={cache}", f"-ablation={ablation}", *options, str(path)],
+        [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0",
+         f"-cache-max-cells={cache}", f"-ablation={ablation}", *options, str(path)],
         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
         timeout=60,
     )
@@ -31,7 +31,7 @@ def run(solver, path, cache, ablation, *options):
 
 def check(solver, path, conflict=None, *options):
     expected = count_models(path)
-    for cache in ("legacy", "bypass", "residual"):
+    for cache in (0, 20):
         for ablation in (OFF, RPR, ""):
             label = f"{path.name}/{cache}/{ablation or 'full'}"
             result = run(solver, path, cache, ablation, *options)
@@ -44,10 +44,10 @@ def check(solver, path, conflict=None, *options):
                     raise AssertionError(f"{label}: RPR conflicts={found}")
                 if stat(result.stdout, "simplification conflict", label) != found:
                     raise AssertionError(f"{label}: conflict dispatcher was not exercised")
-                if conflict and expected > 0 and stat(result.stdout, "decisions", label) == 0:
+                if conflict and expected > 0 and stat(result.stdout, "Select_variable count", label) == 0:
                     raise AssertionError(f"{label}: expected a nonroot conflict")
                 if conflict and path.stem == "root":
-                    if stat(result.stdout, "decisions", label) != 0 or found != 1:
+                    if stat(result.stdout, "Select_variable count", label) != 0 or found != 1:
                         raise AssertionError(f"{label}: root conflict did not close directly")
                     if stat(result.stdout, "Overlay changes", label) != 0:
                         raise AssertionError(f"{label}: root conflict rewrote a premise")
@@ -109,16 +109,16 @@ def main():
             path.write_text(formula)
             check(solver, path, conflict)
 
-        # Use the existing score-file interface to visit the outer gate first.
+        # Give the outer gate higher residual frequency than the inner gate.
         path = root / "nested.opb"
         path.write_text(
-            "* #variable= 10 #constraint= 4\n" +
+            "* #variable= 10 #constraint= 6\n" +
             guarded.replace("+3 ~x1", "+3 ~x10 +3 ~x1") +
             "+1 ~x10 +1 x8 +1 x9 >= 1 ;\n"
+            "+1 ~x10 +1 x8 +1 ~x9 >= 1 ;\n"
+            "+1 ~x10 +1 ~x8 +1 x9 >= 1 ;\n"
         )
-        scores = root / "nested.score"
-        scores.write_text("1 10\n10 1000\n")
-        check(solver, path, True, f"-varscore={scores}")
+        check(solver, path, True)
 
         rng = random.Random(0x4B202612)
         for index in range(32):

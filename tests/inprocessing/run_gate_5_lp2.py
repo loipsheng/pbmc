@@ -21,14 +21,14 @@ _OFF = "1:2:3:4:5:6:7:8:9:10"
 _SCLP = "1:2:3:4:5:7:8:9:10"
 
 
-def run(solver: Path, instance: Path, cache: str, ablation: str) -> subprocess.CompletedProcess:
+def run(solver: Path, instance: Path, cache: int, ablation: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -61,7 +61,7 @@ def stat(output: str, name: str, label: str) -> int:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_commit: bool = True,
 ) -> None:
     expected = count_models(instance)
@@ -76,12 +76,10 @@ def check_case(
         raise AssertionError("enabled SC-LP was not called")
     if stat(sclp.stdout, "SC-LP candidates", "SC-LP") == 0:
         raise AssertionError(f"{instance.name}: GLPK produced no lower bound candidate")
-    if stat(sclp.stdout, "SC-LP exact passed", "SC-LP") == 0:
+    if stat(sclp.stdout, "SC-LP commits", "SC-LP") == 0:
         raise AssertionError(f"{instance.name}: exact checker proved no lower bound")
     commits = stat(sclp.stdout, "SC-LP commits", "SC-LP")
-    if cache == "legacy" and commits != 0:
-        raise AssertionError("legacy SC-LP published an overlay")
-    if cache != "legacy" and require_commit and commits == 0:
+    if require_commit and commits == 0:
         raise AssertionError(f"{cache}: SC-LP did not commit its exact candidate")
     if "SC-LP budgets" in sclp.stdout:
         raise AssertionError("obsolete simplification quota is still reported")
@@ -133,7 +131,7 @@ def main() -> int:
             (root / filename).write_text(formula)
             check_case(solver, root / filename)
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(solver, root / "joint.opb", cache=cache)
 
         before = root / "model_before.opb"

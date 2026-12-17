@@ -35,8 +35,6 @@ public:
 		const GPMC::SimpResult result = simplifyNode();
 		return result.status == GPMC::SimpStatus::IMPLIED &&
 				rs::isTrue(Level, 1) && simp_stats.sblp_candidates >= 1 &&
-				simp_stats.sblp_exact_checks >= 1 &&
-				simp_stats.sblp_exact_passed == 1 &&
 				simp_stats.sblp_implied == 1;
 	}
 
@@ -59,29 +57,31 @@ public:
 		return rootBackbone() && validGroup(groups_[0], rows_);
 	}
 
-	bool rejectsUnprovedOverlay() {
-		if (rows_.size() != 1) return false;
-		PBconstraint changed = rows_[0].content;
-		changed.lits = {1};
-		changed.coeffs = {1};
-		changed.rhs = 1;
-		if (!simp_rows_.set(rows_[0], changed, true, decisionLevel())) return false;
-		const std::vector<rs::Lit> trail_before = trail;
-		const GPMC::SimpResult result = simplifyNode();
-		return result.status == GPMC::SimpStatus::UNCHANGED &&
-				trail == trail_before && simp_stats.sblp_candidates == 1 &&
-				simp_stats.sblp_exact_checks == 1 &&
-				simp_stats.sblp_exact_passed == 0 &&
-				simp_stats.sblp_exact_rejected == 1 &&
-				simp_stats.sblp_implied == 0;
+	bool equivalentOverlay() {
+		PBconstraint changed = rows_.front().content;
+		for (Int& coefficient : changed.coeffs) coefficient *= 2;
+		changed.rhs *= 2;
+		if (!simp_rows_.set(rows_.front(), changed, true, decisionLevel())) return false;
+		const auto before = trail;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				trail == before && simp_stats.sblp_candidates == 0 &&
+				simp_stats.sblp_implied == 0 && simp_stats.sblp_mip_calls > 0;
+	}
+
+	bool infeasibleModel(bool feasible) {
+		const auto result = simplifyNode();
+		if (feasible) return result.status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sblp_conflicts == 0 && simp_stats.sblp_implied == 0;
+		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict_rows.size() == 2 && simp_stats.sblp_conflicts == 1 &&
+				simp_stats.sblp_implied == 0 && simp_rows_.size() == 0;
 	}
 
 	bool rejectsInexactDouble() {
 		const std::vector<rs::Lit> trail_before = trail;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				trail == trail_before && simp_stats.sblp_numeric_rejected == 1 &&
-				simp_stats.sblp_mip_calls == 0 && simp_stats.sblp_glpk_seconds == 0 &&
-				simp_stats.sblp_check_seconds == 0 && simp_stats.sblp_check_solve_seconds == 0;
+				simp_stats.sblp_mip_calls == 0 && simp_stats.sblp_glpk_seconds == 0;
 	}
 
 	bool scanAll() {
@@ -97,19 +97,14 @@ public:
 
 	bool wideProof() { return rootBackbone(); }
 
-	bool repeatProofs(unsigned iterations) {
-		PBconstraint changed = rows_.front().content;
-		changed.lits = {1}; changed.coeffs = {1}; changed.rhs = 1;
-		if (!simp_rows_.find(rows_.front().version))
-			simp_rows_.set(rows_.front(), changed, true, decisionLevel());
-		const auto before = simp_stats.sblp_exact_rejected;
+	bool repeatModels(unsigned iterations) {
+		const auto before = simp_stats.sblp_mip_calls;
 		const auto saved_trail = trail;
 		const auto saved_reasons = Reason;
 		for (unsigned i = 0; i < iterations; ++i)
 			if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_stats.sblp_exact_rejected == before + iterations &&
-				trail == saved_trail && Reason == saved_reasons &&
-				simp_stats.sblp_implied == 0;
+		return simp_stats.sblp_mip_calls >= before + 2 * iterations &&
+				trail == saved_trail && Reason == saved_reasons && simp_stats.sblp_implied == 0;
 	}
 
 	bool ablationSkipsSblp() {
@@ -120,7 +115,7 @@ public:
 
 GPMC::Configuration config(bool disabled = false) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+	result.cm.cacheMaxCells = 20;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -215,19 +210,19 @@ static int memoryRegression() {
 		auto options = config();
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(formula) || !counter.repeatProofs(4)) return 22;
+		if (!counter.prepare(formula) || !counter.repeatModels(4)) return 22;
 		const auto before = bytes();
 		for (int round = 0; round < 32; ++round) {
-			if (!counter.repeatProofs(8)) return 23;
+			if (!counter.repeatModels(8)) return 23;
 			const auto after = bytes();
 			growth = std::max(growth, after > before ? after - before : 0);
 			if (growth > 16ULL * 1024 * 1024) {
-				std::cerr << "LP proof memory grew by " << growth << " bytes\n";
+				std::cerr << "LP model memory grew by " << growth << " bytes\n";
 				return 24;
 			}
 		}
 	}
-	std::cout << "LP memory regression: 520 exact rejections; post-warmup growth "
+	std::cout << "LP memory regression: 520 LP model scans; post-warmup growth "
 			<< growth << " bytes\n";
 #endif
 	return 0;
@@ -235,6 +230,15 @@ static int memoryRegression() {
 
 int main(int argc, char** argv) {
 	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
+	for (bool feasible : {false, true}) {
+		auto options = config();
+		SblpCounter counter(options);
+		counter.init();
+		const std::string rhs = feasible ? "1 ;\n" : "2 ;\n";
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= " + rhs + "+1 ~x1 +1 ~x2 +1 ~x3 >= " + rhs) ||
+				!counter.infeasibleModel(feasible)) return 13;
+	}
 	{
 		GPMC::Configuration options = config();
 		SblpCounter counter(options);
@@ -258,7 +262,7 @@ int main(int argc, char** argv) {
 		SblpCounter counter(options);
 		counter.init();
 		if (!counter.prepare("* #variable= 2 #constraint= 1\n"
-				"+1 x1 +1 x2 >= 1 ;\n") || !counter.rejectsUnprovedOverlay())
+				"+1 x1 +1 x2 >= 1 ;\n") || !counter.equivalentOverlay())
 			return 4;
 	}
 	{
@@ -299,7 +303,7 @@ int main(int argc, char** argv) {
 		counter.init();
 		if (!counter.prepare(numeric ? kInexact :
 				"* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n") ||
-				!(numeric ? counter.rejectsInexactDouble() : counter.rejectsUnprovedOverlay()))
+				!(numeric ? counter.rejectsInexactDouble() : counter.equivalentOverlay()))
 			return 10;
 	}
 	{
@@ -319,7 +323,7 @@ int main(int argc, char** argv) {
 		auto options = config();
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(formula) || !counter.repeatProofs(16)) return 12;
+		if (!counter.prepare(formula) || !counter.repeatModels(16)) return 12;
 	}
 	return 0;
 }

@@ -298,47 +298,37 @@ public:
 };
 
 static void selectionIntegrationChecks() {
-    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::Dom, BranchHeuristic::Random,
+    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::Random,
                      BranchHeuristic::SHP, BranchHeuristic::BC_P, BranchHeuristic::DomWdeg_P,
                      BranchHeuristic::DHP_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
-        for (bool use_pool : {false, true}) {
-            Configuration options;
-            options.cntr.doTD = false;
-            options.cm.cacheMode = CacheMode::BYPASS;
-            options.cm.heuristic = kind;
-            options.cm.heuristicPool = use_pool;
-            const bool persistent = isPersistentHeuristic(kind);
-            SelectionCounter counter(options);
-            counter.run(persistent && use_pool, persistent && !use_pool);
-        }
+        Configuration options;
+        options.cntr.doTD = false;
+        options.cm.cacheMaxCells = 0;
+        options.cm.heuristic = kind;
+        SelectionCounter counter(options);
+        counter.run(isPersistentHeuristic(kind), false);
     }
     // Exercise both native PB legacy ranking branches.
     Configuration activity_options;
     activity_options.cntr.doTD = false;
-    activity_options.cm.cacheMode = CacheMode::BYPASS;
+    activity_options.cm.cacheMaxCells = 0;
+    activity_options.cm.heuristic = BranchHeuristic::Legacy;
     activity_options.cm.varSelectionHueristics = 0;
     SelectionCounter activity_counter(activity_options);
     activity_counter.run(false, false);
     for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight,
                       DynamicVCISMode::GapP, DynamicVCISMode::GapTightP}) {
-        for (bool use_pool : {false, true}) {
-            Configuration options;
-            options.cntr.dynamicVCIS = mode;
-            options.cntr.doTD = true;
-            options.cntr.useVCIS = false;
-            options.cm.cacheMode = CacheMode::BYPASS;
-            options.cm.dynamicVCIS = mode;
-            options.cm.heuristicPool = use_pool;
-            SelectionCounter counter(options);
-            const bool hit = dynamicVCISPersistent(mode) && use_pool;
-            counter.run(hit, !hit);
-            if (dynamicVCISPersistent(mode) && use_pool) {
-                options.cm.vcisPoolSize = 1;
-                SelectionCounter singleton(options);
-                singleton.run(false, true);
-            }
-        }
+        Configuration options;
+        options.cntr.dynamicVCIS = mode;
+        options.cntr.doTD = true;
+        options.cntr.useVCIS = false;
+        options.cm.cacheMaxCells = 0;
+        options.cm.heuristic = BranchHeuristic::Legacy;
+        options.cm.dynamicVCIS = mode;
+        SelectionCounter counter(options);
+        const bool hit = dynamicVCISPersistent(mode);
+        counter.run(hit, !hit);
     }
 }
 
@@ -383,8 +373,18 @@ static void persistentEngineChecks(HeuristicEngine& engine) {
         engine.configure(BranchHeuristic::DHP_P, 1);
         auto triangle = graph({0, 4, 8}, {{0, 4}, {4, 8}, {0, 8}});
         auto dhp = engine.select(triangle);
-        require(dhp.status == HeuristicStatus::Selected && dhp.child_state.pending->size() == 2,
+        require(dhp.status == HeuristicStatus::Selected && dhp.child_state.pending &&
+                dhp.child_state.pending->size() == 2,
                 "DHP-P stores whole cutset");
+        const Var other = dhp.child_state.pending->back();
+        for (auto& row : triangle.rows)
+            if (std::find(row.support.begin(), row.support.end(), other) != row.support.end() &&
+                std::find(row.support.begin(), row.support.end(), dhp.variable) == row.support.end())
+                row.failure_weight = 20;
+        const auto reranked = engine.select(triangle);
+        require(reranked.variable == other && reranked.child_state.pending &&
+                reranked.child_state.pending->back() == dhp.variable,
+                "DHP-P ranks the same PaToH cut by descending weighted degree");
         const auto calls = engine.stats().patoh_calls;
         auto next = engine.select(triangle, dhp.child_state);
         require(next.variable != dhp.variable && engine.stats().patoh_calls == calls,
@@ -453,7 +453,7 @@ static void nonPersistentChecks() {
     const auto view = graph({0, 4, 8}, {{0, 4}, {4, 8}});
     const HeuristicPathState stale{std::make_shared<const std::vector<int>>(
         std::vector<int>{8}), 0};
-    for (auto kind : {BranchHeuristic::Dom, BranchHeuristic::Random, BranchHeuristic::BC,
+    for (auto kind : {BranchHeuristic::Random, BranchHeuristic::BC,
                      BranchHeuristic::DHP, BranchHeuristic::Wdeg, BranchHeuristic::DomWdeg}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
         HeuristicEngine engine;
@@ -474,19 +474,6 @@ static void nonPersistentChecks() {
     }
     for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::DomWdeg_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
-        HeuristicEngine base, disabled;
-        base.configure(nonPersistentHeuristic(kind), 7);
-        disabled.configure(kind, 7, false);
-        const auto expected = base.select(view);
-        disabled.bumpRows({1});
-        const auto selected = disabled.select(view, stale);
-        require(selected.variable == expected.variable && selected.status == expected.status &&
-                !selected.child_state.pending && disabled.stats().persistent_rebuilds == 0 &&
-                disabled.stats().persistent_hits == 0 && disabled.stats().persistent_skips == 0,
-                "pool-off uses base selection and never maintains candidates");
-        if (kind != BranchHeuristic::DomWdeg_P)
-            require(!disabled.needsWeights() && disabled.stats().weight_updates == 0,
-                    "pool-off BC/DHP do not maintain unused failure weights");
         HeuristicEngine singleton;
         singleton.configure(kind, 7);
         auto one = singleton.select(graph({0}, {{0}}));
@@ -542,45 +529,51 @@ static void dynamicSelectionChecks() {
     for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight}) {
         DynamicVCISStats stats;
         // Raw Gap: x0=1, x4=.75, x8=.5. A strong TD score must be retained.
-        auto chosen = selectDynamicVCIS(view, {0, 0, 100}, zero, zero, mode, 100, 16, {}, stats);
+        auto chosen = selectDynamicVCIS(view, {0, 0, 100}, zero, zero, mode, {}, stats);
         require(chosen.variable == 8 && !chosen.child_state.pending, "dynamic PB is combined with TD, not substituted for TD");
         HeuristicPathState stale{std::make_shared<const std::vector<int>>(std::vector<int>{8}), 0};
-        auto fresh = selectDynamicVCIS(view, zero, zero, zero, mode, 100, 16, stale, stats);
+        auto fresh = selectDynamicVCIS(view, zero, zero, zero, mode, stale, stats);
         require(fresh.variable == 0 && !fresh.child_state.pending && stats.hits == 0,
                 "non-P dynamic scoring never reuses a pool");
         auto p = mode == DynamicVCISMode::Gap ? DynamicVCISMode::GapP : DynamicVCISMode::GapTightP;
         DynamicVCISStats ps;
-        auto one = selectDynamicVCIS(view, zero, zero, zero, p, 100, 1, {}, ps);
-        require(one.variable == fresh.variable && !one.child_state.pending, "K=1 equals non-P selection and retains no pool");
-        const auto before_hits = ps.hits;
-        auto disabled = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, stale, ps, false);
-        auto singleton = selectDynamicVCIS(view, zero, zero, zero, p, 100, 1, stale, ps);
-        require(disabled.variable == fresh.variable && singleton.variable == fresh.variable &&
-                !disabled.child_state.pending && !singleton.child_state.pending && ps.hits == before_hits,
-                "pool-off and K=1 ignore even an injected inherited pool");
-        auto batch = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, {}, ps);
+        auto singleton_view = graph({0}, {});
+        auto one = selectDynamicVCIS(singleton_view, {0}, {0}, {0}, p, {}, ps);
+        require(one.variable == 0 && !one.child_state.pending, "one candidate needs no pool");
+        auto batch = selectDynamicVCIS(view, zero, zero, zero, p, {}, ps);
         require(batch.child_state.pending && batch.child_state.next == 1, "P stores remaining final-score ranking");
-        auto sibling = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, batch.child_state, ps);
-        auto opposite = selectDynamicVCIS(view, zero, zero, zero, p, 100, 3, batch.child_state, ps);
+        auto sibling = selectDynamicVCIS(view, zero, zero, zero, p, batch.child_state, ps);
+        auto opposite = selectDynamicVCIS(view, zero, zero, zero, p, batch.child_state, ps);
         require(sibling.variable == opposite.variable && batch.child_state.next == 1,
                 "P siblings and opposite branches have independent cursors");
         auto structure_only = view;
         for (auto& row : structure_only.rows) row.coefficients.clear();
-        require(selectDynamicVCIS(structure_only, zero, zero, zero, p, 100, 3, batch.child_state, ps).variable == sibling.variable,
+        require(selectDynamicVCIS(structure_only, zero, zero, zero, p, batch.child_state, ps).variable == sibling.variable,
                 "P hit bypasses numeric view and score recomputation");
-        require(selectDynamicVCIS(structure_only, {}, {}, {}, p, 100, 3, batch.child_state, ps).variable == sibling.variable,
+        require(selectDynamicVCIS(structure_only, {}, {}, {}, p, batch.child_state, ps).variable == sibling.variable,
                 "P hit does not require unused TD/frequency/activity arrays");
-        auto last = selectDynamicVCIS(structure_only, {}, {}, {}, p, 100, 3, sibling.child_state, ps);
+        auto last = selectDynamicVCIS(structure_only, {}, {}, {}, p, sibling.child_state, ps);
         require(last.variable != sibling.variable && !last.child_state.pending,
                 "consumed dynamic pool is not passed to descendants");
     }
     auto ties = graph({0, 4, 8}, {{0, 4, 8}});
     ties.rows[0].coefficients = {1, 1, 1}; ties.rows[0].gap = 1;
     DynamicVCISStats stats;
-    require(selectDynamicVCIS(ties, zero, frequency, activity, DynamicVCISMode::Gap, 100, 1, {}, stats).variable == 4,
+    require(selectDynamicVCIS(ties, zero, frequency, activity, DynamicVCISMode::Gap, {}, stats).variable == 4,
             "frequency breaks equal extra scores before activity");
-    require(selectDynamicVCIS(ties, zero, zero, activity, DynamicVCISMode::Gap, 100, 1, {}, stats).variable == 8,
+    require(selectDynamicVCIS(ties, zero, zero, activity, DynamicVCISMode::Gap, {}, stats).variable == 8,
             "activity breaks equal extra scores and frequency");
+
+    // A P refresh retains the whole ranking, including positions beyond the old limit.
+    std::vector<Var> variables;
+    for (int i = 0; i < 25; ++i) variables.push_back(i);
+    auto wide = graph(variables, {variables});
+    wide.rows[0].coefficients.assign(variables.size(), 1);
+    wide.rows[0].gap = 1;
+    const std::vector<double> scores(variables.size(), 0);
+    auto full = selectDynamicVCIS(wide, scores, scores, scores, DynamicVCISMode::GapP, {}, stats);
+    require(full.child_state.pending && *full.child_state.pending == variables,
+            "dynamic P retains every eligible variable in score order");
 }
 
 int main() {
@@ -609,8 +602,6 @@ int main() {
         engine.setWorkLimit(1);
         require(engine.select(path).status == HeuristicStatus::Budget, "BC budget");
         engine.setWorkLimit(2000000);
-        engine.configure(BranchHeuristic::Dom, 1);
-        require(engine.select(path).variable == 0, "Boolean Dom");
         engine.configure(BranchHeuristic::Wdeg, 1);
         auto weighted = graph({0, 4, 8}, {{0, 4}, {4, 8}, {0}});
         weighted.rows.back().failure_weight = 1000;
@@ -646,7 +637,7 @@ int main() {
             require(rejected, "disabled PaToH rejected");
         }
         Configuration options;
-        options.cm.cacheMode = CacheMode::RESIDUAL;
+        options.cm.cacheMaxCells = 20;
         options.cm.heuristic = BranchHeuristic::Wdeg;
         ViewCounter counter(options);
         counter.run();
@@ -655,7 +646,7 @@ int main() {
         ProbeCounter probe(options);
         probe.run();
         persistentEngineChecks(engine);
-        options.cm.cacheMode = CacheMode::BYPASS;
+        options.cm.cacheMaxCells = 0;
         options.cm.heuristic = BranchHeuristic::BC_P;
         PersistentCounter persistent(options);
         persistent.run();
@@ -664,13 +655,17 @@ int main() {
             dynamic_options.cntr.doTD = true;
             dynamic_options.cntr.useVCIS = false;
             dynamic_options.cntr.dynamicVCIS = dynamic;
+            dynamic_options.cm.heuristic = BranchHeuristic::Legacy;
             dynamic_options.cm.dynamicVCIS = dynamic;
-            dynamic_options.cm.cacheMode = CacheMode::BYPASS;
+            dynamic_options.cm.cacheMaxCells = 0;
             PersistentCounter dynamic_counter(dynamic_options);
             dynamic_counter.run();
         }
         staticEngineChecks(engine);
         if (patohAvailable()) {
+            options.cm.heuristic = BranchHeuristic::DHP_P;
+            PersistentCounter dhp(options);
+            dhp.run();
             options.cm.heuristic = BranchHeuristic::SHP;
             PersistentCounter shp(options);
             shp.run();

@@ -1,5 +1,7 @@
 # PBMC 缓存审查与优化（2026-12-15）
 
+> 当前接口更新（2026-12-16）：已删除 `-cs`、`-simp-cache`、旧缓存及模式切换。本文的旧参数和测量仅作为历史记录；当前只有残余内容缓存，`-cache-max-cells=0` 关闭，默认20。参见[项目 README](../../README.md)。
+
 后续实现更新见 [EDPLLSim/PBMC 逐项复核](cache_edpllsim_followup_20261215_CN.md)：该轮新增数值模板 ID 排序、同 LHS 最大 gap 合并、residual gap 饱和及可选 N*M 准入。本文下述实现与测量保留为当时版本记录。
 
 ## 审查结论

@@ -19,28 +19,28 @@ from mc_oracle import count_models
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
     "Cache insert",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -85,7 +85,7 @@ def stable(output: str, label: str) -> dict[str, str]:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_proposal: bool = False,
 ) -> None:
     expected = count_models(instance)
@@ -116,9 +116,7 @@ def check_case(
     removed = stat(brs.stdout, "BRS removed rows", "BRS")
     if require_proposal and proposals == 0:
         raise AssertionError(f"{cache}: BRS did not find the required satisfied row")
-    if cache == "legacy" and (commits != 0 or removed != 0):
-        raise AssertionError("legacy BRS published an inactive overlay")
-    if cache != "legacy" and require_proposal and (commits == 0 or removed == 0):
+    if require_proposal and (commits == 0 or removed == 0):
         raise AssertionError(f"{cache}: BRS did not commit the required active mask")
     if removed < commits:
         raise AssertionError("BRS committed without removing a row direction")
@@ -195,7 +193,7 @@ def main() -> int:
             instance.write_text(formula)
             check_case(solver, instance, require_proposal=True)
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(
                 solver,
                 root / "positive.opb",

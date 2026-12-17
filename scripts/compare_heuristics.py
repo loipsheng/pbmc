@@ -14,7 +14,9 @@ import statistics
 import subprocess
 import time
 
-MODES = ("legacy", "dhp", "dhp-p", "bc", "bc-p", "shp")
+DEFAULT_MODES = ("legacy", "dhp", "dhp-p", "bc", "bc-p", "shp")
+MODES = DEFAULT_MODES + ("td", "vcis", "dyvcis", "dyvcis-tight", "dyvcis-p", "dyvcis-tight-p",
+                         "random", "wdeg", "domwdeg", "domwdeg-p")
 
 
 def digest(path):
@@ -55,12 +57,12 @@ def sample(root, per_family, minimum, maximum):
     return chosen
 
 
-def run(solver, instance, mode, seed, timeout, profile, memory, cache_mb):
-    command = [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=1",
+def run(solver, instance, mode, seed, timeout, profile, memory, max_cells):
+    command = [str(solver),
                f"-heuristic={mode}", f"-heuristic-seed={seed}",
-               "-heuristic-fallback=legacy", f"-cs={cache_mb}", f"-mem-lim={memory}"]
-    command += (["-simp-cache=residual"] if profile == "residual"
-                else ["-ablation=1:2:3:4:5:6:7:8:9:10", "-simp-cache=legacy"])
+               f"-cache-max-cells={max_cells}", f"-mem-lim={memory}"]
+    if profile == "plain":
+        command.append("-ablation=1:2:3:4:5:6:7:8:9:10")
     command.append(str(instance))
     result = {"mode": mode, "seed": seed, "command": command}
     start = time.perf_counter()
@@ -128,23 +130,23 @@ def median_stat(runs, getter):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("instances", nargs="*", type=Path)
-    parser.add_argument("--solver", type=Path, required=True)
+    parser.add_argument("--solver", type=Path, required=True, help="Use build/PBCSim-stats for detailed statistics.")
     parser.add_argument("--output", type=Path, required=True, help="new output directory")
     parser.add_argument("--benchmark-root", type=Path, default=Path("benchmarks"))
     parser.add_argument("--sample-per-family", type=int, default=3)
     parser.add_argument("--min-vars", type=int, default=20)
     parser.add_argument("--max-vars", type=int, default=300)
-    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=list(DEFAULT_MODES))
     parser.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
     parser.add_argument("--timeout", type=float, default=2)
-    parser.add_argument("--profile", choices=("residual", "plain"), default="plain")
+    parser.add_argument("--profile", choices=("simplified", "plain"), default="plain")
     parser.add_argument("--memory-mb", type=int, default=4096)
-    parser.add_argument("--cache-mb", type=int, default=128)
+    parser.add_argument("--cache-max-cells", type=int, default=512)
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0 or args.sample_per_family < 1:
         parser.error("timeout must be finite positive; sample-per-family must be positive")
     if (args.min_vars < 1 or args.max_vars < args.min_vars or args.memory_mb < 1 or
-            args.cache_mb < 1 or any(seed < 0 or seed > 2147483647 for seed in args.seeds)):
+            not 0 <= args.cache_max_cells <= 2147483647 or any(seed < 0 or seed > 2147483647 for seed in args.seeds)):
         parser.error("invalid variable range, memory/cache limit or seed")
     if len(set(args.modes)) != len(args.modes):
         parser.error("modes must be unique")
@@ -159,7 +161,7 @@ def main():
               "runner_sha256": digest(Path(__file__).resolve()),
               "platform": platform.platform(), "profile": args.profile,
               "timeout": args.timeout, "seeds": args.seeds, "modes": args.modes,
-              "memory_mb": args.memory_mb, "cache_mb": args.cache_mb,
+              "memory_mb": args.memory_mb, "cache_max_cells": args.cache_max_cells,
               "selection": "explicit" if args.instances else "declared-variable quantiles",
               "variable_range": [args.min_vars, args.max_vars], "runs": [], "instances": []}
     for index, (family, path) in enumerate(selected):
@@ -177,7 +179,7 @@ def main():
                 modes = args.modes[shift:] + args.modes[:shift]
                 for mode in modes:
                     result, output = run(solver, Path(item["path"]), mode, seed, args.timeout,
-                                         args.profile, args.memory_mb, args.cache_mb)
+                                         args.profile, args.memory_mb, args.cache_max_cells)
                     result.update(instance=item["index"], repetition=repetition)
                     logfile = f"{item['index']:03}-{mode}-{repetition}.log"
                     (args.output / logfile).write_text(output)

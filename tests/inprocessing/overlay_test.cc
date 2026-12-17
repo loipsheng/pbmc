@@ -160,7 +160,7 @@ public:
 
 int main() {
 	GPMC::Configuration config;
-	config.cm.cacheMode = GPMC::CacheMode::BYPASS;
+	config.cm.cacheMaxCells = 0;
 	OverlayTestCounter counter(config);
 	counter.init();
 	return counter.prepare() && counter.singleLifecycle() &&

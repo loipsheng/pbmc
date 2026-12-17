@@ -141,7 +141,7 @@ public:
 			require(cmpmgr.cache().hasEntry(child), "missing completed cache child");
 			require(cmpmgr.cache().templateReferences() > 0, "child has no owned templates");
 		}
-		if (!cmpmgr.cache().legacy()) stageEquality();
+		stageEquality();
 		require(close() == (failed_first ? GPMC::RESOLVED : GPMC::EXIT),
 				"wrong conflict transition");
 		require(simp_rows_.size() == 0 && ca.at == allocator && ca[reason].id == reason_id,
@@ -154,7 +154,7 @@ public:
 		if (failed_first)
 			require(finishFree() == GPMC::EXIT, "sibling branch did not complete");
 		require(cmpmgr.topDecision().totalModels() == 4, "incorrect branch sum");
-		if (!cmpmgr.cache().bypass())
+		if (cmpmgr.cache().enabled())
 			require(cmpmgr.cache().entry(component_id).model_count() == 4,
 					"intermediate zero overwrote component sum");
 	}
@@ -263,10 +263,23 @@ public:
 		// The learned unit is valid globally, but remains false at protected DL1.
 		const auto constraints_before = constraints.size();
 		const auto jumps_before = nbackjumps;
+		// Seed a completed cached descendant born in the failed branch.
+		GPMC::Component scope(2, 0);
+		scope.pushVar(0); scope.pushVar(1); scope.closeVar(); scope.closeClID();
+		Glucose::vec<Glucose::lbool> unassigned(nVars(), l_Undef);
+		auto& cache = cmpmgr.cache();
+		const auto father = cmpmgr.topComponent().id();
+		const auto child = cache.createEntryFor(scope, 1, cmpmgr, unassigned);
+		cache.entry(child).set_father(father);
+		cache.add_descendant(father, child);
+		cache.storeValueOf(child, mpz_class(4));
+		cache.entry(child).eraseComponentStackID();
 		require(ResolveWithoutLit(level, learned.front()) == GPMC::RESOLVED &&
 				decisionLevel() == 3 && trail[trail_lim.back()] == -3 &&
 				constraints.size() == constraints_before && nbackjumps == jumps_before,
 				"attached or jumped to a conflicting protected state");
+		require(!cache.hasEntry(child) && cache.checkLinkConsistency(),
+				"chronological native conflict retained a failed-branch cache entry");
 	}
 };
 
@@ -280,15 +293,15 @@ const std::string guarded =
 
 int main() {
 	try {
-		for (auto cache : {GPMC::CacheMode::LEGACY, GPMC::CacheMode::BYPASS,
-				GPMC::CacheMode::RESIDUAL}) {
+		for (auto cache : {0, 20}) {
 			GPMC::Configuration options;
-			options.cm.cacheMode = cache;
+			// Inspect completed payloads whenever the cache is enabled.
+			options.cm.cacheMaxCells = cache ? INT32_MAX : 0;
 			for (bool first : {false, true}) {
 				ConflictCounter counter(options);
 				counter.init();
 				counter.prepare(guarded);
-				counter.branchConflict(first, cache == GPMC::CacheMode::RESIDUAL);
+				counter.branchConflict(first, cache == 20);
 			}
 			ConflictCounter counter(options);
 			counter.init();
@@ -298,7 +311,8 @@ int main() {
 			counter.rootConflict();
 		}
 		GPMC::Configuration options;
-		options.cm.cacheMode = GPMC::CacheMode::RESIDUAL;
+		options.cm.cacheMaxCells = 20;
+		options.cm.cacheMaxCells = INT32_MAX;
 		{
 			ConflictCounter counter(options);
 			counter.init();

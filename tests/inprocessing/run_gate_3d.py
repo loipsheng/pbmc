@@ -19,28 +19,28 @@ from mc_oracle import count_models, satisfying_assignments
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
     "Cache insert",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -85,7 +85,7 @@ def stable(output: str, label: str) -> dict[str, str]:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     proposal: bool | None = None,
     require_commit: bool = False,
 ) -> None:
@@ -95,8 +95,6 @@ def check_case(
     values = (count(empty, "empty"), count(sc, "SC"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if cache == "legacy" and stable(empty.stdout, "empty") != stable(sc.stdout, "SC"):
-        raise AssertionError(f"{instance.name}: legacy view-only SC changed the search")
     if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in empty.stdout:
         raise AssertionError("empty simplifier ablation was not reported")
     if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC-LP, RPR, RSR, RUP, RIR-LP" not in sc.stdout:
@@ -109,9 +107,7 @@ def check_case(
     if "SC budgets" in sc.stdout:
         raise AssertionError("obsolete simplification quota is still reported")
     commits = stat(sc.stdout, "SC commits", "SC")
-    if cache == "legacy" and commits != 0:
-        raise AssertionError("legacy SC published an overlay")
-    if cache != "legacy" and require_commit and commits == 0:
+    if require_commit and commits == 0:
         raise AssertionError(f"{cache}: SC did not publish the required residual row")
     if stat(sc.stdout, "SC revalidations", "SC") < commits:
         raise AssertionError("SC committed without a latest-row revalidation")
@@ -230,13 +226,13 @@ def main() -> int:
                 require_commit=filename not in ("no_bound.opb", "one_row.opb"),
             )
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(
                 solver,
                 root / "positive.opb",
                 cache,
                 proposal=True,
-                require_commit=cache != "legacy",
+                require_commit=True,
             )
 
         check_model_set(

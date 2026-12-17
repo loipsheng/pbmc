@@ -13,12 +13,6 @@ namespace GPMC {
 using namespace Glucose;
 
 
-enum class CacheMode : std::uint8_t {
-	LEGACY,
-	BYPASS,
-	RESIDUAL
-};
-
 // Optional stages in execution order. BRS is a fixed prerequisite.
 enum class SimpRule : std::uint8_t {
 	BICP = 1,
@@ -34,8 +28,7 @@ enum class SimpRule : std::uint8_t {
 };
 
 struct ConfigCounter {
-	int verbosity = 1; // 0=result only, 1=human summary, 2=legacy detailed log
-	double coef_tdscore;
+	double coef_tdscore = heuristicScoreScale;
 	bool backjump;
 	double bj_threshold;
 	std::unordered_set<SimpRule> ablation;
@@ -48,28 +41,23 @@ struct ConfigCounter {
 	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;
 	bool useCoeffPhase = true;
 	bool alwTD;
-	std::string vs_infile;
 };
+
+inline constexpr int defaultCacheMaxCells = 512;
 
 struct ConfigComponentManager {
 	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;
-	std::size_t vcisPoolSize = 16;
-	double vcisScale = 100;
-	BranchHeuristic heuristic = BranchHeuristic::Legacy;
+	BranchHeuristic heuristic = BranchHeuristic::VCIS;
 	std::uint32_t heuristicSeed = 1;
-	bool heuristicFallbackDom = false;
-	bool heuristicPool = true;
 	int varSelectionHueristics;
-	int cachesize;
-	CacheMode cacheMode;
 	bool cacheKeySingleSort = true;
 	bool cacheKeyProfile = false;
-	// Zero keeps the original unrestricted PBMC admission policy.
-	uint64_t cacheMaxCells = 0;
+	// Like EDPLLSim: zero disables caching; positive limits admit N*M <= limit.
+	uint64_t cacheMaxCells = defaultCacheMaxCells;
 	uint64_t cacheMaxAgeInserts = 51200;
 };
 
-std::string disabledSimplificationNames(const ConfigCounter& config);
+std::string simplificationNames(const ConfigCounter& config, bool enabled);
 
 struct ConfigTreeDecomposition {
 	double varlim;		// Limit on #Vars

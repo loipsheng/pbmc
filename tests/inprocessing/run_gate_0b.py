@@ -23,7 +23,7 @@ _CHRONOLOGICAL = re.compile(r"chronological backs\s+=\s+(\d+)")
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
+        [str(solver), "-heuristic=legacy", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

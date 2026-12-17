@@ -31,6 +31,28 @@ public:
 		return 0;
 	}
 
+	bool overlayClosure(bool conflict) {
+		if (conflict) {
+			// The same valid strengthening, installed before a contradictory
+			// decision, exercises BRS conflict and rollback independently.
+			PBconstraint changed = rows_[0].content;
+			for (size_t i = 0; i < changed.lits.size(); ++i)
+				if (changed.lits[i] == 1) changed.coeffs[i] = 1;
+			if (!simp_rows_.set(rows_[0], changed, true, decisionLevel())) return false;
+			decide(-2);
+			if (runPropagationWithoutLearnt(true)) return false;
+			const auto result = simplifyNode();
+			if (result.status != GPMC::SimpStatus::CONFLICT ||
+					result.conflict_rows != std::vector<RowVersionID>({rows_[0].version}) ||
+					simp_stats.brs_conflicts != 1) return false;
+			backjumpTo(0);
+		}
+		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+				rs::isTrue(Level, 2) && simp_stats.brs_implied == 1 &&
+				(conflict || simp_stats.sclp_coefficients == 1) &&
+				!runPropagationWithoutLearnt(true);
+	}
+
 	bool jointCommit(rs::Lit literal) {
 		if (rows_.size() < 4) return false;
 		const RowVersionID version = rows_.front().version;
@@ -44,28 +66,19 @@ public:
 				Reason != reasons_before)
 			return false;
 		if (simp_stats.sclp_candidates == 0 ||
-				simp_stats.sclp_exact_checks == 0 ||
-				simp_stats.sclp_exact_passed == 0 ||
 				simp_stats.sclp_coefficients != 1 ||
 				simp_stats.sclp_commits != 1)
 			return false;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
-	bool oneCoefficientPerCall() {
-		if (rows_.size() < 4) return false;
-		const RowVersionID version = rows_.front().version;
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
-		const GPMC::SimpRow* first = simp_rows_.find(version);
-		if (first == nullptr || coefficient(*first, 1) != 1 ||
-				coefficient(*first, 5) != 3 || simp_stats.sclp_commits != 1)
+	bool batchCoefficients() {
+		if (rows_.size() < 4 || simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED)
 			return false;
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
-		const GPMC::SimpRow* second = simp_rows_.find(version);
-		if (second == nullptr || coefficient(*second, 1) != 1 ||
-				coefficient(*second, 5) != 1 || simp_stats.sclp_commits != 2)
-			return false;
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
+		const auto* row = simp_rows_.find(rows_.front().version);
+		return row && coefficient(*row, 1) == 1 && coefficient(*row, 5) == 1 &&
+				simp_stats.sclp_commits == 2 &&
+				simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
 	bool equalityCommit() {
@@ -75,24 +88,20 @@ public:
 		const GPMC::SimpRow* upper = simp_rows_.find(groups_.front().upper);
 		return lower != nullptr && upper != nullptr && lower->transaction != 0 &&
 				lower->transaction == upper->transaction &&
-				coefficient(*lower, 1) == 2 && simp_stats.sclp_commits == 1;
+				coefficient(*lower, 1) == 2 && simp_stats.sclp_coefficients == 1 &&
+				simp_stats.sclp_removed_rows == 3 && simp_stats.sclp_commits == 4 &&
+				simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
-	bool rejectsUnprovedOverlay() {
-		if (rows_.size() != 2) return false;
-		PBconstraint stronger = rows_[1].content;
-		stronger.rhs = 2;
-		if (!simp_rows_.set(rows_[1], stronger, true, decisionLevel())) return false;
-		const std::vector<rs::CRef> reasons_before = Reason;
-		const uint32_t allocator_before = ca.at;
-		const GPMC::SimpResult result = simplifyNode();
-		return result.status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sclp_candidates >= 1 &&
-				simp_stats.sclp_exact_checks >= 1 &&
-				simp_stats.sclp_exact_passed == 0 &&
-				simp_stats.sclp_exact_rejected >= 1 &&
-				simp_stats.sclp_commits == 0 && Reason == reasons_before &&
-				ca.at == allocator_before;
+	bool independentHelpers() {
+		PBconstraint changed = rows_[1].content;
+		changed.lits = rows_[0].content.lits;
+		changed.coeffs = rows_[0].content.coeffs;
+		changed.rhs = rows_[0].content.rhs; // valid strengthening, implied by target
+		if (!simp_rows_.set(rows_[1], changed, true, decisionLevel())) return false;
+		const auto reasons = Reason;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sclp_commits == 0 && Reason == reasons;
 	}
 
 	bool targetIsExcluded() {
@@ -125,8 +134,7 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_numeric_rejected == 1 &&
 				simp_stats.sclp_mip_calls == 0 && simp_rows_.size() == 0 &&
-				simp_stats.sclp_glpk_seconds == 0 && simp_stats.sclp_check_seconds == 0 &&
-				simp_stats.sclp_check_solve_seconds == 0;
+				simp_stats.sclp_glpk_seconds == 0;
 	}
 
 	bool wideScan() {
@@ -142,11 +150,7 @@ public:
 				simp_stats.sclp_terms == 18 && simp_stats.sclp_mip_calls == 18;
 	}
 
-	bool legacyProposal() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sclp_exact_passed >= 1 &&
-				simp_stats.sclp_commits == 0 && simp_rows_.size() == 0;
-	}
+
 
 	bool ablationSkipsSclp() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -155,10 +159,10 @@ public:
 };
 
 GPMC::Configuration config(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
+		uint64_t mode = 20,
 		bool disabled = false) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = mode;
+	result.cm.cacheMaxCells = mode;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -188,8 +192,8 @@ constexpr const char* kNegative =
 
 constexpr const char* kFalseOverlay =
 		"* #variable= 4 #constraint= 2\n"
-		"+3 x1 +1 x2 +1 x3 +1 x4 >= 3 ;\n"
-		"+1 x2 +1 x3 +1 x4 >= 1 ;\n";
+		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+		"+1 x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n";
 
 std::string scanFormula(int variables = 10) {
 	std::ostringstream out;
@@ -200,8 +204,19 @@ std::string scanFormula(int variables = 10) {
 }
 
 int main() {
+	for (bool conflict : {false, true}) {
+		auto options = config(); SclpCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 5\n"
+				"+3 x1 +2 x2 +1 x3 >= 3 ;\n"
+				"+1 x2 +1 x4 +1 x5 >= 1 ;\n"
+				"+1 x2 +1 x4 +1 ~x5 >= 1 ;\n"
+				"+1 x2 +1 ~x4 +1 x5 >= 1 ;\n"
+				"+1 x2 +1 ~x4 +1 ~x5 >= 1 ;\n") ||
+				!counter.overlayClosure(conflict)) return 30;
+	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kJoint) || !counter.jointCommit(1)) return 1;
@@ -228,7 +243,7 @@ int main() {
 		GPMC::Configuration options = config();
 		SclpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kFalseOverlay) || !counter.rejectsUnprovedOverlay())
+		if (!counter.prepare(kFalseOverlay) || !counter.independentHelpers())
 			return 4;
 	}
 	{
@@ -274,14 +289,9 @@ int main() {
 		counter.init();
 		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 9;
 	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		SclpCounter counter(options);
-		counter.init();
-		if (!counter.prepare(kJoint) || !counter.legacyProposal()) return 10;
-	}
-	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL, true);
+		GPMC::Configuration options = config(20, true);
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kJoint) || !counter.ablationSkipsSclp()) return 11;
@@ -295,7 +305,7 @@ int main() {
 				"+8 x1 +1 x2 +1 x3 +1 x4 +8 x5 >= 3 ;\n"
 				"+1 x2 +1 x3 >= 1 ;\n"
 				"+1 x2 +1 x4 >= 1 ;\n"
-				"+1 x3 +1 x4 >= 1 ;\n") || !counter.oneCoefficientPerCall())
+				"+1 x3 +1 x4 >= 1 ;\n") || !counter.batchCoefficients())
 			return 12;
 	}
 	{
@@ -308,7 +318,7 @@ int main() {
 		auto options = config();
 		SclpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(kFalseOverlay) || !counter.rejectsUnprovedOverlay()) return 14;
+		if (!counter.prepare(kFalseOverlay) || !counter.independentHelpers()) return 14;
 	}
 	return 0;
 }

@@ -47,12 +47,12 @@ def check(solver, path, large=False):
     features = expected(path)
     models = count_models(path)
     options = [("-ablation=1:2:3:4:5:6:7:8:9:10",)]
-    for cache in ("legacy", "bypass", "residual"):
+    for cache in (0, 20):
         for ablation in (("2:3:4:5:6:7:8:9:10",) if large else (OFF, "")):
-            options.append((f"-simp-cache={cache}", f"-ablation={ablation}"))
+            options.append((f"-cache-max-cells={cache}", f"-ablation={ablation}"))
     for extra in options:
         label = f"{path.name}/{extra}"
-        result = subprocess.run([str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0", *extra, str(path)],
+        result = subprocess.run([str(solver), "-heuristic=legacy", "-mode=0", "-vs=0", *extra, str(path)],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 check=False, timeout=30)
         if count(result, label) != models:

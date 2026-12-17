@@ -23,15 +23,15 @@ def check(solver, path, *extra):
     native = ("-ablation=1:2:3:4:5:6:7:8:9:10",)
     configurations = [native, (*native, "-no-bj"), (*native, "-bjthd=0.99")]
     configurations += [
-        (f"-simp-cache={cache}", f"-ablation={OFF}")
-        for cache in ("legacy", "bypass", "residual")
+        (f"-cache-max-cells={cache}", f"-ablation={OFF}")
+        for cache in (0, 20)
     ]
-    configurations += [("-simp-cache=residual",),
-                       ("-simp-cache=residual", "-no-bj")]
+    configurations += [("-cache-max-cells=20",),
+                       ("-cache-max-cells=20", "-no-bj")]
     for options in configurations:
         label = f"{path.name}/{' '.join(options)}"
         result = subprocess.run(
-            [str(solver), "-verb=2", "-no-td", "-mode=0", "-vs=0", *options, *extra, str(path)],
+            [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0", *options, *extra, str(path)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             timeout=15, check=False,
         )
@@ -61,12 +61,12 @@ def main():
         path.write_text("* #variable= 9 #constraint= 4\n" + body + "+1 x8 +1 x9 >= 1 ;\n")
         check(solver, path)
         path = root / "nested.opb"
-        path.write_text("* #variable= 10 #constraint= 4\n" +
+        path.write_text("* #variable= 10 #constraint= 6\n" +
                         body.replace("+3 ~x1", "+3 ~x10 +3 ~x1") +
-                        "+1 ~x10 +1 x8 +1 x9 >= 1 ;\n")
-        scores = root / "nested.score"
-        scores.write_text("1 10\n10 1000\n")
-        check(solver, path, f"-varscore={scores}")
+                        "+1 ~x10 +1 x8 +1 x9 >= 1 ;\n"
+                        "+1 ~x10 +1 x8 +1 ~x9 >= 1 ;\n"
+                        "+1 ~x10 +1 ~x8 +1 x9 >= 1 ;\n")
+        check(solver, path)
 
         for n in range(3, 8):
             positive = " ".join(f"+1 x{v}" for v in range(1, n + 1))

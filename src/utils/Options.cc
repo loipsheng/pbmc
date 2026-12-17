@@ -31,15 +31,13 @@ OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWA
 using namespace Glucose;
 
 
-std::unordered_set<std::string> Glucose::disabled_print_cat({"PBMC -- Tree Decomposition"});
+std::unordered_set<std::string> Glucose::disabled_print_cat;
 
 std::unordered_set<std::string> Glucose::disabled_print_name({"vs", 
     "cs",
     "bj",
     "bjthd",
-    "coef",
-    "natw",
-    "varscore"
+    "natw"
 });
 
 void Glucose::parseOptions(int& argc, char** argv, bool strict)

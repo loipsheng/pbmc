@@ -1,4 +1,4 @@
-"""Read PBMC's human summary and historical detailed logs without losing integers."""
+"""Read PBCSim's human summary and historical detailed logs without losing integers."""
 
 import re
 
@@ -18,7 +18,9 @@ def parse_count(output):
 
 def parse_stats(output):
     stats = dict(re.findall(r"^c o (.*?)\s+=\s+(.*?)\s*$", output, re.M))
-    aliases = {"Decisions": "decisions", "Conflicts": "conflicts",
+    if "Select_variable count" in stats:
+        stats["decisions"] = stats.pop("Select_variable count")
+    aliases = {"Decisions": "decisions", "Select_variable count": "decisions", "Conflicts": "conflicts",
                "Cache lookups": "Cache lookup", "Cache hits": "Cache hit",
                "Simplification time (s)": "simplification time",
                "Run time (s)": "Real time", "CPU time (s)": "CPU time"}

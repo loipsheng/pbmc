@@ -19,9 +19,6 @@ using namespace Glucose;
 
 namespace GPMC {
 
-// #define GPMC_VERSION "gpmc-1.1.1"
-// #define GPMC_VERSION "gpmc-pb-0.0"
-#define GPMC_VERSION "PBMC-0.0"
 
 enum progressT {
 	INIT, LOADED, PREPROCESSED, COMPLETED, FAILED
@@ -55,7 +52,6 @@ public:
 	bool countModels();		    					// main count method
 	void printStats() const;							// print statistics
 	void printSummaryStats(double wall_seconds) const;
-	static const char* lpBackendName();
 	std::string td_status = "not run (solved by preprocessing)";
 	const mpz_class& getMC() { return npmodels; }	// get the computed count
 
@@ -105,7 +101,6 @@ protected:
 
 	// set extra var scores
 	void computeTDScore();		// compute var score from tree decomposition
-	void setGivenVarScore();
 
 	void addCoeffVarScore(); // to add coefficient var score to exscore
 
@@ -153,7 +148,6 @@ protected:
 	bool on_bj;				// limited bachjump on/off
 	// progressT progress = INIT;		// counter progress
 
-	int verbosity_c = 1;			// verbosity level
 	vec<lbool> assigns;			// The current assignments. used to replicate glucose solver datastructure
 
 };

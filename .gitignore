@@ -4,6 +4,7 @@
 
 # CMake/Make build products.
 /build/
+/PBCSim
 /pbmc
 /.deps/
 

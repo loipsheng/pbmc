@@ -68,14 +68,8 @@ public:
 		const PBconstraint expected = contentOf(direct, row.source);
 		if (direct_stats.NCARDDETECT != 1) return false;
 
-		const bool legacy = cmpmgr.cache().legacy();
 		const GPMC::SimpStatus status = simplifyNode().status;
-		if (legacy) {
-			return status == GPMC::SimpStatus::UNCHANGED && simp_rows_.size() == 0 &&
-					simp_stats.card_calls == 1 && simp_stats.card_rows == 1 &&
-					simp_stats.card_changed_rows == 1 &&
-					simp_stats.card_commits == 0;
-		}
+
 		if (status != GPMC::SimpStatus::ROW_CHANGED || trail != trail_before ||
 				Reason != reasons_before || ca.at != allocator_before)
 			return false;
@@ -186,19 +180,11 @@ public:
 		decide(-4);
 		if (runPropagationWithoutLearnt(true)) return false;
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simp_stats.gcd_commits != 1 || simp_stats.card_calls != 0)
+				simp_stats.gcd_commits != 1 || simp_stats.card_commits != 1)
 			return false;
-		const GPMC::SimpRow* view = simp_rows_.find(rows_.front().version);
-		if (view == nullptr || view->content.rhs != 5 ||
-				view->content.coeffs != std::vector<Int>({3, 3, 2}))
-			return false;
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simp_stats.card_commits != 1)
-			return false;
-		view = simp_rows_.find(rows_.front().version);
-		if (view == nullptr || view->content.rhs != 2 ||
-				view->content.coeffs != std::vector<Int>({1, 1, 1}))
-			return false;
+		const auto* view = simp_rows_.find(rows_.front().version);
+		if (!view || view->content.rhs != 2 ||
+				view->content.coeffs != std::vector<Int>({1, 1, 1})) return false;
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
 		backjumpTo(0);
 		return simp_rows_.size() == 0;
@@ -213,10 +199,10 @@ public:
 };
 
 GPMC::Configuration cardConfig(
-		GPMC::CacheMode mode = GPMC::CacheMode::RESIDUAL,
+		uint64_t mode = 20,
 		bool gcd = false) {
 	GPMC::Configuration config;
-	config.cm.cacheMode = mode;
+	config.cm.cacheMaxCells = mode;
 	config.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	config.cntr.ablation.insert(GPMC::SimpRule::SC);
 	config.cntr.ablation.insert(GPMC::SimpRule::RPR);
@@ -234,7 +220,7 @@ int main() {
 			"* #variable= 4 #constraint= 1\n"
 			"+3 x1 +3 x2 +2 x3 +1 x4 >= 5 ;\n";
 	{
-		GPMC::Configuration config = cardConfig(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration config = cardConfig(0);
 		CardTestCounter counter(config);
 		counter.init();
 		if (!counter.prepare(simple) || !counter.normalization(-4, 2, 3)) return 1;
@@ -289,7 +275,7 @@ int main() {
 		if (!counter.prepare(formula) || !counter.reasonAndGC()) return 6;
 	}
 	{
-		GPMC::Configuration config = cardConfig(GPMC::CacheMode::RESIDUAL, true);
+		GPMC::Configuration config = cardConfig(20, true);
 		CardTestCounter counter(config);
 		counter.init();
 		const std::string formula =
@@ -297,12 +283,7 @@ int main() {
 				"+6 x1 +6 x2 +4 x3 +1 x4 >= 10 ;\n";
 		if (!counter.prepare(formula) || !counter.gcdThenCard()) return 7;
 	}
-	{
-		GPMC::Configuration config = cardConfig(GPMC::CacheMode::LEGACY);
-		CardTestCounter counter(config);
-		counter.init();
-		if (!counter.prepare(simple) || !counter.normalization(-4, 2, 3)) return 8;
-	}
+
 	{
 		GPMC::Configuration config = cardConfig();
 		config.cntr.ablation.insert(GPMC::SimpRule::CARD);

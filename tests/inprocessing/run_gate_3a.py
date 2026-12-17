@@ -19,28 +19,28 @@ from mc_oracle import count_models
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
     "Cache insert",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -85,7 +85,7 @@ def stable(output: str, label: str) -> dict[str, str]:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_commit: bool = False,
 ) -> None:
     expected = count_models(instance)
@@ -94,8 +94,6 @@ def check_case(
     values = (count(empty, "empty"), count(cs, "CS"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if cache == "legacy" and stable(empty.stdout, "empty") != stable(cs.stdout, "CS"):
-        raise AssertionError(f"{instance.name}: legacy view-only CS changed the search")
     if "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in empty.stdout:
         raise AssertionError("empty simplifier ablation was not reported")
     if "c o simplification ablation = BICP, SB-LP, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP" not in cs.stdout:
@@ -106,9 +104,7 @@ def check_case(
             stat(cs.stdout, "BRS open", "CS") > 0):
         raise AssertionError("enabled CS was not called")
     commits = stat(cs.stdout, "CS commits", "CS")
-    if cache == "legacy" and commits != 0:
-        raise AssertionError("legacy CS published an overlay")
-    if cache != "legacy" and require_commit and commits == 0:
+    if require_commit and commits == 0:
         raise AssertionError(f"{cache}: CS did not publish the required residual row")
 
 
@@ -152,7 +148,7 @@ def main() -> int:
     ):
         check_case(solver, cases / filename)
 
-    for cache in ("legacy", "bypass", "residual"):
+    for cache in (0, 20):
         check_case(solver, cases / "two_components.opb", cache)
 
     rng = random.Random(0x3A2026)
@@ -165,9 +161,9 @@ def main() -> int:
             "* #variable= 3 #constraint= 1\n"
             "+6 x1 +5 x2 +4 x3 >= 10 ;\n"
         )
-        check_case(solver, commit, "legacy")
-        check_case(solver, commit, "bypass", require_commit=True)
-        check_case(solver, commit, "residual", require_commit=True)
+
+        check_case(solver, commit, 0, require_commit=True)
+        check_case(solver, commit, 20, require_commit=True)
         while accepted < 20 and attempts < 600:
             attempts += 1
             instance = root / f"random_{accepted:02d}.opb"

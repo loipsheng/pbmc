@@ -19,28 +19,28 @@ from mc_oracle import count_models
 _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
     "Cache insert",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
 
 
 def run(
-    solver: Path, instance: Path, cache: str, ablation: str
+    solver: Path, instance: Path, cache: int, ablation: str
 ) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
-            str(solver), "-verb=2",
-            "-no-td",
+            str(solver),
+            "-heuristic=legacy",
             "-mode=0",
 
-            f"-simp-cache={cache}",
+            f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",
             str(instance),
@@ -85,7 +85,7 @@ def stable(output: str, label: str) -> dict[str, str]:
 def check_case(
     solver: Path,
     instance: Path,
-    cache: str = "residual",
+    cache: int = 20,
     require_proof: bool | None = True,
 ) -> None:
     expected = count_models(instance)
@@ -94,10 +94,6 @@ def check_case(
     values = (count(empty, "empty"), count(rup, "RUP"))
     if values != (expected, expected):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")
-    if cache == "legacy" and stable(empty.stdout, "empty") != stable(
-        rup.stdout, "RUP"
-    ):
-        raise AssertionError(f"{instance.name}: legacy RUP changed the search")
     if (
         "c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP"
         not in empty.stdout
@@ -122,9 +118,7 @@ def check_case(
         raise AssertionError(f"{instance.name}/{cache}: RUP found no proof")
     if require_proof is False and proofs != 0:
         raise AssertionError(f"{instance.name}/{cache}: RUP false deletion proof")
-    if cache == "legacy" and (revalidations != 0 or commits != 0 or removed != 0):
-        raise AssertionError("legacy RUP published an inactive overlay")
-    if cache != "legacy" and require_proof is True:
+    if require_proof is True:
         if commits == 0 or removed != commits or revalidations != commits:
             raise AssertionError(f"{cache}: RUP commit/revalidation mismatch")
 
@@ -211,7 +205,7 @@ def main() -> int:
         check_case(solver, root / "branch.opb", require_proof=None)
         check_case(solver, root / "no_proof.opb", require_proof=False)
 
-        for cache in ("legacy", "bypass", "residual"):
+        for cache in (0, 20):
             check_case(solver, root / "positive.opb", cache=cache)
 
         rng = random.Random(0x4D2026)

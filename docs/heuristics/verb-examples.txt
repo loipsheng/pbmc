@@ -1,0 +1,282 @@
+$ ./pbmc -heuristic=dhp-p -ablation=1:2:3:4:5:6:7:8:9:10 -verb=0 tests/examples/exactly-one.opb
+[stdout]
+Status: SATISFIABLE
+Counting mode: mc
+Number of solutions: 3
+
+$ ./pbmc -heuristic=dhp-p -ablation=1:2:3:4:5:6:7:8:9:10 -verb=1 tests/examples/exactly-one.opb
+[stderr]
+[INFO] Branch heuristic: dhp-p
+[INFO] Input size: 3 variables, 1 constraints
+[INFO] Simplification: fixed BRS
+[INFO] Disabled simplifications: BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP
+[INFO] Cache admission max cells (N*M) = 20
+[INFO] Cache max insertion age = 51200
+[stdout]
+*************************************
+Input constraints: tests/examples/exactly-one.opb
+Status: SATISFIABLE
+Number of solutions: 3
+Select_variable count: 2
+Conflicts: 0
+Decompose count: 0
+Cache lookups: 2
+Cache hits: 0
+Cache misses: 2
+Cache hit ratio: 0.00%
+Peak number of cache entries: 3
+Simplification time (s): 0.000012
+Simplification time ratio: 5.55%
+Run time (s): 0.000215
+CPU time (s): 0.000000
+Peak RSS (MB): 11.000
+*************************************
+
+$ ./pbmc -heuristic=dhp-p -ablation=1:2:3:4:5:6:7:8:9:10 -verb=2 tests/examples/exactly-one.opb
+[stdout]
+c o FPU precision set to double for repeatability.
+c o PBMC-0.0
+c o Reading from the file tests/examples/exactly-one.opb ...
+c o Branch heuristic      = dhp-p
+c o Heuristic policy      = 1
+c o Heuristic seed        = 1
+c o Heuristic pool        = on
+c o Heuristic TD          = off
+c o Heuristic VCIS        = off
+c o Coefficient phase     = on
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o Tree decomposition    = off
+c o [Root input]
+c o Root declared vars     = 3
+c o Root declared rows     = 1
+c o Root parsed vars       = 3
+c o Root active vars       = 3
+c o Root parsed rows       = 1
+c o Root equalities        = 1
+c o Root input terms       = 3
+c o Root nonzeros          = 3
+c o Root empty supports    = 0
+c o Root max support       = 3
+c o Root max degree        = 1
+c o Root mean degree       = 1.000000
+c o Root density           = 1.000000
+c o Root feature seconds   = 0.000001
+c o Root feature bytes     = 96
+c o Root feature entries   = 6
+c o [Statistics]
+c o equality groups        = 1 (attached dirs 2, root-true dirs 0)
+c o simplification baseline = BRS (native propagation + RIR)
+c o simplification ablation = BICP, SB-LP, CS+GCD, Cardinality, SC, SC-LP, RPR, RSR, RUP, RIR-LP
+c o simplification calls    = 5          
+c o simplification changed  = 3          
+c o simplification conflict = 0          
+c o simplification nodes    = 5          
+c o Normalize row wakes     = 0          
+c o Normalize occurrences   = 0          
+c o simplification time     = 0.000014 s
+c o LP backend              = GLPK
+c o BRS calls             = 5          
+c o BRS rows              = 10         
+c o BRS open              = 4          
+c o BRS satisfied         = 6          
+c o BRS active rows         = 10         
+c o BRS row scans           = 0          
+c o BRS reused checks       = 10         
+c o BRS equality rows       = 10         
+c o BRS proposals           = 3          
+c o BRS removed rows        = 6          
+c o BRS commits             = 3          
+c o BICP calls              = 0          
+c o BICP candidates         = 0          
+c o BICP probes             = 0          
+c o BICP complete           = 0          
+c o BICP conflicts          = 0          
+c o BICP unknown            = 0          
+c o BICP failed             = 0          
+c o BICP common             = 0          
+c o BICP unsat              = 0          
+c o BICP implied            = 0          
+c o BICP work               = 0          
+c o SB-LP calls             = 0          
+c o SB-LP rows              = 0          
+c o SB-LP variables         = 0          
+c o SB-LP targets           = 0          
+c o SB-LP MIP calls         = 0          
+c o SB-LP candidates        = 0          
+c o SB-LP exact checks      = 0          
+c o SB-LP exact passed      = 0          
+c o SB-LP exact rejected    = 0          
+c o SB-LP numeric rejected  = 0          
+c o SB-LP unknown           = 0          
+c o SB-LP implied           = 0          
+c o SB-LP conflicts         = 0          
+c o SB-LP work              = 0          
+c o SB-LP time              = 0.000000 s
+c o SB-LP GLPK time = 0.000000000 s
+c o SB-LP exact time = 0.000000000 s
+c o SB-LP exact solve time = 0.000000000 s
+c o SB-LP exact overhead time = 0.000000000 s
+c o SB-LP other time = 0.000000000 s
+c o SC-LP calls             = 0          
+c o SC-LP rows              = 0          
+c o SC-LP target terms      = 0          
+c o SC-LP targets           = 0          
+c o SC-LP MIP calls         = 0          
+c o SC-LP candidates        = 0          
+c o SC-LP exact checks      = 0          
+c o SC-LP exact passed      = 0          
+c o SC-LP exact rejected    = 0          
+c o SC-LP numeric rejected  = 0          
+c o SC-LP unknown           = 0          
+c o SC-LP coefficients      = 0          
+c o SC-LP redundant         = 0          
+c o SC-LP removed rows      = 0          
+c o SC-LP commits           = 0          
+c o SC-LP work              = 0          
+c o SC-LP time              = 0.000000 s
+c o SC-LP GLPK time = 0.000000000 s
+c o SC-LP exact time = 0.000000000 s
+c o SC-LP exact solve time = 0.000000000 s
+c o SC-LP exact overhead time = 0.000000000 s
+c o SC-LP other time = 0.000000000 s
+c o RIR-LP calls            = 0          
+c o RIR-LP rows             = 0          
+c o RIR-LP equality rows    = 0          
+c o RIR-LP targets          = 0          
+c o RIR-LP MIP calls        = 0          
+c o RIR-LP candidates       = 0          
+c o RIR-LP exact checks     = 0          
+c o RIR-LP exact passed     = 0          
+c o RIR-LP exact rejected   = 0          
+c o RIR-LP numeric rejected = 0          
+c o RIR-LP unknown          = 0          
+c o RIR-LP revalidations    = 0          
+c o RIR-LP removed rows     = 0          
+c o RIR-LP commits          = 0          
+c o RIR-LP conflicts        = 0          
+c o RIR-LP work             = 0          
+c o RIR-LP time             = 0.000000 s
+c o RIR-LP GLPK time = 0.000000000 s
+c o RIR-LP exact time = 0.000000000 s
+c o RIR-LP exact solve time = 0.000000000 s
+c o RIR-LP exact overhead time = 0.000000000 s
+c o RIR-LP other time = 0.000000000 s
+c o CS calls                = 0          
+c o CS rows                 = 0          
+c o CS clean skips          = 0          
+c o CS equality rows        = 0          
+c o CS changed rows         = 0          
+c o CS coefficients         = 0          
+c o CS commits              = 0          
+c o GCD calls               = 0          
+c o GCD rows                = 0          
+c o GCD clean skips         = 0          
+c o GCD equality rows       = 0          
+c o GCD changed rows        = 0          
+c o GCD commits             = 0          
+c o Cardinality calls       = 0          
+c o Cardinality rows        = 0          
+c o Cardinality clean skips = 0          
+c o Cardinality equality rows = 0          
+c o Cardinality changed rows = 0          
+c o Cardinality commits     = 0          
+c o SC calls                = 0          
+c o SC rows                 = 0          
+c o SC pairs                = 0          
+c o SC occurrence visits    = 0          
+c o SC candidate helpers    = 0          
+c o SC lambdas              = 0          
+c o SC proposals            = 0          
+c o SC coefficients         = 0          
+c o SC revalidations        = 0          
+c o SC changed rows         = 0          
+c o SC commits              = 0          
+c o SC work                 = 0          
+c o RPR calls               = 0          
+c o RPR rows                = 0          
+c o RPR equality rows       = 0          
+c o RPR pairs               = 0          
+c o RPR opposite pairs      = 0          
+c o RPR conflicts           = 0          
+c o RPR proposals           = 0          
+c o RPR revalidations       = 0          
+c o RPR removed rows        = 0          
+c o RPR commits             = 0          
+c o RSR calls               = 0          
+c o RSR rows                = 0          
+c o RSR equality rows       = 0          
+c o RSR pairs               = 0          
+c o RSR checks              = 0          
+c o RSR proposals           = 0          
+c o RSR revalidations       = 0          
+c o RSR removed rows        = 0          
+c o RSR commits             = 0          
+c o RSR work                = 0          
+c o RUP calls               = 0          
+c o RUP rows                = 0          
+c o RUP equality rows       = 0          
+c o RUP targets             = 0          
+c o RUP checks              = 0          
+c o RUP proofs              = 0          
+c o RUP revalidations       = 0          
+c o RUP removed rows        = 0          
+c o RUP commits             = 0          
+c o RUP work                = 0          
+c o Overlay rows            = 0
+c o Overlay undo depth      = 0
+c o Overlay changes         = 6          
+c o Overlay undos           = 6          
+c o Overlay next revision   = 7          
+c o Overlay next transaction = 4          
+c o conflicts             = 0
+c o Select_variable count = 2
+c o Heuristic row views   = 1, numeric 0
+c o Heuristic selections  = 2 (fallback 0)
+c o Heuristic failures    = empty-cut 0, zero-degree 0, budget 0, backend 0
+c o Heuristic PaToH calls = 1
+c o Heuristic weights     = updates 0, unmapped 0
+c o Heuristic P queue     = hits 1, skips 0, rebuilds 1
+c o Heuristic SHP         = builds 0, fallback-leaves 0, skips 0, time 0.000000 s
+c o Heuristic time        = view 0.000001, select 0.000054 s
+c o Components            = 3
+c o Split                 = 2
+c o Decompose count       = 0
+c o Cache enabled         = yes
+c o Cache max cells       = 20
+c o Cache admission skip  = 0
+c o Cache age inserts     = 51200
+c o Cache lazy evict      = 0
+c o Cache entry limit     = 1024000
+c o Cache limit cleanups  = 0
+c o Cache limit evict     = 0
+c o Cache bucket grows    = 0
+c o Cache key order       = single-sort
+c o Cache key profiling   = off
+c o Cache lookup          = 2
+c o Cache hit             = 0
+c o Cache insert          = 2
+c o Cache insert dedup    = 0
+c o Template request      = 6
+c o Template reuse        = 0
+c o Template wake         = 0
+c o Template reclaim      = 0
+c o backjumps             = 0
+c o chronological backs   = 3
+c o analysis fallbacks     = 0          
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 3
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.001151 s
+c o Real time   = 0.000191 s
+

@@ -31,6 +31,18 @@ public:
 		return !runPropagationWithoutLearnt(true);
 	}
 
+	bool batchRemovals() {
+		const auto reasons = Reason;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simp_stats.rup_commits != 2 || Reason != reasons) return false;
+		size_t remaining = 0;
+		for (const auto& info : rows_) {
+			const auto* row = simp_rows_.find(info.version);
+			remaining += row == nullptr || row->active;
+		}
+		return remaining == 1 && simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
+	}
+
 	bool removesFirst() {
 		if (rows_.size() < 3) return false;
 		const std::vector<rs::Lit> trail_before = trail;
@@ -44,7 +56,15 @@ public:
 				trail == trail_before && Reason == reasons_before &&
 				constraints.size() == constraints_before && ca.at == allocator_before &&
 				simp_stats.rup_proofs == 1 && simp_stats.rup_revalidations == 1 &&
+				simp_stats.rup_checks == 3 &&
 				simp_stats.rup_removed_rows == 1 && simp_stats.rup_commits == 1;
+	}
+
+	bool scopedLocalProof() {
+		syncAssign();
+		if (cmpmgr.splitComponent(assigns) != 65 || cmpmgr.topComponent().nVars() != 3)
+			return false;
+		return removesFirst() && simp_stats.rup_variables == 3 && getNbVars() >= 259;
 	}
 
 	bool noFalseDelete() {
@@ -149,12 +169,7 @@ public:
 				simp_stats.rup_commits == 0 && simp_rows_.size() == 0;
 	}
 
-	bool legacyProposal() {
-		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rup_calls == 1 && simp_stats.rup_proofs == 1 &&
-				simp_stats.rup_revalidations == 0 &&
-				simp_stats.rup_commits == 0 && simp_rows_.size() == 0;
-	}
+
 
 	bool ablationSkipsRup() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -205,9 +220,9 @@ std::string scanFormula() {
 	return formula.str();
 }
 
-GPMC::Configuration config(GPMC::CacheMode cache, bool disable_rup = false) {
+GPMC::Configuration config(uint64_t cache, bool disable_rup = false) {
 	GPMC::Configuration result;
-	result.cm.cacheMode = cache;
+	result.cm.cacheMaxCells = cache;
 	result.cntr.ablation.insert(GPMC::SimpRule::BICP);
 	result.cntr.ablation.insert(GPMC::SimpRule::CSGCD);
 	result.cntr.ablation.insert(GPMC::SimpRule::SC);
@@ -256,7 +271,7 @@ static int memoryRegression() {
 			"* #variable= 5 #constraint= 2\n"
 			"+1000000000001 x1 +1000000000000 x2 +3 x3 >= 1000000000001 ;\n"
 			"+1000000000001 x1 +1000000000000 x4 +3 x5 >= 1000000000001 ;\n"}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.repeatProofs(10)) return 22;
@@ -277,65 +292,80 @@ static int memoryRegression() {
 
 int main(int argc, char** argv) {
 	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
+	{
+		auto options = config(20);
+		RupCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 3\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n") ||
+				!counter.batchRemovals()) return 31;
+	}
 	for (const char* formula : {kPositive, kNegative, kCoefficients}) {
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.removesFirst()) return 1;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kNoProof) || !counter.noFalseDelete()) return 2;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kEquality) || !counter.equalityDirection()) return 3;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kBranch) || !counter.branchRollback()) return 4;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kReason) || !counter.liveReasonRollback()) return 5;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.overlayHelperBlocked()) return 6;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS);
+		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kNoProof) || !counter.learnedIgnored()) return 7;
 	}
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::RESIDUAL);
+		GPMC::Configuration options = config(20);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(scanFormula()) || !counter.scanAll()) return 8;
 	}
+
 	{
-		GPMC::Configuration options = config(GPMC::CacheMode::LEGACY);
-		RupCounter counter(options);
-		counter.init();
-		if (!counter.prepare(kPositive) || !counter.legacyProposal()) return 9;
-	}
-	{
-		GPMC::Configuration options = config(GPMC::CacheMode::BYPASS, true);
+		GPMC::Configuration options = config(0, true);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(kPositive) || !counter.ablationSkipsRup()) return 10;
 	}
+	{
+		std::ostringstream formula;
+		formula << "* #variable= 259 #constraint= 67\n"
+				"+1 x1 +1 x3 >= 1 ;\n+1 x1 +1 x2 >= 1 ;\n+1 ~x2 +1 x3 >= 1 ;\n";
+		for (int first = 4; first <= 256; first += 4)
+			formula << "+1 x" << first << " +1 x" << first+1 << " +1 x" << first+2
+					<< " +1 x" << first+3 << " >= 1 ;\n";
+		auto options = config(0); RupCounter counter(options); counter.init();
+		if (!counter.prepare(formula.str()) || !counter.scopedLocalProof()) return 20;
+	}
+
 	return 0;
 }

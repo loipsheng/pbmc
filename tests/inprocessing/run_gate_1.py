@@ -18,12 +18,12 @@ _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 _STABLE_STATS = (
     "equality groups",
     "conflicts",
-    "decisions",
+    "Select_variable count",
     "Components",
     "Split",
     "Cache lookup",
     "Cache hit",
-    "Cache reduce",
+    "Cache limit cleanups",
     "backjumps",
     "chronological backs",
 )
@@ -31,7 +31,7 @@ _STABLE_STATS = (
 
 def run_solver(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-verb=2", "-no-td", *options, str(instance)],
+        [str(solver), "-heuristic=legacy", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -77,7 +77,7 @@ def simplification_stats(output: str, label: str) -> None:
                  "SB-LP", "SC-LP", "RIR-LP"):
         if re.search(rf"^c o {re.escape(rule)} calls\s+=\s+[1-9]", output, re.MULTILINE):
             raise AssertionError(f"{label}: ablated {rule} ran")
-    if "c o Cache mode            = residual" not in output:
+    if "c o Cache enabled         = yes" not in output:
         raise AssertionError(f"{label}: residual cache mode was not reported\n{output}")
 
 

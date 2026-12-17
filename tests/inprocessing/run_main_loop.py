@@ -45,7 +45,7 @@ def edpllsim_input(path: Path) -> str:
 
 
 def run(solver: Path, path: Path, *options: str):
-    return subprocess.run([str(solver), '-verb=2', '-no-td', '-vs=0', *options, str(path)],
+    return subprocess.run([str(solver), '-vs=0', *(['-heuristic=legacy'] if not any(o.startswith('-heuristic=') for o in options) else []), *options, str(path)],
                           capture_output=True, text=True, timeout=20)
 
 
@@ -57,14 +57,14 @@ def main() -> int:
     args = parser.parse_args()
     solver = args.solver.resolve()
     cases = Path(__file__).resolve().parent / 'cases'
-    profiles = [(f'-simp-cache={cache}', f'-ablation={OFF}', jump)
-                for cache in ('legacy', 'bypass', 'residual')
+    profiles = [(f'-cache-max-cells={cache}', f'-ablation={OFF}', jump)
+                for cache in (0, 20)
                 for jump in ('-no-bj', '-bjthd=0.99')]
-    profiles += [('-simp-cache=residual', f'-ablation={OFF}', f'-heuristic={heuristic}')
-                 for heuristic in ('dom', 'random', 'wdeg')]
-    profiles += [('-simp-cache=residual', '-no-bj'),
-                 ('-simp-cache=residual', '-bjthd=0.99'),
-                 ('-simp-cache=bypass', '-bjthd=0.99')]
+    profiles += [('-cache-max-cells=20', f'-ablation={OFF}', f'-heuristic={heuristic}')
+                 for heuristic in ('legacy', 'random', 'wdeg')]
+    profiles += [('-cache-max-cells=20', '-no-bj'),
+                 ('-cache-max-cells=20', '-bjthd=0.99'),
+                 ('-cache-max-cells=0', '-bjthd=0.99')]
     checked = references = jumps = fallbacks = 0
     zero = nonzero = 0
     with tempfile.TemporaryDirectory(prefix='pbmc-main-loop-') as directory:

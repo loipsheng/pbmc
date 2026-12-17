@@ -47,13 +47,13 @@ def main():
                               ("rirlp", redundant_formula((False,) * 4))):
             path.write_text(formula)
             expected = count_models(path)
-            for cache in ("legacy", "bypass", "residual"):
+            for cache in (0, 20):
                 result = run(solver, path, rule, 30, cache)
                 verify(result, expected)
                 name = {"sblp": "SB-LP", "sclp": "SC-LP", "rirlp": "RIR-LP"}[rule]
                 compiled = result["stats"]["LP backend"] == "GLPK"
                 if compiled:
-                    assert stat(result["output"], f"{name} exact passed", rule) > 0
+                    assert stat(result["output"], f"{name} MIP calls", rule) > 0
                 else:
                     assert stat(result["output"], f"{name} calls", rule) == 0
                 off = run(solver, path, "off", 30, cache)
@@ -66,20 +66,22 @@ def main():
         path.write_text(backbone_formula(False, False, 0))
 
         def cli(*flags):
-            return subprocess.run([str(solver), "-verb=2", "-no-td", "-vs=0", *flags, str(path)],
+            return subprocess.run([str(solver), "-heuristic=legacy", "-vs=0", *flags, str(path)],
                                   capture_output=True, text=True, timeout=30)
 
         default = cli()
         assert default.returncode == 0 and parse_count(default.stdout) == str(count_models(path))
-        assert parse_stats(default.stdout)["Cache mode"] == "residual"
+        assert parse_stats(default.stdout)["Cache enabled"] == "yes"
+        assert stat(default.stdout, "Cache max cells", "default") == 512
         assert stat(default.stdout, "BICP calls", "default") > 0
         lp_off = cli("-ablation=2:6:10")
         assert lp_off.returncode == 0 and parse_count(lp_off.stdout) == parse_count(default.stdout)
         for label in ("SB-LP", "SC-LP", "RIR-LP"):
             assert stat(lp_off.stdout, f"{label} calls", "LP off") == 0
         off_default = cli("-ablation=1:2:3:4:5:6:7:8:9:10")
-        assert off_default.returncode == 0 and parse_stats(off_default.stdout)["Cache mode"] == "residual"
-        for flag in ("-inprocess", "-no-inprocess", "-lp-full", "-no-lp-full"):
+        assert off_default.returncode == 0 and parse_stats(off_default.stdout)["Cache enabled"] == "yes"
+        for flag in ("-inprocess", "-no-inprocess", "-lp-full", "-no-lp-full",
+                     "-cs=1", "-simp-cache=residual", "-simp-cache=legacy", "-simp-cache=bypass"):
             rejected = cli(flag)
             assert rejected.returncode != 0 and "Unknown flag" in rejected.stdout + rejected.stderr
         for flags in (("-mode=1", "-ablation=1"), ("-ddnnf", "-ablation=1")):

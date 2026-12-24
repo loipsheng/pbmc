@@ -153,11 +153,10 @@ public:
 
 	bool implicationStartsNewCheck() {
 		config.ablation.erase(GPMC::SimpRule::BICP);
-		if (simplifyNode().status != GPMC::SimpStatus::IMPLIED ||
-				simp_stats.brs_calls != 1 || simp_stats.brs_open != 2)
-			return false;
-		if (runPropagationWithoutLearnt(true)) return false;
-		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+		const auto result = simplifyNode();
+		return result.status == GPMC::SimpStatus::ROW_REMOVED && result.solved &&
+				qhead == static_cast<int>(trail.size()) &&
+				simp_stats.brs_calls == 2 && simp_stats.brs_open == 2 &&
 				simp_stats.brs_satisfied == 2 && sharedChecks();
 	}
 

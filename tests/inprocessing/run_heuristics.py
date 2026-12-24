@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--solver", required=True, type=Path)
     parser.add_argument("--patoh", action="store_true")
     args = parser.parse_args()
-    modes = ["legacy", "td", "vcis", "random", "bc", "wdeg", "domwdeg", "bc-p", "domwdeg-p"]
+    modes = ["legacy", "td", "vcis", "bc", "bc-p", "wdeg", "wdeg-p"]
     if args.patoh:
         modes.extend(("dhp", "dhp-p", "shp"))
     checks = 0
@@ -81,10 +81,6 @@ def main():
                             views = re.search(r"Heuristic row views\s+= (\d+), numeric (\d+)", result.stdout)
                             if not views or tuple(map(int, views.groups())) != (int(queue[3]), 0):
                                 raise AssertionError("structural pool hit built unused residual rows")
-                    if mode == "random":
-                        views = re.search(r"Heuristic row views\s+= (\d+), numeric (\d+)", result.stdout)
-                        if views and any(map(int, views.groups())):
-                            raise AssertionError("variable-only heuristic built residual rows")
                     if mode == "shp":
                         builds = re.search(r"Heuristic SHP\s+= builds (\d+)", result.stdout)
                         if builds and int(builds[1]) > 1:
@@ -95,6 +91,7 @@ def main():
         if not all(dynamic_hits.values()):
             raise AssertionError("a dynamic P mode never reused a candidate pool")
         for options in (("-heuristic=unknown",), ("-heuristic=dom",), ("-heuristic=gap",),
+                        ("-heuristic=domwdeg",), ("-heuristic=domwdeg-p",), ("-heuristic=random",),
                         ("-heuristic=gap-tight-p",), ("-heuristic=dyvcis", "-vs=0"),
                         ("-heuristic=external",), ("-varscore=file.txt",), ("-heuristic=bc", "-mode=2"),
                         ("-td",), ("-no-td",), ("-vcis=on",), ("-vcis-pool-size=16",),

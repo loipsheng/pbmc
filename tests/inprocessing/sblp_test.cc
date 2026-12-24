@@ -33,23 +33,27 @@ public:
 
 	bool rootBackbone() {
 		const GPMC::SimpResult result = simplifyNode();
-		return result.status == GPMC::SimpStatus::IMPLIED &&
+		return result.status == GPMC::SimpStatus::ROW_REMOVED &&
+				qhead == static_cast<int>(trail.size()) &&
 				rs::isTrue(Level, 1) && simp_stats.sblp_candidates >= 1 &&
 				simp_stats.sblp_implied == 1;
 	}
 
 	bool batchBackbones() {
-		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+		const auto result = simplifyNode();
+		return result.status == GPMC::SimpStatus::ROW_REMOVED && result.solved &&
+				qhead == static_cast<int>(trail.size()) &&
 				rs::isTrue(Level, 1) && rs::isTrue(Level, -4) &&
 				simp_stats.sblp_calls == 1 && simp_stats.sblp_targets == 6 &&
-				simp_stats.sblp_implied == 2 && !runPropagationWithoutLearnt(true);
+				simp_stats.sblp_implied == 2;
 	}
 
 	bool guardedReasonRollback() {
 		decide(1);
 		if (runPropagationWithoutLearnt(true) || rs::isTrue(Level, 2)) return false;
 		const GPMC::SimpResult result = simplifyNode();
-		if (result.status != GPMC::SimpStatus::IMPLIED ||
+		if (result.status != GPMC::SimpStatus::ROW_REMOVED ||
+				qhead != static_cast<int>(trail.size()) ||
 				!rs::isTrue(Level, 2) || Reason[2] == rs::CRef_Undef ||
 				ca[Reason[2]].getOrigin() != rs::Origin::LEARNED)
 			return false;
@@ -61,7 +65,8 @@ public:
 
 	bool equalityDirections() {
 		if (groups_.size() != 1 || !validGroup(groups_[0], rows_)) return false;
-		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+				qhead == static_cast<int>(trail.size()) &&
 				rs::isTrue(Level, 1) && rs::isTrue(Level, -2) &&
 				simp_stats.sblp_implied == 2 && validGroup(groups_[0], rows_);
 	}

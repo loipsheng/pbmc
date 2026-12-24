@@ -61,14 +61,14 @@ void PBcounter::load(std::istream& in)
 {
 	pbins.load(in);
 	root_k = {};
-	if (config.optionalSimplification())
+	if (config.adaptiveSC())
 		root_k.compute(pbins.root, pbins.clauses);
 
 	progress = LOADED;
 }
 //=================================================================================================
 // Preprocessing
-SimpResult PBcounter::simplifyNode(SimpPass& pass)
+SimpResult PBcounter::simplifyNode(rs::CeSuper& native_conflict)
 {
 
 	std::vector<int> prefix;
@@ -89,7 +89,8 @@ SimpResult PBcounter::simplifyNode(SimpPass& pass)
 	validateRows(true);
 	simp_rows_.validate(decisionLevel());
 #endif
-	const SimpResult result = Simplifier::run(*this, pass);
+	const size_t assigned_before = trail.size();
+	const SimpResult result = Simplifier::run(*this, native_conflict);
 #ifndef NDEBUG
 	simp_rows_.validate(decisionLevel());
 #endif
@@ -99,6 +100,7 @@ SimpResult PBcounter::simplifyNode(SimpPass& pass)
 
 	switch(result.status) {
 	case SimpStatus::UNCHANGED:
+		if (trail.size() != assigned_before) ++simp_stats.changed;
 		break;
 	case SimpStatus::IMPLIED:
 	case SimpStatus::ROW_CHANGED:
@@ -106,7 +108,7 @@ SimpResult PBcounter::simplifyNode(SimpPass& pass)
 		simp_stats.changed++;
 		break;
 	case SimpStatus::CONFLICT:
-		simp_stats.conflicts++;
+		if (!native_conflict) ++simp_stats.conflicts;
 		break;
 	}
 	return result;
@@ -400,7 +402,7 @@ void PBcounter::checkpointVector(std::vector<V_data> &source, std::vector<V_data
 // RS solver modified methods:
 
 // from rs solver, just removed the processLearntStack call, to call processLearntStack in conflict analysis routine instead
-rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation){
+rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation, bool probing){
 	while (qhead < (int)trail.size()) {
 		rs::Lit p = trail[qhead++];
 		std::vector<rs::Watch>& ws = adj[-p];
@@ -423,7 +425,7 @@ rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation){
 				--qhead;
 				rs::Constr& C = ca[cr];
 				// A speculative probe restores assignments and leaves heuristic state alone.
-				if (!simp_active_ && !C.isLocked()) {
+				if (!probing && !C.isLocked()) {
 					cBumpActivity(C);
 					recomputeLBD(C);
 				}
@@ -439,7 +441,7 @@ rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation){
 
 				// BICP calls this routine under temporary assumptions. Only real
 				// search failures contribute to persistent heuristic history.
-				if (!simp_active_) cmpmgr.bumpHeuristicConflict(C.id);
+				if (!probing) cmpmgr.bumpHeuristicConflict(C.id);
 				return C.toExpanded(cePools);
 			}
 		}
@@ -482,7 +484,6 @@ void PBcounter::count_main()
 	cmpmgr.init(nVars(), this->constraints, this->ca, rows_, &simp_rows_);
 	validateRows(true);
 
-	SimpPass pass;
 	for(;;) {
 		assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
 		if(rs::asynch_interrupt) return;
@@ -490,20 +491,7 @@ void PBcounter::count_main()
 		rs::CeSuper confl = runPropagationWithoutLearnt(true);
 
 		SimpResult simplified;
-		if(!confl) {
-			simplified = simplifyNode(pass);
-			if (simplified.status == SimpStatus::IMPLIED) continue;
-			if (!simplified.solved && simplified.status != SimpStatus::CONFLICT &&
-					(simplified.status == SimpStatus::ROW_CHANGED ||
-					 simplified.status == SimpStatus::ROW_REMOVED || pass.implied)) {
-				pass = {};
-				continue; // start the next complete pass
-			}
-			if (!simplified.solved && simplified.status != SimpStatus::UNCHANGED &&
-					simplified.status != SimpStatus::CONFLICT)
-				throw std::logic_error("simplification returned an unhandled search state");
-		}
-		pass = {}; // backtracking and decomposition start a fresh pass
+		if (!confl) simplified = simplifyNode(confl);
 
 		if(confl){
 			// CONFLICT
@@ -842,8 +830,6 @@ void PBcounter::printStats() const
 				printf("c o SC-LP numeric rejected  = %-11"PRIu64"\n", simp_stats.sclp_numeric_rejected);
 				printf("c o SC-LP unknown           = %-11"PRIu64"\n", simp_stats.sclp_unknown);
 				printf("c o SC-LP coefficients      = %-11"PRIu64"\n", simp_stats.sclp_coefficients);
-				printf("c o SC-LP redundant         = %-11"PRIu64"\n", simp_stats.sclp_redundant);
-				printf("c o SC-LP removed rows      = %-11"PRIu64"\n", simp_stats.sclp_removed_rows);
 				printf("c o SC-LP commits           = %-11"PRIu64"\n", simp_stats.sclp_commits);
 				printf("c o SC-LP work              = %-11"PRIu64"\n", simp_stats.sclp_work);
 				printf("c o SC-LP time              = %.6f s\n", simp_stats.sclp_seconds);
@@ -892,6 +878,7 @@ void PBcounter::printStats() const
 				printf("c o SC coefficients         = %-11"PRIu64"\n", simp_stats.sc_coefficients);
 				printf("c o SC revalidations        = %-11"PRIu64"\n", simp_stats.sc_revalidations);
 				printf("c o SC changed rows         = %-11"PRIu64"\n", simp_stats.sc_changed_rows);
+				printf("c o SC conflicts            = %-11"PRIu64"\n", simp_stats.sc_conflicts);
 				printf("c o SC commits              = %-11"PRIu64"\n", simp_stats.sc_commits);
 				printf("c o SC work                 = %-11"PRIu64"\n", simp_stats.sc_work);
 				printf("c o RPR calls               = %-11"PRIu64"\n", simp_stats.rpr_calls);

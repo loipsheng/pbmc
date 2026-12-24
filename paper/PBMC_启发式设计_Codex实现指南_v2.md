@@ -11,7 +11,7 @@
 | TD 分数 | `src/core/Counter.cc::computeTDScore` | 按 TD 质心距离缩放至 coef；实际可能因变量数、密度或树宽条件跳过 |
 | 最终选择 | `src/core/ComponentManager.cc::pickBranchVar` 的 PB 重载 | VS=1 以 exscore 为首关键字，再频率，再 activity；VS=0 使用频率与 exscore 之和及活动度阈值 |
 | 相位使用 | `src/core/Main.cc`、`Counter.cc::copyPBInsPhase/count_main` | Main 按 useCoeffPhase 决定是否复制系数相位，count_main 从 phase 决定第一分支 |
-| 已迁移的结构策略 | `src/core/heuristic.h/.cc` | Random、Wdeg、DomWdeg、DHP、DHP-P、BC、BC-P、DomWdeg-P、SHP |
+| 已迁移的结构策略 | `src/core/heuristic.h/.cc` | Wdeg、Wdeg-P、DHP、DHP-P、BC、BC-P、SHP |
 | 当前残余行视图 | `ComponentManager::effectiveRow/buildHeuristicView` | 读取化简覆盖层、扣除真实赋值贡献；结构视图保存支持，numeric=true 时保存精确系数和 gap |
 | P 状态 | `HeuristicPathState`、Component 和 Decision | 不可变候选顺序与分支独立游标；第二值分支和子组件从决策快照继承 |
 | 当前配置 | `src/core/Config.cc/.h` | heuristic 默认 vcis；支持 TD、静态/动态 VCIS 与结构策略的统一名称；随机种子默认 1 |
@@ -142,7 +142,7 @@ VS=0 的动态接线和相位独立控制仍未实现。不增加 only、static 
 
 ## 4 P 模式设计与已有结构 P 的区别
 
-现有 DHP-P 保存全部割集，BC-P 保存最高中心性并列者，DomWdeg-P 保存最小比值并列者。它们不使用 Top-K，也没有可配置 pool_size。SHP 使用独立的根静态顺序游标。
+现有 DHP-P 保存全部割集，BC-P 保存最高中心性并列者，Wdeg-P 保存最高正 Wdeg 并列者。它们不使用 Top-K，也没有可配置 pool_size。SHP 使用独立的根静态顺序游标。
 
 没有 -P 的策略不建立、不消费、不继承可复用候选池。每次选择所需的 eligible 集合、临时评分数组或一次性割集不属于持久候选池。非 P 的 DHP/BC 每次决策重算，Legacy 读取静态 exscore；新增非 P 动态模式在每次决策前重新计算动态项。公共状态结构中存在空 pending 字段不代表该模式启用了池。
 
@@ -164,7 +164,7 @@ VS=0 的动态接线和相位独立控制仍未实现。不增加 only、static 
 
 ## 6 DHP 等已有实现的边界
 
-DHP、DHP-P、BC、BC-P、SHP、Random、Wdeg、DomWdeg、DomWdeg-P 已有代码及回归测试。DHP 使用“约束为顶点、变量为超边”的对偶超图；PaToH seed 默认 1，每次调用显式设定。SHP 在根稳定后、首次分解前按广度顺序建立静态排列，之后只扫描分支局部游标。
+DHP、DHP-P、BC、BC-P、SHP、Wdeg、Wdeg-P 已有代码及回归测试。DHP 使用“约束为顶点、变量为超边”的对偶超图；PaToH seed 默认 1，每次调用显式设定。SHP 在根稳定后、首次分解前按广度顺序建立静态排列，之后只扫描分支局部游标。
 
 这些策略位于独立 HeuristicEngine 路径，不自动叠加 TD 的 exscore。不要为了实现动态 VCIS 修改它们的数学定义，也不把 DHP-P 当作 Gap-P 的替代实现。新数值字段和接口须保持这些策略及其默认选择行为回归。
 

@@ -32,6 +32,20 @@ public:
 		return 0;
 	}
 
+	bool adaptiveThreshold() {
+		if (root_k.k != 2 || runPropagationWithoutLearnt(true) || !trail.empty()) return false;
+		if (simplifyNode().status == GPMC::SimpStatus::CONFLICT ||
+				simp_stats.sclp_calls != 1 || simp_stats.sc_calls != 0) return false;
+
+		// Two manual assignments leave exactly K variables in the same component.
+		decide(1);
+		if (runPropagationWithoutLearnt(true)) return false;
+		decide(-2);
+		if (runPropagationWithoutLearnt(true) || trail.size() != 2) return false;
+		return simplifyNode().status != GPMC::SimpStatus::CONFLICT &&
+				simp_stats.sclp_calls == 1 && simp_stats.sc_calls == 1;
+	}
+
 	bool commit(rs::Lit literal, Int replacement, bool check_fixpoint = true) {
 		if (rows_.size() < 2 || rows_.front().state != RowState::ATTACHED)
 			return false;
@@ -81,11 +95,12 @@ public:
 	bool batchIsSequential() {
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
 		const GPMC::SimpRow* view = simp_rows_.find(rows_.front().version);
-		if (view == nullptr || view->content.rhs != 7 ||
-				view->content.coeffs != std::vector<Int>({5, 5, 2, 1}))
+		if (view == nullptr || view->content.rhs != 3 ||
+				view->content.coeffs != std::vector<Int>({2, 2, 1, 1}))
 			return false;
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_stats.sc_commits == 1 && simp_stats.sc_changed_rows == 1;
+		return simp_stats.sc_commits == 1 && simp_stats.sc_changed_rows == 1 &&
+				simp_stats.sc_coefficients == 2;
 	}
 
 	bool equalityCommit() {
@@ -225,6 +240,17 @@ GPMC::Configuration scConfig(
 }
 
 int main() {
+	{
+		GPMC::Configuration config = scConfig();
+		config.cntr.ablation.erase(GPMC::SimpRule::SCLP);
+		SCTestCounter counter(config);
+		counter.init();
+		const std::string formula =
+				"* #variable= 4 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
+				"+1 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.adaptiveThreshold()) return 25;
+	}
 	const std::string positive =
 			"* #variable= 3 #constraint= 2\n"
 			"+8 x1 +3 x2 +2 x3 >= 5 ;\n"
@@ -302,8 +328,8 @@ int main() {
 		counter.init();
 		const std::string formula =
 				"* #variable= 4 #constraint= 2\n"
-				"+5 x1 +5 x2 +5 x3 +1 x4 >= 7 ;\n"
-				"+1 x1 +1 x2 +1 x3 >= 2 ;\n";
+				"+3 x1 +1 x2 +1 x3 +3 x4 >= 3 ;\n"
+				"+1 x2 +1 x3 >= 1 ;\n";
 		if (!counter.prepare(formula) || !counter.batchIsSequential()) return 8;
 	}
 	{

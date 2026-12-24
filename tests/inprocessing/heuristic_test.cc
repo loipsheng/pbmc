@@ -286,8 +286,7 @@ public:
         if (pool_hit) require(selected == 1, "reusable pool bypasses ranking");
         else if (engine.kind() == BranchHeuristic::Legacy || engine.kind() == BranchHeuristic::DHP)
             require(selected == 2, "PB activity uses one-based RoundingSat IDs");
-        else if (engine.kind() != BranchHeuristic::Random)
-            require(selected == 0, "pool-off follows its base heuristic");
+        else require(selected == 0, "pool-off follows its base heuristic");
         if (!pool_hit && engine.kind() != BranchHeuristic::SHP) {
             require(!cmpmgr.topComponent().heuristic_child.pending,
                     "disabled or non-P mode retains no candidate pool");
@@ -299,8 +298,7 @@ public:
 };
 
 static void selectionIntegrationChecks() {
-    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::Random,
-                     BranchHeuristic::SHP, BranchHeuristic::BC_P, BranchHeuristic::DomWdeg_P,
+    for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::SHP, BranchHeuristic::BC_P, BranchHeuristic::Wdeg_P,
                      BranchHeuristic::DHP_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
         Configuration options;
@@ -334,7 +332,7 @@ static void selectionIntegrationChecks() {
 }
 
 static void persistentEngineChecks(HeuristicEngine& engine) {
-    for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DomWdeg_P, BranchHeuristic::DHP_P}) {
+    for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::Wdeg_P, BranchHeuristic::DHP_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
         engine.configure(kind, 7);
         HeuristicPathState seed{std::make_shared<const std::vector<int>>(
@@ -366,10 +364,11 @@ static void persistentEngineChecks(HeuristicEngine& engine) {
     require(engine.select(clique, bc.child_state).variable == 8,
             "BC-P queue hit does not recompute scores even without work budget");
     engine.setWorkLimit(2000000);
-    engine.configure(BranchHeuristic::DomWdeg_P, 1);
-    auto dw = engine.select(clique);
-    require(dw.variable == 4 && *dw.child_state.pending == std::vector<int>({4, 8}),
-            "DomWdeg-P stores only best-ratio ties");
+    engine.configure(BranchHeuristic::Wdeg_P, 1);
+    auto wdeg = engine.select(clique);
+    require(wdeg.variable == 4 && wdeg.child_state.pending &&
+            *wdeg.child_state.pending == std::vector<int>({4, 8}),
+            "Wdeg-P stores only maximum-weight ties in ID order");
     if (patohAvailable()) {
         engine.configure(BranchHeuristic::DHP_P, 1);
         auto triangle = graph({0, 4, 8}, {{0, 4}, {4, 8}, {0, 8}});
@@ -454,8 +453,7 @@ static void nonPersistentChecks() {
     const auto view = graph({0, 4, 8}, {{0, 4}, {4, 8}});
     const HeuristicPathState stale{std::make_shared<const std::vector<int>>(
         std::vector<int>{8}), 0};
-    for (auto kind : {BranchHeuristic::Random, BranchHeuristic::BC,
-                     BranchHeuristic::DHP, BranchHeuristic::Wdeg, BranchHeuristic::DomWdeg}) {
+    for (auto kind : {BranchHeuristic::BC, BranchHeuristic::DHP, BranchHeuristic::Wdeg}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
         HeuristicEngine engine;
         engine.configure(kind, 7);
@@ -473,7 +471,7 @@ static void nonPersistentChecks() {
         if (kind == BranchHeuristic::DHP)
             require(stats.patoh_calls == 2, "non-P DHP repartitions each decision");
     }
-    for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::DomWdeg_P}) {
+    for (auto kind : {BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::Wdeg_P}) {
         if (requiresPatoh(kind) && !patohAvailable()) continue;
         HeuristicEngine singleton;
         singleton.configure(kind, 7);
@@ -623,14 +621,7 @@ int main() {
         require(engine.stats().unmapped_conflicts == 1, "unmapped conflict");
         engine.reset();
         require(engine.weight(1) == 1, "new instance history reset");
-        engine.configure(BranchHeuristic::DomWdeg, 1);
-        require(engine.select(weighted).variable == 4, "Boolean DomWdeg");
         require(engine.select(graph({0}, {{0}})).variable == var_Undef, "zero degree fallback");
-        engine.configure(BranchHeuristic::Random, 55);
-        std::vector<int> draws;
-        for (int i = 0; i < 20; ++i) draws.push_back(engine.select(path).variable);
-        engine.reset();
-        for (int expected : draws) require(engine.select(path).variable == expected, "random reset seed");
         require(cutVariables(path, {0, 1, 1}) == std::vector<int>{4}, "dual cut extraction");
         if (patohAvailable()) {
             engine.configure(BranchHeuristic::DHP, 1);

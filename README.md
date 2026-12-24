@@ -73,7 +73,7 @@ make JOBS=4
 
 | 参数 | 默认值 | 用途 |
 |---|---|---|
-| `-heuristic-seed=N` | 1 | Random 和 PaToH 的随机种子 |
+| `-heuristic-seed=N` | 1 | PaToH 的分区种子 |
 | `-vs=0` 或 `-vs=1` | 1 | GPMC 评分选择规则。1 依次比较额外评分、出现频率和活动度，0 使用出现频率与额外评分的组合规则。动态 VCIS 要求 1 |
 | `-bj` / `-no-bj` | 开启 | 控制受限非顺序回跳 |
 | `-bjthd=R` | 0.5 | 回跳目标层数与当前层数的比值阈值，取值 0 < R < 1 |
@@ -106,21 +106,22 @@ make JOBS=4
 | `dhp`、`dhp-p` | 对偶超图分区，DHP-P 复用割集候选 |
 | `shp` | 在根节点计算静态超图分区顺序 |
 | `bc`、`bc-p` | 变量共现图的介数中心性，BC-P 复用候选 |
-| `wdeg`、`domwdeg`、`domwdeg-p` | 约束加权度，DomWdeg-P 复用候选 |
+| `wdeg`、`wdeg-p` | 约束加权度，Wdeg-P 复用最高权重的并列候选 |
 | `legacy` | 变量出现频率与冲突活动度 |
 | `td` | 树分解评分 |
 | `vcis` | 树分解与静态 VCIS 评分 |
 | `dyvcis`、`dyvcis-p` | 树分解与动态 VCIS 评分，P 版复用候选 |
 | `dyvcis-tight`、`dyvcis-tight-p` | 树分解与紧度加权的动态 VCIS 评分，P 版复用候选 |
-| `random` | 均匀随机选择未赋值变量 |
 
-`dhp`、`dhp-p`、`shp` 需要 PaToH。`-heuristic-seed=N` 设置 Random 和 PaToH 的随机种子，默认 1。运行时可在 `[INFO] Branch heuristic` 查看所选策略。 [评分与树分解参数](docs/heuristics/README.md)
+`dhp`、`dhp-p`、`shp` 需要 PaToH。`-heuristic-seed=N` 设置 PaToH 的分区种子，默认 1。运行时可在 `[INFO] Branch heuristic` 查看所选策略。 [评分与树分解参数](docs/heuristics/README.md)
 
 #### 简化消融
 
 BRS 包含原生传播和基础 RIR，固定执行。其余技术可按下表编号消融。
 
-每项技术在当前分量上完成一轮扫描，后续技术接收更新后的残余系统。固定变量时先完成原生传播，再从后续阶段继续。整轮有变化才从头开始下一轮，达到不动点后进入分解或枚举。
+每个计数节点先执行 BRS，再按顺序执行一轮可选简化。BICP 和 SB-LP 在各自阶段内批量固定变量，并完成传播、代入和已满足行清理。SC 和 SC-LP 负责缩系数并检查改写行是否冲突。约束阶段和分解直接读取改写后的行。报告冲突时关闭该分支，其余未传播的约束随分量交给后续计数节点。只有无约束的单变量分量计为两个取值。
+
+SC 和 SC-LP 都启用时，从原始输入计算一次自适应阈值 `K`。进入系数阶段时，当前分量的未固定变量数 `N <= K` 则执行 SC，否则执行 SC-LP。只启用一种时直接执行该技术，两种都消融时跳过这一步。
 
 | 编号 | 技术 | 编号 | 技术 |
 |---:|---|---:|---|
@@ -142,7 +143,7 @@ timeout --signal=TERM --kill-after=5s 3600s ./PBCSim benchmarks/opb/auction/auct
 
 ### 按固定顺序跑批量实验
 
-每份清单按文件名的字节顺序排列。对照配置可以使用同一份清单。
+Auction 和 Knapsack 按文件名中的实例编号从 1 排到 1,000。Sensor placement 按六个图子系列分组，每组按实例编号从 1 排到 250。对照配置可以使用同一份清单。[数据集结构统计](docs/inprocessing/pbcsim_benchmark_profile_20261224_CN.md)
 
 | 数据集 | 顺序清单 | 实例数 |
 |---|---|---:|

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "core/pbconstraint.h"
+#include "roundingsat/typedefs.hpp"
 
 namespace GPMC {
 
@@ -36,13 +37,6 @@ struct SimpResult {
 	SimpStatus status = SimpStatus::UNCHANGED;
 	std::vector<RowVersionID> conflict_rows; // real-node conflict premises only
 	bool solved = false; // no open row; the counter still accounts for free variables
-	bool needs_brs = false; // a rewrite exposed an overlay unit or conflict
-};
-
-struct SimpPass {
-	std::size_t next_phase = 0;
-	SimpStatus rows = SimpStatus::UNCHANGED;
-	bool implied = false;
 };
 
 struct SimpRow {
@@ -152,8 +146,6 @@ struct SimpStats {
 	std::uint64_t sclp_numeric_rejected = 0;
 	std::uint64_t sclp_unknown = 0;
 	std::uint64_t sclp_coefficients = 0;
-	std::uint64_t sclp_redundant = 0;
-	std::uint64_t sclp_removed_rows = 0;
 	std::uint64_t sclp_commits = 0;
 	std::uint64_t sclp_work = 0;
 	double sclp_seconds = 0.0;
@@ -202,6 +194,7 @@ struct SimpStats {
 	std::uint64_t sc_coefficients = 0;
 	std::uint64_t sc_revalidations = 0;
 	std::uint64_t sc_changed_rows = 0;
+	std::uint64_t sc_conflicts = 0;
 	std::uint64_t sc_commits = 0;
 	std::uint64_t sc_work = 0;
 	std::uint64_t rpr_calls = 0;
@@ -290,7 +283,7 @@ class Simplifier {
 	};
 
 public:
-	static SimpResult run(PBcounter& counter, SimpPass& pass);
+	static SimpResult run(PBcounter& counter, rs::CeSuper& native_conflict);
 	// Read-only full audit, called automatically only in debug builds.
 	static void auditPropagation(PBcounter& counter);
 
@@ -309,9 +302,14 @@ private:
 	static void rewrite(PBcounter& counter, const RowInfo& row, PBconstraint changed);
 	static SimpResult imply(PBcounter& counter, int literal);
 	static SimpResult brs(PBcounter& counter);
-	static SimpResult bicp(PBcounter& counter);
-	static SimpResult sblp(PBcounter& counter);
+	static SimpResult finishAssignments(PBcounter& counter, rs::CeSuper& native_conflict,
+			SimpResult result);
+	static SimpResult bicp(PBcounter& counter, rs::CeSuper& native_conflict);
+	static SimpResult sblp(PBcounter& counter, rs::CeSuper& native_conflict);
+	static SimpResult probeVariables(PBcounter& counter);
+	static SimpResult optimizeVariableBounds(PBcounter& counter);
 	static SimpResult normalize(PBcounter& counter, unsigned stage);
+	static SimpResult strengthenCoefficients(PBcounter& counter);
 	static SimpResult sc(PBcounter& counter);
 	static SimpResult sclp(PBcounter& counter);
 	static SimpResult rpr(PBcounter& counter);

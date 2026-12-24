@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent all-pair rational oracle for root K, without changing MC policy."""
+"""Check the root threshold against an all-pair oracle and verify model counts."""
 
 import argparse
 import math
@@ -31,7 +31,7 @@ def expected(path):
         supports.append({v for v, coefficient in net.items() if coefficient})
     pairs = len(rows) * (len(rows) - 1) // 2
     values = {"Root K state": "complete",
-              "Root K policy": "unchanged", "Root K n0": str(len(seen)),
+              "Root K policy": "SC/SC-LP", "Root K n0": str(len(seen)),
               "Root K m0": str(len(rows)), "Root K all pairs": str(pairs),
               "Root K Jreg": "unavailable", "Root K value": "unavailable"}
     score = sum((Fraction(len(a & b), len(a | b)) if a | b else Fraction(0)
@@ -46,21 +46,23 @@ def expected(path):
 def check(solver, path, large=False):
     features = expected(path)
     models = count_models(path)
-    options = [("-ablation=1:2:3:4:5:6:7:8:9:10",)]
+    options = [(0, OFF, False)]
     for cache in (0, 20):
-        for ablation in (("2:3:4:5:6:7:8:9:10",) if large else (OFF, "")):
-            options.append((f"-cache-max-cells={cache}", f"-ablation={ablation}"))
-    for extra in options:
-        label = f"{path.name}/{extra}"
-        result = subprocess.run([str(solver), "-heuristic=legacy", "-vs=0", *extra, str(path)],
+        options.append((cache, "1:2:3:4:7:8:9:10" if large else "", True))
+        options.append((cache, "1:2:3:4:6:7:8:9:10", False))
+        options.append((cache, "1:2:3:4:5:7:8:9:10", False))
+    for cache, ablation, uses_k in options:
+        label = f"{path.name}/cache={cache}/ablation={ablation}"
+        result = subprocess.run([str(solver), "-heuristic=legacy", "-vs=0",
+                                 f"-cache-max-cells={cache}", f"-ablation={ablation}", str(path)],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 check=False, timeout=30)
         if count(result, label) != models:
-            raise AssertionError(f"{label}: K diagnostics changed exact MC")
+            raise AssertionError(f"{label}: K scheduling changed the exact model count")
         stats = dict(re.findall(r"^c o (Root K.*?)\s+=\s+(.*?)\s*$", result.stdout, re.MULTILINE))
-        if f"-ablation={OFF}" in extra:
+        if not uses_k:
             if stats:
-                raise AssertionError("disabled framework computed root K")
+                raise AssertionError(f"{label}: computed K without both coefficient rules")
             continue
         for name, value in features.items():
             if stats.get(name) != value:

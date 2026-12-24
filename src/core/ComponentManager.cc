@@ -438,7 +438,8 @@ int ComponentManager::splitComponent(const vec<lbool>& assigns){
 	for (p = 0; (v = targetcomp[p]) != var_Undef; p++) {
 		if (varseen_[v] == SC_CANDIDATE) {
 			searchComponent(v, assigns, nvars_in_comp, ncls_in_comp);
-			if (nvars_in_comp == 1) {
+			if (ncls_in_comp == 0) {
+				assert(nvars_in_comp == 1);
 				dl_.back().increaseModels(mpz_class(2), true);
 				varseen_[v] = SC_DONE;
 			}else{

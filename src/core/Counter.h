@@ -86,10 +86,10 @@ protected:
 	// Methods
 	//
 	SimpResult simplifyNode() {
-		SimpPass pass;
-		return simplifyNode(pass);
+		rs::CeSuper native_conflict;
+		return simplifyNode(native_conflict);
 	}
-	SimpResult simplifyNode(SimpPass& pass);
+	SimpResult simplifyNode(rs::CeSuper& native_conflict);
 	rs::CeArb makeCe(const PBconstraint& row);
 	PBconstraint contentOf(const rs::CeArb& ce, SourceRowID source) const;
 	PBconstraint contentOf(const rs::Constr& constraint, SourceRowID source) const;
@@ -120,7 +120,7 @@ protected:
 
 	bool analyzePBMC2(rs::CeSuper conflict, vector<rs::CeSuper>& out_learnt, int& out_btlevel);
 	
-	rs::CeSuper runPropagationWithoutLearnt(bool onlyUnitPropagation);
+	rs::CeSuper runPropagationWithoutLearnt(bool onlyUnitPropagation, bool probing = false);
 
 	// for simulating backjump and then resuming previous rs solver checkpoint state
 	

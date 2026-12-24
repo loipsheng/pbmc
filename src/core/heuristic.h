@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <memory>
-#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -15,7 +14,7 @@ namespace GPMC {
 
 enum class BranchHeuristic : std::uint8_t {
     Legacy, TD, VCIS, Gap, GapTight, GapP, GapTightP,
-    Random, BC, DHP, Wdeg, DomWdeg, BC_P, DHP_P, DomWdeg_P, SHP
+    BC, DHP, Wdeg, BC_P, DHP_P, Wdeg_P, SHP
 };
 
 enum class DynamicVCISMode : std::uint8_t { Off, Gap, GapTight, GapP, GapTightP };
@@ -118,7 +117,6 @@ public:
 private:
     BranchHeuristic kind_ = BranchHeuristic::Legacy;
     std::uint32_t seed_ = 1;
-    std::mt19937 random_{1};
     std::uint64_t work_limit_ = 2000000;
     std::unordered_map<RowVersionID, mpz_class> weights_;
     HeuristicStats stats_;

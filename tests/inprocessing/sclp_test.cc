@@ -46,23 +46,40 @@ public:
 					result.conflict_rows != std::vector<RowVersionID>({rows_[0].version}) ||
 					simp_stats.brs_conflicts != 1) return false;
 			backjumpTo(0);
+			return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
+					rs::isTrue(Level, 2) && simp_stats.brs_implied == 1 &&
+					qhead == static_cast<int>(trail.size());
 		}
-		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
+				Pos[2] != rs::INF || simp_stats.brs_implied != 0 ||
+				simp_stats.sclp_coefficients != 1)
+			return false;
+
+		// The mother is satisfied by this decision, but the retained
+		// overlay still forces x2 when the child enters BRS.
+		decide(1);
+		if (runPropagationWithoutLearnt(true) || Pos[2] != rs::INF) return false;
+		return simplifyNode().status == GPMC::SimpStatus::ROW_REMOVED &&
 				rs::isTrue(Level, 2) && simp_stats.brs_implied == 1 &&
-				(conflict || simp_stats.sclp_coefficients == 1) &&
-				!runPropagationWithoutLearnt(true);
+				qhead == static_cast<int>(trail.size());
 	}
 
-	bool batchClosureAndResume() {
-		GPMC::SimpPass pass;
-		if (simplifyNode(pass).status != GPMC::SimpStatus::IMPLIED ||
-				!rs::isTrue(Level, 2) || !rs::isTrue(Level, 7) ||
-				simp_stats.brs_implied != 2 || simp_stats.sclp_coefficients != 2 ||
-				simp_stats.sclp_calls != 1 || simp_stats.rup_calls != 0 ||
-				runPropagationWithoutLearnt(true))
+	bool splitsWithoutClosingOverlays() {
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
+				Pos[2] != rs::INF || Pos[7] != rs::INF ||
+				simp_stats.brs_calls != 1 || simp_stats.brs_implied != 0 ||
+				simp_stats.sclp_coefficients != 2 || simp_stats.sclp_calls != 1 ||
+				simp_stats.rup_calls != 1)
 			return false;
-		return simplifyNode(pass).status == GPMC::SimpStatus::ROW_CHANGED &&
-				simp_stats.sclp_calls == 1 && simp_stats.rup_calls == 1;
+		syncAssign();
+		return cmpmgr.splitComponent(assigns) == 2 && Pos[2] == rs::INF && Pos[7] == rs::INF;
+	}
+
+	bool keepsConstrainedSingleton() {
+		decide(-2);
+		syncAssign();
+		return Pos[1] == rs::INF && cmpmgr.splitComponent(assigns) == 1 &&
+				cmpmgr.topComponent().nVars() == 1 && cmpmgr.topComponent().nlongCls() == 1;
 	}
 
 	bool jointCommit(rs::Lit literal) {
@@ -101,7 +118,7 @@ public:
 		return lower != nullptr && upper != nullptr && lower->transaction != 0 &&
 				lower->transaction == upper->transaction &&
 				coefficient(*lower, 1) == 2 && simp_stats.sclp_coefficients == 1 &&
-				simp_stats.sclp_removed_rows == 3 && simp_stats.sclp_commits == 4 &&
+				simp_stats.sclp_commits == 1 &&
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
@@ -122,13 +139,22 @@ public:
 				simp_stats.sclp_candidates == 0 && simp_rows_.size() == 0;
 	}
 
-	bool redundantRemoval() {
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED) return false;
-		const GPMC::SimpRow* removed = simp_rows_.find(rows_.front().version);
-		return removed != nullptr && !removed->active &&
-				simp_stats.sclp_redundant >= 1 &&
-				simp_stats.sclp_removed_rows == 1 &&
-				simp_stats.sclp_commits == 1;
+	bool leavesRedundantRow() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_rows_.size() == 0 && simp_stats.sclp_commits == 0;
+	}
+
+	bool scansWithoutFullModelProbe() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sclp_targets == 2 && simp_stats.sclp_terms == 6 &&
+				simp_stats.sclp_mip_calls == 6 && simp_stats.sclp_conflicts == 0;
+	}
+
+	bool infeasibleHelpers() {
+		const auto result = simplifyNode();
+		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict_rows.size() == 2 &&
+				simp_stats.sclp_mip_calls == 1 && simp_stats.sclp_conflicts == 1;
 	}
 
 	bool rollback() {
@@ -231,7 +257,35 @@ int main() {
 					formula << "+1 x" << base + 2 << " +1 " << left << 'x' << base + 4
 							<< " +1 " << right << 'x' << base + 5 << " >= 1 ;\n";
 		}
-		if (!counter.prepare(formula.str()) || !counter.batchClosureAndResume()) return 31;
+		if (!counter.prepare(formula.str()) || !counter.splitsWithoutClosingOverlays()) return 31;
+	}
+
+	{
+		auto options = config();
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= 2 ;\n"
+				"+1 ~x1 +1 ~x2 +1 ~x3 >= 2 ;\n") ||
+				!counter.scansWithoutFullModelProbe()) return 32;
+	}
+	{
+		auto options = config();
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
+				"+1 x4 +1 x5 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 x3 >= 2 ;\n"
+				"+1 ~x1 +1 ~x2 +1 ~x3 >= 2 ;\n") ||
+				!counter.infeasibleHelpers()) return 33;
+	}
+
+	{
+		auto options = config();
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n") ||
+				!counter.keepsConstrainedSingleton()) return 34;
 	}
 
 	for (bool conflict : {false, true}) {
@@ -294,7 +348,7 @@ int main() {
 				"+3 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
 				"+1 x2 +1 x3 >= 1 ;\n"
 				"+1 x2 +1 x4 >= 1 ;\n"
-				"+1 x3 +1 x4 >= 1 ;\n") || !counter.redundantRemoval())
+				"+1 x3 +1 x4 >= 1 ;\n") || !counter.leavesRedundantRow())
 			return 6;
 	}
 	{

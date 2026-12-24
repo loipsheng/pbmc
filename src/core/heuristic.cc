@@ -61,14 +61,12 @@ BranchHeuristic parseBranchHeuristic(const std::string& name) {
     for (auto kind : {BranchHeuristic::Legacy, BranchHeuristic::TD, BranchHeuristic::VCIS,
             BranchHeuristic::Gap, BranchHeuristic::GapTight, BranchHeuristic::GapP,
             BranchHeuristic::GapTightP,
-            BranchHeuristic::Random, BranchHeuristic::BC, BranchHeuristic::DHP,
-            BranchHeuristic::Wdeg, BranchHeuristic::DomWdeg,
-            BranchHeuristic::BC_P, BranchHeuristic::DHP_P, BranchHeuristic::DomWdeg_P,
-            BranchHeuristic::SHP})
+            BranchHeuristic::Wdeg, BranchHeuristic::Wdeg_P, BranchHeuristic::BC,
+            BranchHeuristic::BC_P, BranchHeuristic::DHP, BranchHeuristic::DHP_P, BranchHeuristic::SHP})
         if (name == branchHeuristicName(kind)) return kind;
     throw std::invalid_argument("unsupported -heuristic: " + name +
         " (available: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, "
-        "random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp)");
+        "wdeg, wdeg-p, bc, bc-p, dhp, dhp-p, shp)");
 }
 
 static DynamicPBScores dynamicPBScores(const HeuristicView& view, bool want_gap, bool want_tight) {
@@ -137,14 +135,12 @@ const char* branchHeuristicName(BranchHeuristic kind) {
     case BranchHeuristic::GapTight: return "dyvcis-tight";
     case BranchHeuristic::GapP: return "dyvcis-p";
     case BranchHeuristic::GapTightP: return "dyvcis-tight-p";
-    case BranchHeuristic::Random: return "random";
-    case BranchHeuristic::BC: return "bc";
-    case BranchHeuristic::DHP: return "dhp";
     case BranchHeuristic::Wdeg: return "wdeg";
-    case BranchHeuristic::DomWdeg: return "domwdeg";
+    case BranchHeuristic::Wdeg_P: return "wdeg-p";
+    case BranchHeuristic::BC: return "bc";
     case BranchHeuristic::BC_P: return "bc-p";
+    case BranchHeuristic::DHP: return "dhp";
     case BranchHeuristic::DHP_P: return "dhp-p";
-    case BranchHeuristic::DomWdeg_P: return "domwdeg-p";
     case BranchHeuristic::SHP: return "shp";
     }
     throw std::logic_error("invalid branch heuristic enum");
@@ -267,7 +263,7 @@ bool patohAvailable() {
 
 bool isPersistentHeuristic(BranchHeuristic kind) {
     return kind == BranchHeuristic::BC_P || kind == BranchHeuristic::DHP_P ||
-        kind == BranchHeuristic::DomWdeg_P || kind == BranchHeuristic::GapP ||
+        kind == BranchHeuristic::Wdeg_P || kind == BranchHeuristic::GapP ||
         kind == BranchHeuristic::GapTightP;
 }
 
@@ -287,7 +283,6 @@ void HeuristicEngine::configure(BranchHeuristic kind, std::uint32_t seed) {
 }
 
 void HeuristicEngine::reset() {
-    random_.seed(seed_);
     weights_.clear();
     root_order_.clear();
     root_order_initialized_ = false;
@@ -295,14 +290,12 @@ void HeuristicEngine::reset() {
 }
 
 bool HeuristicEngine::needsWeights() const {
-    return kind_ == BranchHeuristic::Wdeg || kind_ == BranchHeuristic::DomWdeg ||
-        isPersistentHeuristic(kind_);
+    return kind_ == BranchHeuristic::Wdeg || isPersistentHeuristic(kind_);
 }
 
 bool HeuristicEngine::needsResidualRows(const HeuristicView& scope,
                                       const HeuristicPathState& inherited) const {
-    if (kind_ == BranchHeuristic::Random ||
-        kind_ == BranchHeuristic::SHP || kind_ == BranchHeuristic::Legacy) return false;
+    if (kind_ == BranchHeuristic::SHP || kind_ == BranchHeuristic::Legacy) return false;
     return !isPersistentHeuristic(kind_) || !hasPoolCandidate(scope, inherited);
 }
 
@@ -357,10 +350,6 @@ HeuristicChoice HeuristicEngine::select(const HeuristicView& view, const Heurist
         case BranchHeuristic::GapP:
         case BranchHeuristic::GapTightP:
             throw std::logic_error("legacy selection must use ComponentManager");
-        case BranchHeuristic::Random:
-            result = chosen(view.eligible[std::uniform_int_distribution<std::size_t>(
-                0, view.eligible.size() - 1)(random_)]);
-            break;
         case BranchHeuristic::BC: result = centrality(view); break;
         case BranchHeuristic::DHP: result = partition(view); break;
         case BranchHeuristic::BC_P: result = centrality(view, &pending); break;
@@ -382,13 +371,11 @@ HeuristicChoice HeuristicEngine::select(const HeuristicView& view, const Heurist
             break;
         }
         case BranchHeuristic::Wdeg:
-        case BranchHeuristic::DomWdeg:
-        case BranchHeuristic::DomWdeg_P: {
+        case BranchHeuristic::Wdeg_P: {
             result = failed(HeuristicStatus::ZeroDegree);
             auto degree = weightedDegrees(view);
             mpz_class best = 0;
             for (Var v : view.eligible) {
-                // All live Boolean domains have size 2: min(2/w) == max(w).
                 if (degree[v] > best) {
                     best = degree[v]; result = chosen(v);
                     if (persistent) pending.clear();
@@ -400,9 +387,8 @@ HeuristicChoice HeuristicEngine::select(const HeuristicView& view, const Heurist
         }
         if (persistent && result.status == HeuristicStatus::Selected) {
             if (pending.empty()) throw std::logic_error("persistent heuristic omitted candidates");
-            // Boolean domains are all 2. Increasing Dom/Wdeg is decreasing Wdeg.
-            // DomWdeg-P candidates already have equal Wdeg; its tie key is ID.
-            if (pending.size() > 1 && kind_ != BranchHeuristic::DomWdeg_P) {
+            // Wdeg-P ties were already collected in ascending variable ID order.
+            if (pending.size() > 1 && kind_ != BranchHeuristic::Wdeg_P) {
                 auto degree = weightedDegrees(view);
                 std::sort(pending.begin(), pending.end(), [&](Var a, Var b) {
                     if (degree[a] != degree[b]) return degree[a] > degree[b];

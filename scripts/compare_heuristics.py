@@ -16,7 +16,7 @@ import time
 
 DEFAULT_MODES = ("legacy", "dhp", "dhp-p", "bc", "bc-p", "shp")
 MODES = DEFAULT_MODES + ("td", "vcis", "dyvcis", "dyvcis-tight", "dyvcis-p", "dyvcis-tight-p",
-                         "random", "wdeg", "domwdeg", "domwdeg-p")
+                         "wdeg", "wdeg-p")
 
 
 def digest(path):

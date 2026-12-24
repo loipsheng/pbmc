@@ -45,9 +45,29 @@ def main():
                 if any(f'{rule} exact checks' in result.stdout for rule in ('SB-LP','SC-LP','RIR-LP')):
                     raise AssertionError('secondary PB verification still exposed')
                 if not guarded and enabled=={6} and not re.search(
-                        r'^c o BRS implied\s+=\s+[1-9]',result.stdout,re.M):
-                    raise AssertionError('SC-LP overlay did not propagate through BRS')
+                        r'^c o SC-LP coefficients\s+=\s+[1-9]',result.stdout,re.M):
+                    raise AssertionError('SC-LP did not publish a coefficient rewrite')
                 checked+=1
+        # The coefficient passes leave redundant rows for RIR-LP.
+        path.write_text("* #variable= 5 #constraint= 3\n"
+                        "+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+                        "+1 x2 +1 x3 +1 x4 >= 1 ;\n"
+                        "+1 x2 +1 x3 >= 1 ;\n")
+        expected = count_models(path)
+        for rule, deletion in itertools.product((5, 6), (False, True)):
+            enabled = {rule, 10} if deletion else {rule}
+            disabled = ":".join(str(i) for i in range(1, 11) if i not in enabled)
+            result = subprocess.run([str(solver), "-heuristic=legacy",
+                f"-ablation={disabled}", str(path)], capture_output=True, text=True, timeout=20)
+            name = "SC" if rule == 5 else "SC-LP"
+            removed = 2 if deletion else 0
+            if (result.returncode or f"c s exact arb int {expected}\n" not in result.stdout
+                    or not re.search(rf"^c o {name} commits\s+=\s+0\s*$", result.stdout, re.M)
+                    or not re.search(rf"^c o RIR-LP removed rows\s+=\s+{removed}\s*$",
+                                     result.stdout, re.M)):
+                raise AssertionError(f"{name}/{deletion}: expected count {expected}\n"
+                                     f"{result.stdout}\n{result.stderr}")
+            checked += 1
     print(f'Simplification pipeline: {checked} exhaustive-count comparisons passed')
     return 0
 

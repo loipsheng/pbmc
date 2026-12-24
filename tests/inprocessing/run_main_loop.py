@@ -61,7 +61,7 @@ def main() -> int:
                 for cache in (0, 20)
                 for jump in ('-no-bj', '-bjthd=0.99')]
     profiles += [('-cache-max-cells=20', f'-ablation={OFF}', f'-heuristic={heuristic}')
-                 for heuristic in ('legacy', 'random', 'wdeg')]
+                 for heuristic in ('legacy', 'wdeg', 'wdeg-p')]
     profiles += [('-cache-max-cells=20', '-no-bj'),
                  ('-cache-max-cells=20', '-bjthd=0.99'),
                  ('-cache-max-cells=0', '-bjthd=0.99')]

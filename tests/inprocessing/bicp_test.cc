@@ -45,7 +45,9 @@ public:
 		const uint32_t allocator_before = ca.at;
 		const std::uint64_t failed_before = simp_stats.bicp_failed;
 
-		if (simplifyNode().status != GPMC::SimpStatus::IMPLIED) return false;
+		const auto result = simplifyNode();
+		if (result.status != GPMC::SimpStatus::ROW_REMOVED || !result.solved ||
+				qhead != static_cast<int>(trail.size())) return false;
 		if (trail.size() != trail_before.size() + 1 || trail.back() != 4 ||
 				trail_lim != limits_before ||
 				Reason[2] != reasons_before[2] || Reason[3] != reasons_before[3] ||
@@ -57,22 +59,25 @@ public:
 				ca[Reason[4]].getOrigin() != rs::Origin::LEARNED)
 			return false;
 
-		if (runPropagationWithoutLearnt(true)) return false;
-		if (!rs::isTrue(Level, 4)) return false;
-
-		// The fixed baseline now removes all three satisfied rows together.
-		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
-				simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
-				simp_stats.bicp_implied != 1 || simp_stats.brs_removed_rows != 3) return false;
+		if (simp_stats.brs_removed_rows != 3) return false;
 		return rs::isTrue(Level, 4) && Reason[4] != rs::CRef_Undef;
 	}
 
 	bool commonImplication() {
-		if (simplifyNode().status != GPMC::SimpStatus::IMPLIED) return false;
-		if (runPropagationWithoutLearnt(true)) return false;
-		return rs::isTrue(Level, 2) && rs::isTrue(Level, 4) &&
+		const auto result = simplifyNode();
+		return result.status == GPMC::SimpStatus::ROW_REMOVED &&
+				qhead == static_cast<int>(trail.size()) &&
+				rs::isTrue(Level, 2) && rs::isTrue(Level, 4) &&
 				simp_stats.bicp_common >= 2 && simp_stats.bicp_implied == 2 &&
 				simp_stats.bicp_calls == 1;
+	}
+
+	bool reportsNativeConflict() {
+		if (runPropagationWithoutLearnt(true) || !trail.empty()) return false;
+		rs::CeSuper conflict;
+		const auto result = simplifyNode(conflict);
+		return result.status == GPMC::SimpStatus::CONFLICT && conflict &&
+				simp_stats.bicp_unsat == 1 && simp_stats.conflicts == 0;
 	}
 
 	bool equalityDirections() {
@@ -140,6 +145,18 @@ int main() {
 				"+1 ~x1 +1 x2 +1 x3 >= 2 ;\n"
 				"+1 ~x2 +1 x4 >= 1 ;\n";
 		if (!counter.prepare(formula) || !counter.commonImplication()) return 2;
+	}
+	{
+		GPMC::Configuration config = bicpConfig();
+		TestCounter counter(config);
+		counter.init();
+		const std::string formula =
+				"* #variable= 3 #constraint= 4\n"
+				"+1 x1 +1 x2 >= 1 ;\n"
+				"+1 x1 +1 ~x2 >= 1 ;\n"
+				"+1 ~x1 +1 x3 >= 1 ;\n"
+				"+1 ~x1 +1 ~x3 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.reportsNativeConflict()) return 5;
 	}
 	{
 		GPMC::Configuration config = bicpConfig();

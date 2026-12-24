@@ -24,8 +24,6 @@ def run(solver: Path, instance: Path, mode: int, *options: str) -> subprocess.Co
         [
             str(solver),
             "-heuristic=legacy",
-            "-mode=0",
-
             f"-cache-max-cells={mode}",
             *options,
             str(instance),
@@ -88,17 +86,6 @@ def check_case(solver: Path, instance: Path, *options: str) -> None:
         "Template reclaim",
     ):
         stat(residual, name, 20)
-    baseline = run(solver, instance, 20, *options,
-                   "-no-cache-key-single-sort", "-cache-key-profile")
-    if count(baseline, "two-sort") != expected:
-        raise AssertionError(f"{instance.name}: two-sort count differs from oracle")
-    if "c o Cache key order       = two-sort" not in baseline.stdout:
-        raise AssertionError("two-sort baseline was not selected")
-    # Hits/inserts must agree when these small cases do not force eviction.
-    # Probe counts may differ: the first missing template stops a lookup.
-    for name in ("Cache lookup", "Cache hit", "Cache insert", "Cache limit cleanups"):
-        if stat(residual, name, "single-sort") != stat(baseline.stdout, name, "two-sort"):
-            raise AssertionError(f"{instance.name}: {name} differs between sort modes")
     # Admission is a performance policy; rejected states must still preserve
     # traversal/pollution bookkeeping and the exact answer in either cache.
     for limit in (0, 1, 20):

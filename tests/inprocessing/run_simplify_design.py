@@ -55,7 +55,7 @@ def main() -> int:
                 for name, enabled in profiles.items():
                     disabled = ":".join(str(rule) for rule in range(1, 11) if rule not in enabled)
                     result = subprocess.run(
-                        [solver, "-heuristic=legacy", "-mode=0", "-vs=0",
+                        [solver, "-heuristic=legacy", "-vs=0",
                          f"-cache-max-cells={cache}", f"-ablation={disabled}", str(path)],
                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20,
                     )

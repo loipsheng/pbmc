@@ -50,8 +50,6 @@ struct ConfigComponentManager {
 	BranchHeuristic heuristic = BranchHeuristic::VCIS;
 	std::uint32_t heuristicSeed = 1;
 	int varSelectionHueristics;
-	bool cacheKeySingleSort = true;
-	bool cacheKeyProfile = false;
 	// Like EDPLLSim: zero disables caching; positive limits admit N*M <= limit.
 	uint64_t cacheMaxCells = defaultCacheMaxCells;
 	uint64_t cacheMaxAgeInserts = 51200;

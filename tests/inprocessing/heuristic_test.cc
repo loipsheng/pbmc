@@ -4,6 +4,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -525,14 +526,15 @@ static void dynamicScoreChecks() {
 static void dynamicSelectionChecks() {
     auto view = graph({0, 4, 8}, {{0, 4}, {4, 8}});
     for (auto& row : view.rows) { row.coefficients = {2, 1}; row.gap = 2; }
-    const std::vector<double> zero(3, 0), frequency{0, 1, 0}, activity{0, 0, 2};
+    const std::vector<double> zero(3, 0), frequency{0, 1, 0};
+    const std::vector<long double> no_activity(3, 0), activity{0, 0, 2};
     for (auto mode : {DynamicVCISMode::Gap, DynamicVCISMode::GapTight}) {
         DynamicVCISStats stats;
         // Raw Gap: x0=1, x4=.75, x8=.5. A strong TD score must be retained.
-        auto chosen = selectDynamicVCIS(view, {0, 0, 100}, zero, zero, mode, {}, stats);
+        auto chosen = selectDynamicVCIS(view, {0, 0, 100}, zero, no_activity, mode, {}, stats);
         require(chosen.variable == 8 && !chosen.child_state.pending, "dynamic PB is combined with TD, not substituted for TD");
         HeuristicPathState stale{std::make_shared<const std::vector<int>>(std::vector<int>{8}), 0};
-        auto fresh = selectDynamicVCIS(view, zero, zero, zero, mode, stale, stats);
+        auto fresh = selectDynamicVCIS(view, zero, zero, no_activity, mode, stale, stats);
         require(fresh.variable == 0 && !fresh.child_state.pending && stats.hits == 0,
                 "non-P dynamic scoring never reuses a pool");
         auto p = mode == DynamicVCISMode::Gap ? DynamicVCISMode::GapP : DynamicVCISMode::GapTightP;
@@ -540,15 +542,15 @@ static void dynamicSelectionChecks() {
         auto singleton_view = graph({0}, {});
         auto one = selectDynamicVCIS(singleton_view, {0}, {0}, {0}, p, {}, ps);
         require(one.variable == 0 && !one.child_state.pending, "one candidate needs no pool");
-        auto batch = selectDynamicVCIS(view, zero, zero, zero, p, {}, ps);
+        auto batch = selectDynamicVCIS(view, zero, zero, no_activity, p, {}, ps);
         require(batch.child_state.pending && batch.child_state.next == 1, "P stores remaining final-score ranking");
-        auto sibling = selectDynamicVCIS(view, zero, zero, zero, p, batch.child_state, ps);
-        auto opposite = selectDynamicVCIS(view, zero, zero, zero, p, batch.child_state, ps);
+        auto sibling = selectDynamicVCIS(view, zero, zero, no_activity, p, batch.child_state, ps);
+        auto opposite = selectDynamicVCIS(view, zero, zero, no_activity, p, batch.child_state, ps);
         require(sibling.variable == opposite.variable && batch.child_state.next == 1,
                 "P siblings and opposite branches have independent cursors");
         auto structure_only = view;
         for (auto& row : structure_only.rows) row.coefficients.clear();
-        require(selectDynamicVCIS(structure_only, zero, zero, zero, p, batch.child_state, ps).variable == sibling.variable,
+        require(selectDynamicVCIS(structure_only, zero, zero, no_activity, p, batch.child_state, ps).variable == sibling.variable,
                 "P hit bypasses numeric view and score recomputation");
         require(selectDynamicVCIS(structure_only, {}, {}, {}, p, batch.child_state, ps).variable == sibling.variable,
                 "P hit does not require unused TD/frequency/activity arrays");
@@ -563,6 +565,13 @@ static void dynamicSelectionChecks() {
             "frequency breaks equal extra scores before activity");
     require(selectDynamicVCIS(ties, zero, zero, activity, DynamicVCISMode::Gap, {}, stats).variable == 8,
             "activity breaks equal extra scores and frequency");
+    if (std::numeric_limits<long double>::max_exponent >
+        std::numeric_limits<double>::max_exponent + 1) {
+        const long double large = std::ldexp(1.0L, std::numeric_limits<double>::max_exponent);
+        require(selectDynamicVCIS(ties, zero, zero, {0, large, 2 * large},
+                    DynamicVCISMode::Gap, {}, stats).variable == 8,
+                "native VSIDS values above DBL_MAX remain distinguishable");
+    }
 
     // A P refresh retains the whole ranking, including positions beyond the old limit.
     std::vector<Var> variables;
@@ -571,7 +580,8 @@ static void dynamicSelectionChecks() {
     wide.rows[0].coefficients.assign(variables.size(), 1);
     wide.rows[0].gap = 1;
     const std::vector<double> scores(variables.size(), 0);
-    auto full = selectDynamicVCIS(wide, scores, scores, scores, DynamicVCISMode::GapP, {}, stats);
+    const std::vector<long double> wide_activity(variables.size(), 0);
+    auto full = selectDynamicVCIS(wide, scores, scores, wide_activity, DynamicVCISMode::GapP, {}, stats);
     require(full.child_state.pending && *full.child_state.pending == variables,
             "dynamic P retains every eligible variable in score order");
 }

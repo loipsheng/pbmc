@@ -370,6 +370,25 @@ public:
 		}
 		auto& cache = cmpmgr.cache();
 		auto& component = cmpmgr.topComponent();
+		if (mixed) {
+			// Group zero has only its upper side active. An upper-only split
+			// must encode the same group as a scope retaining its inactive mate.
+			const auto& group = groups_.front();
+			Component upper_only(component.nVars(), 1), paired(component.nVars(), 2);
+			for (int i = 0; i < component.nVars(); ++i) {
+				upper_only.pushVar(component[i]);
+				paired.pushVar(component[i]);
+			}
+			upper_only.closeVar();
+			paired.closeVar();
+			const auto upper = cmpmgr.rowBind(group.upper).clid;
+			upper_only.pushClID(upper);
+			upper_only.closeClID();
+			paired.pushClID(cmpmgr.rowBind(group.lower).clid);
+			paired.pushClID(upper);
+			paired.closeClID();
+			if (cmpmgr.referenceKey(upper_only, assigns) != cmpmgr.referenceKey(paired, assigns)) return false;
+		}
 		const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
 		cache.storeValueOf(id, mpz_class(19));
 		const bool valid = checkCompact(cache.entry(id));
@@ -480,9 +499,8 @@ int main() {
 		if (!management.prepare("* #variable= 300 #constraint= 1\n"
 			"+2 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n") || !management.management(growth)) return 9;
 	}
-	for (bool single_sort : {false, true}) {
+	{
 		Configuration gap_config;
-		gap_config.cm.cacheKeySingleSort = single_sort;
 		AuditCounter gap(gap_config);
 		gap.init();
 		if (!gap.prepare("* #variable= 4 #constraint= 2\n"

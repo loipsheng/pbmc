@@ -9,6 +9,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include "core/simplify.h"
 #include "mtl/Sort.h"
 #include <utility>
+#include <limits>
 #include <limits.h>
 #include <stdexcept>
 #include <unordered_map>
@@ -86,6 +87,24 @@ void ComponentManager::init(int nvars,
 		if (row.state == RowState::ROOT_TRUE && hasRowBind(row.version))
 			throw logic_error("ROOT_TRUE row unexpectedly has a ComponentManager binding");
 	}
+	// The two frozen row IDs survive overlays and undo. Index them once so a
+	// small cached component never has to walk unrelated formula rows.
+	unordered_map<EqualityGroupID, pair<ClID, ClID>> equality_rows;
+	for (const auto& binding : clid_binds_) {
+		if (binding.group == NO_EQUALITY_GROUP) continue;
+		auto& sides = equality_rows.try_emplace(binding.group, clid_Undef, clid_Undef).first->second;
+		if (binding.side == RowSide::SINGLE)
+			throw logic_error("equality row has no direction");
+		auto& side = binding.side == RowSide::LOWER ? sides.first : sides.second;
+		if (side != clid_Undef) throw logic_error("duplicate equality row direction");
+		side = binding.clid;
+	}
+	for (const auto& group : equality_rows) {
+		const auto [lower, upper] = group.second;
+		if (lower == clid_Undef || upper == clid_Undef) continue;
+		clid_binds_[lower].equality_mate = upper;
+		clid_binds_[upper].equality_mate = lower;
+	}
 
 	occ_pool_.clear();
 	for(Var v = 0; v < nvars; v++) {
@@ -99,8 +118,7 @@ void ComponentManager::init(int nvars,
 	varseen_.growTo(nvars, SC_CANDIDATE);
 	clseen_.growTo(constraints_.size(), SC_CANDIDATE);
 
-	cache_.init(config.cacheMaxCells, config.cacheMaxAgeInserts,
-			config.cacheKeySingleSort, config.cacheKeyProfile);
+	cache_.init(config.cacheMaxCells, config.cacheMaxAgeInserts);
 
 
 	initComponentStack(nvars, constraints_.size());
@@ -170,21 +188,6 @@ bool ComponentManager::effectiveRow(ClID clid,
 
 PendingComponentKey ComponentManager::pendingKey(
 		Component& component, const vec<lbool>& assigns) const {
-	auto appendBig = [&](const rs::BigVal& value, vector<uint8_t>& output) {
-		if (value == 0) {
-			output.push_back(0);
-			return;
-		}
-		output.push_back(value > 0 ? 1 : 2);
-		rs::BigVal magnitude = value > 0 ? value : -value;
-		vector<uint8_t> bytes;
-		boost::multiprecision::export_bits(
-				magnitude, back_inserter(bytes), 8, true);
-		CacheKeyEncoding::appendUnsigned(bytes.size(), output);
-		output.insert(output.end(), bytes.begin(), bytes.end());
-	};
-
-	unordered_map<Var, uint64_t> local;
 	vector<Var> variables;
 	variables.reserve(component.nVars());
 	for (int i = 0; i < component.nVars(); ++i) {
@@ -195,10 +198,8 @@ PendingComponentKey ComponentManager::pendingKey(
 		variables.push_back(variable);
 	}
 	if (!is_sorted(variables.begin(), variables.end())) sort(variables.begin(), variables.end());
-	local.reserve(variables.size());
-	for (size_t i = 0; i < variables.size(); ++i)
-		if (!local.emplace(variables[i], i).second)
-			throw logic_error("duplicate component variable");
+	if (adjacent_find(variables.begin(), variables.end()) != variables.end())
+		throw logic_error("duplicate component variable");
 
 	unordered_set<ClID> component_rows;
 	component_rows.reserve(component.nlongCls());
@@ -206,16 +207,17 @@ PendingComponentKey ComponentManager::pendingKey(
 			i < component.nVars() + component.nlongCls() + 1; ++i)
 		component_rows.insert(component[i]);
 
+	vector<pair<rs::Lit, rs::BigCoef>> effective;
+	vector<pair<uint64_t, rs::BigCoef>> terms;
 	auto row = [&](ClID clid) {
 		ResidualRowKey result;
 		if (clid == clid_Undef) return result;
 		if (clid < 0 || static_cast<size_t>(clid) >= constraints_.size())
 			throw logic_error("residual key found an invalid component row");
 
-		vector<pair<rs::Lit, rs::BigCoef>> effective;
 		rs::BigVal gap = 0;
 		if (!effectiveRow(clid, effective, gap)) return result;
-		vector<pair<uint64_t, rs::BigCoef>> terms;
+		terms.clear();
 		terms.reserve(effective.size());
 		for (const auto& term : effective) {
 			const rs::Lit literal = term.first;
@@ -230,12 +232,13 @@ PendingComponentKey ComponentManager::pendingKey(
 			if (literal_true) {
 				gap -= term.second;
 			} else if (assigned == l_Undef) {
-				auto position = local.find(variable);
-				if (position == local.end())
+				const auto position = lower_bound(variables.begin(), variables.end(), variable);
+				if (position == variables.end() || *position != variable)
 					throw logic_error("residual row escaped its component variables");
 				// Ordered local literal code: 2*position + negative flag.
 				// Delta encoding retains both variable identity and polarity.
-				terms.emplace_back(2 * position->second + (literal < 0 ? 1 : 0), term.second);
+				const auto local = static_cast<uint64_t>(position - variables.begin());
+				terms.emplace_back(2 * local + (literal < 0 ? 1 : 0), term.second);
 			}
 		}
 		if (gap <= 0) return result;
@@ -280,7 +283,17 @@ PendingComponentKey ComponentManager::pendingKey(
 			if (i != 0 && terms[i].first <= previous)
 				throw logic_error("duplicate residual literal");
 			CacheKeyEncoding::appendDelta(terms[i].first, previous, bytes);
-			appendBig(terms[i].second, bytes);
+			// Coefficients are positive. Write the magnitude directly into the
+			// row's buffer, including the common one-byte coefficient case.
+			const auto& coef = terms[i].second;
+			bytes.push_back(1);
+			if (coef <= UINT8_MAX) {
+				bytes.push_back(1);
+				bytes.push_back(coef.convert_to<uint8_t>());
+			} else {
+				CacheKeyEncoding::appendUnsigned(boost::multiprecision::msb(coef) / 8 + 1, bytes);
+				boost::multiprecision::export_bits(coef, back_inserter(bytes), 8, true);
+			}
 		}
 		result.row_template.hash = CacheKeyEncoding::hashBytes(bytes);
 		if (!unit_coefficients || gap != 1) {
@@ -294,7 +307,6 @@ PendingComponentKey ComponentManager::pendingKey(
 	};
 
 	vector<ResidualRecordKey> records;
-	unordered_map<EqualityGroupID, pair<ClID, ClID>> groups;
 	for (ClID clid : component_rows) {
 		if (static_cast<size_t>(clid) >= clid_binds_.size())
 			throw logic_error("residual key row has no version binding");
@@ -308,22 +320,10 @@ PendingComponentKey ComponentManager::pendingKey(
 			records.emplace_back(std::move(record));
 			continue;
 		}
-		groups.emplace(binding.group, make_pair(clid_Undef, clid_Undef));
-	}
-
-	// Resolve every relevant equality in one pass, rather than scanning all
-	// frozen row bindings separately for each group (O(groups * rows)).
-	if (!groups.empty()) for (const auto& entry : row_binds_) {
-		const auto& binding = entry.second;
-		auto group = groups.find(binding.group);
-		if (group == groups.end()) continue;
-		if (binding.side == RowSide::LOWER) group->second.first = binding.clid;
-		else if (binding.side == RowSide::UPPER) group->second.second = binding.clid;
-		else throw logic_error("equality row has no direction");
-	}
-	for (const auto& group : groups) {
-		const ClID lower = group.second.first;
-		const ClID upper = group.second.second;
+		const bool is_lower = binding.side == RowSide::LOWER;
+		const ClID lower = is_lower ? clid : binding.equality_mate;
+		const ClID upper = is_lower ? binding.equality_mate : clid;
+		if (!is_lower && component_rows.count(lower)) continue;
 		ResidualRowKey low = row(lower);
 		ResidualRowKey high = row(upper);
 		if (low.active && !component_rows.count(lower))
@@ -588,14 +588,14 @@ Var ComponentManager::pickBranchVar(const vector<rs::ActValV>& activity, const v
 
 	assert(c.nVars() > 0);
 	Var maxv = var_Undef;
-	double max_score_a = -1;
+	rs::ActValV max_score_a = -1;
 	double max_score_f = -1;
 
 	if(config.varSelectionHueristics == 0) {
 		int p;
 		for(p=0; c[p] != var_Undef; p++) {
 			double score_f = var_frequency_[c[p]] + exscore[c[p]];
-			double score_a = (double) activity[c[p] + 1];
+			const rs::ActValV score_a = activity[c[p] + 1];
 			if( score_f > max_score_f) {
 				max_score_f = score_f;
 				max_score_a = score_a;
@@ -611,7 +611,7 @@ Var ComponentManager::pickBranchVar(const vector<rs::ActValV>& activity, const v
 		for(p=0; c[p] != var_Undef; p++) {
 			double score_td = exscore[c[p]];
 			double score_f = var_frequency_[c[p]];
-			double score_a = (double) activity[c[p] + 1];
+			const rs::ActValV score_a = activity[c[p] + 1];
 
 			if(score_td > max_score_td) {
 				max_score_td = score_td;
@@ -656,6 +656,7 @@ HeuristicView ComponentManager::buildHeuristicScope(
 		const vec<lbool>& assigns, bool root) {
 	Component& component = topComponent();
 	HeuristicView view;
+	view.variables.reserve(component.nVars());
 	for (int i = 0; i < component.nVars(); ++i) {
 		const Var v = component[i];
 		if (v < 0 || v >= assigns.size())
@@ -664,58 +665,70 @@ HeuristicView ComponentManager::buildHeuristicScope(
 		if (assigns[v] != l_Undef)
 			throw logic_error("heuristic component contains an assigned or invalid variable");
 		view.variables.push_back(v);
-		view.eligible.push_back(v);
 	}
 	std::sort(view.variables.begin(), view.variables.end());
-	std::sort(view.eligible.begin(), view.eligible.end());
+	view.eligible = view.variables;
 	return view;
+}
+
+static mpz_class residualScoreInteger(const rs::BigVal& value) {
+#ifdef LOW_PREC
+	// Numeric heuristic rows contain only positive coefficients and gaps.
+	if (value <= std::numeric_limits<unsigned long>::max())
+		return mpz_class(value.convert_to<unsigned long>());
+	std::uint64_t words[4];
+	const auto end = boost::multiprecision::export_bits(value, words, 64, false);
+	mpz_class result;
+	mpz_import(result.get_mpz_t(), end - words, -1, sizeof(words[0]), 0, 0, words);
+	return result;
+#else
+	return mpz_class(value.backend().data());
+#endif
 }
 
 void ComponentManager::fillHeuristicRows(
 		HeuristicView& view, const vec<lbool>& assigns, bool numeric) {
 	heuristic_.noteRowView(numeric);
 	Component& component = topComponent();
+	const bool weighted = heuristic_.needsWeights();
+	vector<pair<rs::Lit, rs::BigCoef>> terms;
+	vector<pair<Var, size_t>> ordered;
 	for (int i = component.nVars() + 1;
 			i < component.nVars() + component.nlongCls() + 1; ++i) {
 		const ClID clid = component[i];
-		vector<pair<rs::Lit, rs::BigCoef>> terms;
 		rs::BigVal gap = 0, available = 0;
 		if (!effectiveRow(clid, terms, gap)) continue;
 		HeuristicRow row;
 		row.version = clid_binds_.at(clid).version;
-		if (heuristic_.needsWeights()) row.failure_weight = heuristic_.weight(row.version);
-		for (const auto& term : terms) {
+		ordered.clear();
+		for (size_t j = 0; j < terms.size(); ++j) {
+			const auto& term = terms[j];
 			const Var v = rs::toVar(term.first) - 1;
 			if (v < 0 || v >= assigns.size() || term.second <= 0)
 				throw logic_error("invalid heuristic effective PB term");
 			if (assigns[v] == l_Undef) {
-				if (!numeric) row.support.push_back(v);
+				if (numeric) ordered.emplace_back(v, j);
+				else row.support.push_back(v);
 				available += term.second;
 			} else if ((term.first > 0 && assigns[v] == l_True) ||
 					(term.first < 0 && assigns[v] == l_False)) gap -= term.second;
 		}
 		if (gap <= 0) continue;
 		if (available < gap) throw logic_error("heuristic reached an unhandled residual conflict");
+		if (weighted) row.failure_weight = heuristic_.weight(row.version);
 		if (numeric) {
-			vector<pair<Var, mpz_class>> ordered;
-			for (const auto& term : terms) {
-				const Var v = rs::toVar(term.first) - 1;
-				if (assigns[v] == l_Undef)
-					ordered.emplace_back(v, mpz_class(term.second.template convert_to<std::string>()));
-			}
-			std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
-				return a.first < b.first;
-			});
+			std::sort(ordered.begin(), ordered.end());
+			row.support.reserve(ordered.size());
+			row.coefficients.reserve(ordered.size());
 			Var previous = var_Undef;
-			for (const auto& term : ordered) {
-				if (term.first == previous) throw logic_error("non-canonical duplicate numeric PB variable");
-				previous = term.first;
-				row.support.push_back(term.first);
-				row.coefficients.push_back(term.second);
+			for (const auto& [v, j] : ordered) {
+				if (v == previous) throw logic_error("non-canonical duplicate numeric PB variable");
+				previous = v;
+				row.support.push_back(v);
+				row.coefficients.push_back(residualScoreInteger(terms[j].second));
 			}
-			row.gap = mpz_class(gap.template convert_to<std::string>());
-		}
-		if (!numeric) {
+			row.gap = residualScoreInteger(gap);
+		} else {
 			std::sort(row.support.begin(), row.support.end());
 			row.support.erase(std::unique(row.support.begin(), row.support.end()), row.support.end());
 		}
@@ -741,13 +754,20 @@ Var ComponentManager::pickBranchVar(const vector<rs::ActValV>& activity,
 			std::chrono::steady_clock::now() - start).count());
 	if (config.dynamicVCIS != DynamicVCISMode::Off) {
 		Component& component = topComponent();
-		vector<double> td, frequency, acts;
-		if (needs_rows) for (Var v : view.variables) {
-			if (static_cast<size_t>(v) >= dynamic_td_.size())
-				throw logic_error("dynamic VCIS TD snapshot was not initialized");
-			td.push_back(dynamic_td_[v]); frequency.push_back(var_frequency_[v]);
-			// PBMC IDs are zero-based; RoundingSat reserves activity[0].
-			acts.push_back(static_cast<double>(activity[v + 1]));
+		vector<double> td, frequency;
+		vector<rs::ActValV> acts;
+		if (needs_rows) {
+			td.reserve(view.variables.size());
+			frequency.reserve(view.variables.size());
+			acts.reserve(view.variables.size());
+			for (Var v : view.variables) {
+				if (static_cast<size_t>(v) >= dynamic_td_.size())
+					throw logic_error("dynamic VCIS TD snapshot was not initialized");
+				td.push_back(dynamic_td_[v]);
+				frequency.push_back(var_frequency_[v]);
+				// RoundingSat reserves activity[0] and stores scores beyond double's range.
+				acts.push_back(activity[v + 1]);
+			}
 		}
 		auto result = selectDynamicVCIS(view, td, frequency, acts, config.dynamicVCIS,
 			component.heuristic_inherited, dynamic_stats_);

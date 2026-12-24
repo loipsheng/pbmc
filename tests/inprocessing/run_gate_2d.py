@@ -21,7 +21,7 @@ _EXACT_COUNT = re.compile(r"^c s exact arb int ([0-9]+)$", re.MULTILINE)
 
 def run(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(solver), "-heuristic=legacy", "-mode=0", *options, str(instance)],
+        [str(solver), "-heuristic=legacy", *options, str(instance)],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -139,7 +139,6 @@ def main() -> int:
         [
             str(solver),
             "-heuristic=legacy",
-            "-mode=0",
             "-ablation=1:2:3:4:5:6:7:8:9:10",
             "-mode=1",
             "-cache-max-cells=0",
@@ -150,7 +149,7 @@ def main() -> int:
         stderr=subprocess.STDOUT,
         check=False,
     )
-    if rejected.returncode == 0 or "only supports exact MC" not in rejected.stdout:
+    if rejected.returncode == 0 or "Unknown flag" not in rejected.stdout:
         raise AssertionError("disabled was accepted outside the exact-MC framework")
 
     print("Gate 2D cache disabled ownership and exact-MC tests passed")

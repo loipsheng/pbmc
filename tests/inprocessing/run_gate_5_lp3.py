@@ -28,7 +28,6 @@ def run(
         [
             str(solver),
             f"-heuristic={heuristic}",
-            "-mode=0",
 
             f"-cache-max-cells={cache}",
             f"-ablation={ablation}",

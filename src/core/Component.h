@@ -39,6 +39,7 @@ struct ComponentBind {
 	rs::CRef cref = rs::CRef_Undef;
 	EqualityGroupID group = NO_EQUALITY_GROUP;
 	RowSide side = RowSide::SINGLE;
+	ClID equality_mate = clid_Undef;
 };
 
 struct ReferenceKey {
@@ -421,8 +422,6 @@ class ComponentCache {
 
 	unsigned long num_occupied_buckets_ = 0;
 	uint64_t my_time_ = 0;
-	bool single_sort_ = true;
-	bool profile_keys_ = false;
 	uint64_t max_cells_ = defaultCacheMaxCells;
 	uint64_t admission_skips_ = 0;
 	uint64_t max_age_inserts_ = 51200;
@@ -434,8 +433,7 @@ public:
 	ComponentCache() = default;
 	ComponentCache(const ComponentCache&) = delete;
 	ComponentCache& operator=(const ComponentCache&) = delete;
-	void init(uint64_t max_cells = defaultCacheMaxCells, uint64_t max_age_inserts = 51200,
-			bool single_sort = true, bool profile_keys = false);
+	void init(uint64_t max_cells = defaultCacheMaxCells, uint64_t max_age_inserts = 51200);
 	bool enabled() const { return max_cells_ != 0; }
 
 	void add_descendant(CacheEntryID compid, CacheEntryID descendantid) {
@@ -492,14 +490,6 @@ public:
 		printf("c o Cache limit cleanups  = %" PRIu64 "\n", entry_limit_cleanups_);
 		printf("c o Cache limit evict     = %" PRIu64 "\n", entry_limit_evictions_);
 		printf("c o Cache bucket grows    = %" PRIu64 "\n", bucket_grows_);
-		if (enabled()) {
-			printf("c o Cache key order       = %s\n", single_sort_ ? "single-sort" : "two-sort");
-			printf("c o Cache key profiling   = %s\n", profile_keys_ ? "on" : "off");
-			if (profile_keys_) {
-				printf("c o Cache key builds      = %"PRIu64"\n", key_build_calls_);
-				printf("c o Cache key time        = %.9f s\n", key_build_seconds_);
-			}
-		}
 		printf("c o Cache lookup          = %"PRIu64"\n", num_cache_look_ups_);
 		printf("c o Cache hit             = %"PRIu64"\n", num_cache_hits_);
 		printf("c o Cache insert          = %"PRIu64"\n", num_cache_inserts_);
@@ -540,8 +530,6 @@ public:
 	}
 
 private:
-	uint64_t key_build_calls_ = 0;
-	double key_build_seconds_ = 0;
 	uint64_t num_cache_hits_ = 0;
 	uint64_t num_cache_look_ups_ = 0;
 	uint64_t num_cache_inserts_ = 0;
@@ -554,7 +542,6 @@ private:
 	// compute the size in bytes of the component cache from scratch
 	// the value is stored in bytes_memory_usage_
 	uint64_t recompute_bytes_memory_usage();
-	PendingComponentKey pendingKey(const ReferenceKey& key) const;
 	bool compactKey(const PendingComponentKey& pending, bool acquire,
 			CompactComponentKey& compact);
 	void releaseTemplates(CachedComponent& component);
@@ -655,8 +642,7 @@ public:
 		this->config = cfg;
 		// Root preprocessing may finish before ComponentManager::init(). Keep
 		// cache settings and statistics correct in that case as well.
-		cache_.init(cfg.cacheMaxCells, cfg.cacheMaxAgeInserts,
-				cfg.cacheKeySingleSort, cfg.cacheKeyProfile);
+		cache_.init(cfg.cacheMaxCells, cfg.cacheMaxAgeInserts);
 		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed);
 	}
 
@@ -782,8 +768,8 @@ public:
 		printf("c o Decompose count       = %" PRIu64 "\n", decompose_count_);
 		cache_.printStats();
 	}
-	void printSummaryStats() const {
-		printf("Decompose count: %" PRIu64 "\n", decompose_count_);
+	uint64_t decomposeCount() const { return decompose_count_; }
+	void printCacheSummaryStats() const {
 		cache_.printSummaryStats();
 	}
 

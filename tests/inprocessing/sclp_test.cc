@@ -53,6 +53,18 @@ public:
 				!runPropagationWithoutLearnt(true);
 	}
 
+	bool batchClosureAndResume() {
+		GPMC::SimpPass pass;
+		if (simplifyNode(pass).status != GPMC::SimpStatus::IMPLIED ||
+				!rs::isTrue(Level, 2) || !rs::isTrue(Level, 7) ||
+				simp_stats.brs_implied != 2 || simp_stats.sclp_coefficients != 2 ||
+				simp_stats.sclp_calls != 1 || simp_stats.rup_calls != 0 ||
+				runPropagationWithoutLearnt(true))
+			return false;
+		return simplifyNode(pass).status == GPMC::SimpStatus::ROW_CHANGED &&
+				simp_stats.sclp_calls == 1 && simp_stats.rup_calls == 1;
+	}
+
 	bool jointCommit(rs::Lit literal) {
 		if (rows_.size() < 4) return false;
 		const RowVersionID version = rows_.front().version;
@@ -77,7 +89,7 @@ public:
 			return false;
 		const auto* row = simp_rows_.find(rows_.front().version);
 		return row && coefficient(*row, 1) == 1 && coefficient(*row, 5) == 1 &&
-				simp_stats.sclp_commits == 2 &&
+				simp_stats.sclp_coefficients == 2 && simp_stats.sclp_commits == 1 &&
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
 	}
 
@@ -204,6 +216,24 @@ std::string scanFormula(int variables = 10) {
 }
 
 int main() {
+	{
+		auto options = config();
+		options.cntr.ablation.erase(GPMC::SimpRule::RUP);
+		SclpCounter counter(options);
+		counter.init();
+		std::ostringstream formula;
+		formula << "* #variable= 10 #constraint= 10\n";
+		for (int base : {0, 5}) {
+			formula << "+3 x" << base + 1 << " +2 x" << base + 2
+					<< " +1 x" << base + 3 << " >= 3 ;\n";
+			for (const char* left : {"", "~"})
+				for (const char* right : {"", "~"})
+					formula << "+1 x" << base + 2 << " +1 " << left << 'x' << base + 4
+							<< " +1 " << right << 'x' << base + 5 << " >= 1 ;\n";
+		}
+		if (!counter.prepare(formula.str()) || !counter.batchClosureAndResume()) return 31;
+	}
+
 	for (bool conflict : {false, true}) {
 		auto options = config(); SclpCounter counter(options); counter.init();
 		if (!counter.prepare("* #variable= 5 #constraint= 5\n"

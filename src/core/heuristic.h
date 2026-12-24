@@ -80,7 +80,7 @@ struct DynamicVCISStats {
 bool hasPoolCandidate(const HeuristicView& view, const HeuristicPathState& state);
 // TD/frequency/activity vectors align with view.variables. Only P modes persist ranking.
 HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
-    const std::vector<double>& frequency, const std::vector<double>& activity,
+    const std::vector<double>& frequency, const std::vector<long double>& activity,
     DynamicVCISMode mode,
     const HeuristicPathState& inherited, DynamicVCISStats& stats);
 

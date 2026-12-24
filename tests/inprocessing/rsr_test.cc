@@ -38,6 +38,20 @@ public:
 				simp_stats.rsr_removed_rows == 1 && simp_stats.rsr_commits == 1;
 	}
 
+	bool batchDuplicates() {
+		const auto reasons = Reason;
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				simp_stats.rsr_calls != 1 || simp_stats.rsr_rows != rows_.size() ||
+				simp_stats.rsr_commits != rows_.size() - 1 || Reason != reasons)
+			return false;
+		size_t active = 0;
+		for (const RowInfo& info : rows_) {
+			const auto* row = simp_rows_.find(info.version);
+			active += row == nullptr || row->active;
+		}
+		return active == 1 && simplifyNode().status == GPMC::SimpStatus::UNCHANGED;
+	}
+
 	bool noFalseDelete() {
 		return rows_.size() == 2 &&
 				simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
@@ -184,6 +198,16 @@ int main() {
 			formula << "+1 x" << 2 * i + 1 << " +1 x" << 2 * i + 2 << " >= 1 ;\n";
 		if (!counter.prepare(formula.str()) || !counter.sparseScan()) return 10;
 	}
+	{
+		auto options = config(20);
+		RsrCounter counter(options);
+		counter.init();
+		std::string formula = "* #variable= 4 #constraint= 128\n";
+		for (int i = 0; i < 128; ++i)
+			formula += "+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n";
+		if (!counter.prepare(formula) || !counter.batchDuplicates()) return 11;
+	}
+
 	for (const char* formula : {
 			kPositive, kNegative, kCoefficients, kLessEqual, kDifferentRhs}) {
 		GPMC::Configuration options = config(0);

@@ -90,12 +90,12 @@ def main() -> int:
     )
     for filename in filenames:
         instance = cases / filename
-        off = run_solver(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
+        off = run_solver(solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
         ablated = run_solver(
-            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
+            solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
+            solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         expected = count_models(instance)
         counts = (
@@ -127,7 +127,7 @@ def main() -> int:
             )
 
     base = cases / "or_ge.opb"
-    if exact_count(run_solver(solver, base, "-mode=0", "-ablation=2:6:10"),
+    if exact_count(run_solver(solver, base, "-ablation=2:6:10"),
                    "standalone ablation") != count_models(base):
         raise AssertionError("standalone ablation changed exact MC")
     for value, message in (
@@ -137,13 +137,13 @@ def main() -> int:
         (":1", "empty rule ID"),
     ):
         require_failure(
-            run_solver(solver, base, "-mode=0", f"-ablation={value}"),
+            run_solver(solver, base, f"-ablation={value}"),
             message,
             f"invalid ablation {value!r}",
         )
 
     duplicate = run_solver(
-        solver, base, "-mode=0", "-ablation=1:1:2:6:10", "-vs=0"
+        solver, base, "-ablation=1:1:2:6:10", "-vs=0"
     )
     if exact_count(duplicate, "duplicate ablation") != count_models(base):
         raise AssertionError("duplicate ablation ID changed the count")

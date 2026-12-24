@@ -86,8 +86,7 @@ def main():
             assert rejected.returncode != 0 and "Unknown flag" in rejected.stdout + rejected.stderr
         for flags in (("-mode=1", "-ablation=1"), ("-ddnnf", "-ablation=1")):
             rejected = cli(*flags)
-            assert rejected.returncode != 0 and ("only supports exact MC" in rejected.stderr or
-                                                 "Unknown flag" in rejected.stderr)
+            assert rejected.returncode != 0 and "Unknown flag" in rejected.stderr
     try:
         check_counts([{"status": "ok", "count": "1"}, {"status": "ok", "count": "2"}])
     except ValueError:

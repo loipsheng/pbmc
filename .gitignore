@@ -1,6 +1,9 @@
 # Local benchmark datasets and archives.
 # Keep them on disk, but do not store multi-gigabyte experiment data in Git.
-/benchmarks/
+/benchmarks/*
+!/benchmarks/auction_order.txt
+!/benchmarks/knapsack_order.txt
+!/benchmarks/graph_order.txt
 
 # CMake/Make build products.
 /build/

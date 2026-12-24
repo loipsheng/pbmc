@@ -74,11 +74,11 @@ def check_case(
     solver: Path, instance: Path, require_probe: bool = False
 ) -> subprocess.CompletedProcess:
     expected = count_models(instance)
-    off = run(solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
+    off = run(solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0")
     empty = run(
-        solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
+        solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
     )
-    bicp = run(solver, instance, "-mode=0", "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0")
+    bicp = run(solver, instance, "-ablation=2:3:4:5:6:7:8:9:10", "-vs=0")
     values = (count(off, "off"), count(empty, "empty"), count(bicp, "BICP"))
     if any(value != expected for value in values):
         raise AssertionError(f"{instance.name}: counts={values}, oracle={expected}")

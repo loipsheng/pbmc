@@ -338,7 +338,7 @@ class StringOption : public Option
     }
 
     virtual void help (bool verbose = false){
-        fprintf(stderr, "  -%-10s = %8s\n", name, type_name);
+        fprintf(stderr, "  -%-10s = %8s (default: %s)\n", name, type_name, value == NULL ? "unset" : (*value == '\0' ? "empty" : value));
         if (verbose){
             fprintf(stderr, "\n        %s\n", description);
             fprintf(stderr, "\n");

@@ -26,7 +26,7 @@ def digest(path):
 def run(solver, instance, rule, timeout, max_cells=512):
     identifier = RULES[rule]
     disabled = [] if identifier is None else [i for i in range(1, 11) if i != identifier]
-    command = [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0",
+    command = [str(solver), "-heuristic=legacy", "-vs=0",
                f"-cache-max-cells={max_cells}", "-ablation=" + ":".join(map(str, disabled)),
                str(instance)]
     result = {"rule": rule, "command": command}

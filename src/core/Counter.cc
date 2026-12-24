@@ -68,7 +68,7 @@ void PBcounter::load(std::istream& in)
 }
 //=================================================================================================
 // Preprocessing
-SimpResult PBcounter::simplifyNode()
+SimpResult PBcounter::simplifyNode(SimpPass& pass)
 {
 
 	std::vector<int> prefix;
@@ -89,7 +89,7 @@ SimpResult PBcounter::simplifyNode()
 	validateRows(true);
 	simp_rows_.validate(decisionLevel());
 #endif
-	const SimpResult result = Simplifier::run(*this);
+	const SimpResult result = Simplifier::run(*this, pass);
 #ifndef NDEBUG
 	simp_rows_.validate(decisionLevel());
 #endif
@@ -422,7 +422,8 @@ rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation){
 				}
 				--qhead;
 				rs::Constr& C = ca[cr];
-				if (!C.isLocked()) {
+				// A speculative probe restores assignments and leaves heuristic state alone.
+				if (!simp_active_ && !C.isLocked()) {
 					cBumpActivity(C);
 					recomputeLBD(C);
 				}
@@ -481,6 +482,7 @@ void PBcounter::count_main()
 	cmpmgr.init(nVars(), this->constraints, this->ca, rows_, &simp_rows_);
 	validateRows(true);
 
+	SimpPass pass;
 	for(;;) {
 		assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
 		if(rs::asynch_interrupt) return;
@@ -489,15 +491,19 @@ void PBcounter::count_main()
 
 		SimpResult simplified;
 		if(!confl) {
-			simplified = simplifyNode();
-			if(!simplified.solved && (simplified.status == SimpStatus::IMPLIED ||
-					simplified.status == SimpStatus::ROW_CHANGED ||
-					simplified.status == SimpStatus::ROW_REMOVED))
-				continue;
-			if(!simplified.solved && simplified.status != SimpStatus::UNCHANGED &&
+			simplified = simplifyNode(pass);
+			if (simplified.status == SimpStatus::IMPLIED) continue;
+			if (!simplified.solved && simplified.status != SimpStatus::CONFLICT &&
+					(simplified.status == SimpStatus::ROW_CHANGED ||
+					 simplified.status == SimpStatus::ROW_REMOVED || pass.implied)) {
+				pass = {};
+				continue; // start the next complete pass
+			}
+			if (!simplified.solved && simplified.status != SimpStatus::UNCHANGED &&
 					simplified.status != SimpStatus::CONFLICT)
 				throw std::logic_error("simplification returned an unhandled search state");
 		}
+		pass = {}; // backtracking and decomposition start a fresh pass
 
 		if(confl){
 			// CONFLICT
@@ -941,9 +947,12 @@ void PBcounter::printStats() const
 }
 
 void PBcounter::printSummaryStats(double wall_seconds) const {
+    const uint64_t decompositions = cmpmgr.decomposeCount();
+    printf("Decompose count: %" PRIu64 "\n", decompositions);
     printf("Select_variable count: %" PRIu64 "\n", decisions);
+    printf("Total actions: %" PRIu64 "\n", decompositions + decisions);
     printf("Conflicts: %" PRIu64 "\n", conflicts);
-    cmpmgr.printSummaryStats();
+    cmpmgr.printCacheSummaryStats();
     printf("Simplification time (s): %.6f\n", simp_stats.wall_seconds);
     if(wall_seconds > 0)
         printf("Simplification time ratio: %.2f%%\n", 100.0 * simp_stats.wall_seconds / wall_seconds);

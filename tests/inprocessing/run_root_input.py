@@ -64,7 +64,7 @@ def check(solver, path):
                     ("-cache-max-cells=20",)):
         label = f"{path.name}/{' '.join(options)}"
         result = subprocess.run(
-            [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0", *options, str(path)],
+            [str(solver), "-heuristic=legacy", "-vs=0", *options, str(path)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             check=False, timeout=30,
         )

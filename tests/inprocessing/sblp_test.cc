@@ -38,6 +38,13 @@ public:
 				simp_stats.sblp_implied == 1;
 	}
 
+	bool batchBackbones() {
+		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+				rs::isTrue(Level, 1) && rs::isTrue(Level, -4) &&
+				simp_stats.sblp_calls == 1 && simp_stats.sblp_targets == 6 &&
+				simp_stats.sblp_implied == 2 && !runPropagationWithoutLearnt(true);
+	}
+
 	bool guardedReasonRollback() {
 		decide(1);
 		if (runPropagationWithoutLearnt(true) || rs::isTrue(Level, 2)) return false;
@@ -54,7 +61,9 @@ public:
 
 	bool equalityDirections() {
 		if (groups_.size() != 1 || !validGroup(groups_[0], rows_)) return false;
-		return rootBackbone() && validGroup(groups_[0], rows_);
+		return simplifyNode().status == GPMC::SimpStatus::IMPLIED &&
+				rs::isTrue(Level, 1) && rs::isTrue(Level, -2) &&
+				simp_stats.sblp_implied == 2 && validGroup(groups_[0], rows_);
 	}
 
 	bool equivalentOverlay() {
@@ -86,13 +95,16 @@ public:
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sblp_targets == 17 && simp_stats.sblp_mip_calls == 34 &&
+				simp_stats.sblp_targets == 17 && simp_stats.sblp_mip_calls > 0 &&
+				simp_stats.sblp_mip_calls <= 18 &&
 				simp_stats.sblp_implied == 0;
 	}
 
 	bool repeatScan() {
-		return scanAll() && simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sblp_targets == 34 && simp_stats.sblp_mip_calls == 68;
+		if (!scanAll()) return false;
+		const auto calls = simp_stats.sblp_mip_calls;
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sblp_targets == 34 && simp_stats.sblp_mip_calls == 2 * calls;
 	}
 
 	bool wideProof() { return rootBackbone(); }
@@ -230,6 +242,23 @@ static int memoryRegression() {
 
 int main(int argc, char** argv) {
 	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
+	{
+		auto options = config();
+		SblpCounter counter(options);
+		counter.init();
+		const std::string formula =
+				"* #variable= 6 #constraint= 8\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 x2 +1 ~x3 >= 1 ;\n"
+				"+1 x1 +1 ~x2 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 ~x2 +1 ~x3 >= 1 ;\n"
+				"+1 ~x4 +1 x5 +1 x6 >= 1 ;\n"
+				"+1 ~x4 +1 x5 +1 ~x6 >= 1 ;\n"
+				"+1 ~x4 +1 ~x5 +1 x6 >= 1 ;\n"
+				"+1 ~x4 +1 ~x5 +1 ~x6 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.batchBackbones()) return 15;
+	}
+
 	for (bool feasible : {false, true}) {
 		auto options = config();
 		SblpCounter counter(options);

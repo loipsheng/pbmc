@@ -31,7 +31,7 @@ def check(solver, path, *extra):
     for options in configurations:
         label = f"{path.name}/{' '.join(options)}"
         result = subprocess.run(
-            [str(solver), "-heuristic=legacy", "-mode=0", "-vs=0", *options, *extra, str(path)],
+            [str(solver), "-heuristic=legacy", "-vs=0", *options, *extra, str(path)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             timeout=15, check=False,
         )

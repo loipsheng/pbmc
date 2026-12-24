@@ -34,7 +34,8 @@ public:
 	bool batchRemovals() {
 		const auto reasons = Reason;
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
-				simp_stats.rup_commits != 2 || Reason != reasons) return false;
+				simp_stats.rup_commits != 2 || simp_stats.rup_calls != 1 ||
+				simp_stats.rup_checks != 2 || Reason != reasons) return false;
 		size_t remaining = 0;
 		for (const auto& info : rows_) {
 			const auto* row = simp_rows_.find(info.version);

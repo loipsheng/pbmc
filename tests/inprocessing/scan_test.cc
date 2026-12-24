@@ -52,7 +52,7 @@ public:
 
 	bool scRatios() {
 		return simplifyNode().status == GPMC::SimpStatus::ROW_CHANGED &&
-				simp_stats.sc_pairs == 4 && simp_stats.sc_lambdas == 84 &&
+				simp_stats.sc_calls == 1 && simp_stats.sc_pairs == 2 && simp_stats.sc_lambdas == 72 &&
 				simp_stats.sc_commits == 2;
 	}
 

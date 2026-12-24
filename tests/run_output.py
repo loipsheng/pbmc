@@ -44,13 +44,29 @@ def main():
                            "Cache: enabled", "Cache: disabled", "key order="):
                 assert detail not in result.stderr, result.stderr
             assert parse_count(result.stdout) == parse_count(result.stderr + result.stdout)
-        return result.stderr + result.stdout
+            stats = parse_stats(result.stdout)
+            decompositions = int(stats["Decompose count"])
+            selections = int(stats["decisions"])
+            total = int(stats["Total actions"])
+            assert total == decompositions + selections, result.stdout
+            expected = [f"Decompose count: {decompositions}",
+                        f"Select_variable count: {selections}",
+                        f"Total actions: {total}"]
+            start = lines.index(expected[0])
+            assert lines[start:start + 3] == expected, result.stdout
+        output = result.stderr + result.stdout
+        assert "CPU time" not in output, output
+        assert "Total dpll actions" not in output, output
+        assert "Cache key order" not in output, output
+        assert "Cache key profiling" not in output, output
+        assert "Cache key builds" not in output, output
+        assert "Cache key time" not in output, output
+        return output
 
     for filename, expected in (("two-components.opb", "9"), ("unsat.opb", "0")):
         case = ROOT / "tests/examples" / filename
         output = run(case)
-        explicit_summary = run(case, "-verb=1")
-        assert parse_count(output) == parse_count(explicit_summary) == expected, output
+        assert parse_count(output) == expected, output
         assert not re.search(r"^(?:c |s )", output, re.M), output
         assert "Root input" not in output and "log10-estimate" not in output
         assert len(output.splitlines()) <= 25, output
@@ -75,12 +91,18 @@ def main():
         assert stats["Cache lookup"] == stats["Cache hit"] == "0", output
 
     case = ROOT / "tests/examples/two-components.opb"
-    for flag in ("--help", "--help-verb"):
+    for flag in ("-help",):
         help_result = subprocess.run([str(solver), flag], capture_output=True, text=True, timeout=5)
         help_text = help_result.stdout + help_result.stderr
         assert help_result.returncode == 0 and len(help_text) < 50000, len(help_text)
-        assert "-varscore" not in help_text
-        for parameter in ("-heuristic", "-heuristic-seed", "-tdtime"):
+        for removed in ("-varscore", "-mode", "-cache-key-single-sort", "-cache-key-profile"):
+            assert removed not in help_text, (flag, removed)
+        assert not re.search(r"^\s+-verb\b", help_text, re.M), help_text
+        assert "--help" not in help_text, help_text
+        assert "Branch heuristic: legacy, td, vcis" in help_text, help_text
+        assert "Score selection rule:" in help_text, help_text
+        assert f"(default: {args.default_heuristic})" in help_text, help_text
+        for parameter in ("-heuristic", "-heuristic-seed", "-tdtime", "-vs", "-bj", "-bjthd"):
             assert parameter in help_text, (flag, parameter)
     for cache in (0, 20):
         output = run(case, f"-cache-max-cells={cache}")
@@ -160,7 +182,10 @@ def main():
     assert parse_count("Status: UNKNOWN\n") is None
     assert parse_count("[INFO] Counting mode: wmc\nNumber of solutions: 9\n") is None
     assert parse_stats("[INFO] Tree decomposition: off\n")["Tree decomposition"] == "off"
-    for option in ("-verb=-1", "-verb=0", "-verb=2", "-verb=3"):
+    for option in ("-mode=0", "-verb=-1", "-verb=0", "-verb=1", "-verb=2", "-verb=3",
+                   "--help", "--help-verb", "-help-verb", "--heuristic=dhp-p",
+                   "-cache-key-single-sort", "-no-cache-key-single-sort",
+                   "-cache-key-profile", "-no-cache-key-profile"):
         rejected = subprocess.run([str(solver), option, str(case)], capture_output=True, text=True)
         assert rejected.returncode != 0
     print("PBCSim summary, regression diagnostics, cache defaults and parser checks passed.")

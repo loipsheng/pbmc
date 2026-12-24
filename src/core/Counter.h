@@ -85,7 +85,11 @@ public:
 protected:
 	// Methods
 	//
-	SimpResult simplifyNode();
+	SimpResult simplifyNode() {
+		SimpPass pass;
+		return simplifyNode(pass);
+	}
+	SimpResult simplifyNode(SimpPass& pass);
 	rs::CeArb makeCe(const PBconstraint& row);
 	PBconstraint contentOf(const rs::CeArb& ce, SourceRowID source) const;
 	PBconstraint contentOf(const rs::Constr& constraint, SourceRowID source) const;

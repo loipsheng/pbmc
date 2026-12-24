@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
@@ -43,9 +44,9 @@ void validate(const HeuristicView& view) {
     };
     if (!ordered(view.variables) || !ordered(view.eligible))
         throw std::logic_error("heuristic variables must be sorted unique stable IDs");
-    for (Var v : view.eligible)
-        if (!std::binary_search(view.variables.begin(), view.variables.end(), v))
-            throw std::logic_error("heuristic candidate outside component");
+    if (!std::includes(view.variables.begin(), view.variables.end(),
+                       view.eligible.begin(), view.eligible.end()))
+        throw std::logic_error("heuristic candidate outside component");
     for (const auto& row : view.rows) {
         if (!ordered(row.support) || row.failure_weight <= 0)
             throw std::logic_error("invalid heuristic row");
@@ -73,6 +74,7 @@ BranchHeuristic parseBranchHeuristic(const std::string& name) {
 static DynamicPBScores dynamicPBScores(const HeuristicView& view, bool want_gap, bool want_tight) {
     const std::size_t n = view.variables.size();
     std::unordered_map<Var, std::size_t> index;
+    index.reserve(n);
     for (std::size_t i = 0; i < n; ++i) index.emplace(view.variables[i], i);
     std::vector<long double> gap_sum(want_gap ? n : 0, 0), tight_sum(want_tight ? n : 0, 0);
     std::vector<std::size_t> occurrences(n, 0);
@@ -86,19 +88,26 @@ static DynamicPBScores dynamicPBScores(const HeuristicView& view, bool want_gap,
         }
         if (row.gap <= 0) continue;
         if (row.gap > available) throw std::logic_error("dynamic PB score reached a residual conflict");
+        const mpz_class* previous = nullptr;
+        double gap_ratio = 0, tight_ratio = 0;
+        auto ratio = [](const mpz_class& numerator, const mpz_class& denominator) {
+            if (numerator == denominator) return 1.0;
+            // GMP converts the bounded ratio even when both operands exceed double's range.
+            mpq_class value(numerator, denominator);
+            value.canonicalize();
+            return value.get_d();
+        };
         for (std::size_t j = 0; j < row.support.size(); ++j) {
             const auto i = index.at(row.support[j]);
-            const mpz_class capped = std::min(row.coefficients[j], row.gap);
-            // mpq_get_d converts the bounded ratio directly, even when its
-            // numerator and denominator individually exceed double's range.
-            if (want_gap) {
-                mpq_class ratio(capped, row.gap);
-                ratio.canonicalize(); gap_sum[i] += ratio.get_d();
+            const mpz_class& capped = std::min(row.coefficients[j], row.gap);
+            // Denominators are fixed within this row. Cardinality rows reuse one ratio.
+            if (previous == nullptr || (previous != &capped && *previous != capped)) {
+                if (want_gap) gap_ratio = ratio(capped, row.gap);
+                if (want_tight) tight_ratio = ratio(capped, available);
+                previous = &capped;
             }
-            if (want_tight) {
-                mpq_class ratio(capped, available);
-                ratio.canonicalize(); tight_sum[i] += ratio.get_d();
-            }
+            if (want_gap) gap_sum[i] += gap_ratio;
+            if (want_tight) tight_sum[i] += tight_ratio;
             ++occurrences[i];
         }
     }
@@ -181,7 +190,7 @@ bool hasPoolCandidate(const HeuristicView& view, const HeuristicPathState& state
 }
 
 HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
-    const std::vector<double>& frequency, const std::vector<double>& activity,
+    const std::vector<double>& frequency, const std::vector<long double>& activity,
     DynamicVCISMode mode,
     const HeuristicPathState& inherited, DynamicVCISStats& stats) {
     const auto start = Clock::now();
@@ -211,9 +220,11 @@ HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<d
         const auto raw = dynamicPBScores(view, gap_mode, !gap_mode);
         const auto& score = gap_mode ? raw.gap_mean : raw.tight_mean;
         std::vector<std::size_t> indices;
+        indices.reserve(view.eligible.size());
         double maximum = 0;
-        for (std::size_t i = 0; i < view.variables.size(); ++i) {
-            if (!std::binary_search(view.eligible.begin(), view.eligible.end(), view.variables[i])) continue;
+        std::size_t i = 0;
+        for (Var v : view.eligible) {
+            while (view.variables[i] < v) ++i;
             if (!std::isfinite(td[i]) || !std::isfinite(frequency[i]) || !std::isfinite(activity[i]))
                 throw std::logic_error("non-finite dynamic VCIS ranking key");
             indices.push_back(i); maximum = std::max(maximum, score[i]);
@@ -417,31 +428,49 @@ HeuristicChoice HeuristicEngine::centrality(const HeuristicView& view, std::vect
     const std::size_t n = view.variables.size();
     if (n > work_limit_) return failed(HeuristicStatus::Budget);
     std::unordered_map<Var, std::size_t> index;
+    index.reserve(n);
     for (std::size_t i = 0; i < n; ++i) index.emplace(view.variables[i], i);
     std::vector<std::vector<std::size_t>> adj(n);
     std::uint64_t work = 0;
     auto spend = [&]() { return ++work <= work_limit_; };
+    std::vector<std::size_t> local;
     for (const auto& row : view.rows) {
-        for (std::size_t i = 0; i < row.support.size(); ++i)
-            for (std::size_t j = i + 1; j < row.support.size(); ++j) {
-                if (!spend()) return failed(HeuristicStatus::Budget);
-                const auto a = index.at(row.support[i]), b = index.at(row.support[j]);
+        const auto size = row.support.size();
+        if (size < 2) continue;
+        const std::uint64_t pairs = static_cast<std::uint64_t>(size) * (size - 1) / 2;
+        if (pairs > work_limit_ - work) return failed(HeuristicStatus::Budget);
+        local.clear();
+        for (Var v : row.support) local.push_back(index.at(v));
+        for (std::size_t i = 0; i < size; ++i)
+            for (std::size_t j = i + 1; j < size; ++j) {
+                const auto a = local[i], b = local[j];
                 adj[a].push_back(b); adj[b].push_back(a);
             }
+        work += pairs;
     }
-    for (auto& neighbors : adj) {
+    std::vector<std::size_t> predecessor_offsets(n + 1, 0);
+    for (std::size_t v = 0; v < n; ++v) {
+        auto& neighbors = adj[v];
         std::sort(neighbors.begin(), neighbors.end());
         neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
+        predecessor_offsets[v + 1] = predecessor_offsets[v] + neighbors.size();
     }
-    std::vector<long double> score(n, 0);
+    // A vertex can have at most one predecessor per neighbor. Append in BFS order.
+    std::vector<std::size_t> predecessors(predecessor_offsets.back());
+    std::vector<std::size_t> ends(n), queue;
+    queue.reserve(n);
+    std::vector<int> distance(n);
+    std::vector<long double> score(n, 0), paths(n), dependency(n);
     for (std::size_t s = 0; s < n; ++s) {
         // Clearing per-source arrays also costs O(n), even for isolated nodes.
         if (n > work_limit_ - work) return failed(HeuristicStatus::Budget);
         work += n;
-        std::vector<int> distance(n, -1);
-        std::vector<long double> paths(n, 0), dependency(n, 0);
-        std::vector<std::vector<std::size_t>> predecessors(n);
-        std::vector<std::size_t> queue{s};
+        std::fill(distance.begin(), distance.end(), -1);
+        std::fill(paths.begin(), paths.end(), 0);
+        std::fill(dependency.begin(), dependency.end(), 0);
+        std::copy_n(predecessor_offsets.begin(), n, ends.begin());
+        queue.clear();
+        queue.push_back(s);
         distance[s] = 0; paths[s] = 1;
         for (std::size_t head = 0; head < queue.size(); ++head) {
             const auto u = queue[head];
@@ -452,14 +481,15 @@ HeuristicChoice HeuristicEngine::centrality(const HeuristicView& view, std::vect
                 if (distance[v] == distance[u] + 1) {
                     paths[v] += paths[u];
                     if (!std::isfinite(paths[v])) return failed(HeuristicStatus::Budget);
-                    predecessors[v].push_back(u);
+                    predecessors[ends[v]++] = u;
                 }
             }
         }
         for (auto it = queue.rbegin(); it != queue.rend(); ++it) {
             const auto v = *it;
-            for (auto u : predecessors[v]) {
+            for (std::size_t p = predecessor_offsets[v]; p < ends[v]; ++p) {
                 if (!spend()) return failed(HeuristicStatus::Budget);
+                const auto u = predecessors[p];
                 dependency[u] += paths[u] / paths[v] * (1 + dependency[v]);
             }
             if (v != s) score[v] += dependency[v];
@@ -499,23 +529,25 @@ HeuristicChoice HeuristicEngine::partition(const HeuristicView& view, std::vecto
         view.rows.size() >= INT32_MAX || view.variables.size() >= INT32_MAX)
         return failed(HeuristicStatus::Budget);
     const int c = static_cast<int>(view.rows.size()), n = static_cast<int>(view.variables.size());
-    std::unordered_map<Var, int> index;
-    for (int i = 0; i < n; ++i) index.emplace(view.variables[i], i);
-    std::vector<std::vector<int>> occurrences(n);
     std::size_t nnz = 0;
-    for (int r = 0; r < c; ++r)
-        for (Var v : view.rows[r].support) {
-            if (++nnz > work_limit_ || nnz >= INT32_MAX) return failed(HeuristicStatus::Budget);
-            occurrences[index.at(v)].push_back(r);
-        }
-    if (nnz == 0) return failed(HeuristicStatus::EmptyCut);
-    std::vector<int> cells(c, 1), nets(n, 1), offsets(n + 1), pins;
-    pins.reserve(nnz);
-    for (int i = 0; i < n; ++i) {
-        offsets[i] = static_cast<int>(pins.size());
-        pins.insert(pins.end(), occurrences[i].begin(), occurrences[i].end());
+    for (const auto& row : view.rows) {
+        nnz += row.support.size();
+        if (nnz > work_limit_ || nnz >= INT32_MAX) return failed(HeuristicStatus::Budget);
     }
-    offsets[n] = static_cast<int>(pins.size());
+    if (nnz == 0) return failed(HeuristicStatus::EmptyCut);
+    std::vector<int> cells(c, 1), nets(n, 1), offsets(n + 1), pins(nnz);
+    {
+        std::unordered_map<Var, int> index;
+        index.reserve(n);
+        for (int i = 0; i < n; ++i) index.emplace(view.variables[i], i);
+        for (const auto& row : view.rows)
+            for (Var v : row.support) ++offsets[index.at(v) + 1];
+        std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+        std::vector<int> cursor(offsets.begin(), offsets.end() - 1);
+        // Keep the same net order and ascending row order within each net.
+        for (int r = 0; r < c; ++r)
+            for (Var v : view.rows[r].support) pins[cursor[index.at(v)]++] = r;
+    }
     PaToH_Parameters args;
     if (PaToH_Initialize_Parameters(&args, PATOH_CONPART, PATOH_SUGPARAM_DEFAULT) != 0)
         return failed(HeuristicStatus::BackendFailure);
@@ -531,10 +563,24 @@ HeuristicChoice HeuristicEngine::partition(const HeuristicView& view, std::vecto
         return failed(HeuristicStatus::BackendFailure);
     if (std::any_of(parts.begin(), parts.end(), [](int p) { return p != 0 && p != 1; }))
         return failed(HeuristicStatus::BackendFailure);
-    auto variables = cutVariables(view, parts);
-    if (cuts) *cuts = variables;
     if (row_parts) *row_parts = std::move(parts);
-    return variables.empty() ? failed(HeuristicStatus::EmptyCut) : chosen(variables.front());
+    const auto& sides = row_parts ? *row_parts : parts;
+    Var first = var_Undef;
+    int i = 0;
+    for (Var v : view.eligible) {
+        while (view.variables[i] < v) ++i;
+        const int begin = offsets[i], end = offsets[i + 1];
+        if (end - begin < 2) continue;
+        const int side = sides[pins[begin]];
+        for (int p = begin + 1; p < end; ++p) {
+            if (sides[pins[p]] == side) continue;
+            if (!cuts) return chosen(v);
+            if (first == var_Undef) first = v;
+            cuts->push_back(v);
+            break;
+        }
+    }
+    return first == var_Undef ? failed(HeuristicStatus::EmptyCut) : chosen(first);
 #else
     (void)view;
     (void)cuts;

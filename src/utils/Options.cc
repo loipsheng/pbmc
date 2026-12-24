@@ -33,23 +33,16 @@ using namespace Glucose;
 
 std::unordered_set<std::string> Glucose::disabled_print_cat;
 
-std::unordered_set<std::string> Glucose::disabled_print_name({"vs", 
-    "cs",
-    "bj",
-    "bjthd",
-    "natw"
-});
+std::unordered_set<std::string> Glucose::disabled_print_name;
 
 void Glucose::parseOptions(int& argc, char** argv, bool strict)
 {
+    const std::string help = std::string(Option::getHelpPrefixString()) + "help";
     int i, j;
     for (i = j = 1; i < argc; i++){
-        const char* str = argv[i];
-        if (match(str, "--") && match(str, Option::getHelpPrefixString()) && match(str, "help")){
-            if (*str == '\0')
-                printUsageAndExit(argc, argv);
-            else if (match(str, "-verb"))
-                printUsageAndExit(argc, argv, true);
+        const std::string argument = argv[i];
+        if (argument == "-" + help) {
+            printUsageAndExit(argc, argv, true);
         } else {
             bool parsed_ok = false;
         
@@ -61,7 +54,7 @@ void Glucose::parseOptions(int& argc, char** argv, bool strict)
 
             if (!parsed_ok)
                 if (strict && match(argv[i], "-"))
-                    fprintf(stderr, "ERROR! Unknown flag \"%s\". Use '--%shelp' for help.\n", argv[i], Option::getHelpPrefixString()), exit(1);
+                    fprintf(stderr, "ERROR! Unknown flag \"%s\". Use '-%shelp' for help.\n", argv[i], Option::getHelpPrefixString()), exit(1);
                 else
                     argv[j++] = argv[i];
         }
@@ -109,8 +102,7 @@ void Glucose::printUsageAndExit (int argc, char** argv, bool verbose)
 	}
 
 	fprintf(stderr, "\nHELP OPTIONS:\n\n");
-	fprintf(stderr, "  --%shelp        Print help message.\n", Option::getHelpPrefixString());
-	fprintf(stderr, "  --%shelp-verb   Print verbose help message.\n", Option::getHelpPrefixString());
+	fprintf(stderr, "  -%shelp         Print help message.\n", Option::getHelpPrefixString());
 	fprintf(stderr, "\n");
 	exit(0);
 }

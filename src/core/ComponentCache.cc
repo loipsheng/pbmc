@@ -6,7 +6,8 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 #include <iostream>
 #include <algorithm>
-#include <chrono>
+#include <boost/container/small_vector.hpp>
+#include <cstring>
 #include <stdexcept>
 #include <memory>
 #include <gmpxx.h>
@@ -17,65 +18,9 @@ Use of this source code is governed by an MIT-style license that can be found in
 using namespace GPMC;
 using namespace std;
 
-namespace {
-// Opt-in so ordinary solves pay no clock-read overhead. Both the residual
-// snapshot and each compact encoding attempt (including misses) are measured.
-class CacheKeyTimer {
-	using Clock = std::chrono::steady_clock;
-	bool enabled_;
-	double& seconds_;
-	Clock::time_point start_;
-public:
-	CacheKeyTimer(bool enabled, double& seconds, uint64_t& calls)
-			: enabled_(enabled), seconds_(seconds) {
-		if (enabled_) { ++calls; start_ = Clock::now(); }
-	}
-	~CacheKeyTimer() {
-		if (enabled_)
-			seconds_ += std::chrono::duration<double>(Clock::now() - start_).count();
-	}
-};
-}
-
 using CacheKeyEncoding::appendUnsigned;
-using CacheKeyEncoding::readUnsigned;
 using CacheKeyEncoding::appendDelta;
 using CacheKeyEncoding::hashBytes;
-
-static ResidualRowKey splitResidualRow(
-		const vector<uint8_t>& input, size_t begin, size_t end) {
-	ResidualRowKey row;
-	row.active = true;
-	size_t position = begin;
-	if (readUnsigned(input, position, end) != CacheKeyEncoding::rowVersion)
-		throw logic_error("unsupported cache row version");
-	const uint64_t terms = readUnsigned(input, position, end);
-	if (terms == 0) throw logic_error("empty residual cache row");
-	uint64_t literal = 0;
-	bool unit_coefficients = true;
-	for (uint64_t i = 0; i < terms; ++i) {
-		CacheKeyEncoding::readDelta(input, position, end, literal);
-		if (position == end || input[position++] != 1)
-			throw logic_error("invalid residual cache coefficient sign");
-		const auto length = CacheKeyEncoding::readMagnitudeLength(input, position, end);
-		if (!length) throw logic_error("zero residual cache coefficient");
-		unit_coefficients &= length == 1 && input[position] == 1;
-		position += length;
-	}
-	const size_t gap_begin = position;
-	if (position == end) {
-		if (!unit_coefficients) throw logic_error("missing residual cache gap");
-	} else {
-		const auto length = CacheKeyEncoding::readMagnitudeLength(input, position, end);
-		if (unit_coefficients && length == 0) throw logic_error("noncanonical clause gap");
-		position += length;
-	}
-	if (position != end) throw logic_error("trailing residual row data");
-	row.row_template.bytes.assign(input.begin() + begin, input.begin() + gap_begin);
-	row.row_template.hash = hashBytes(row.row_template.bytes);
-	row.gap.assign(input.begin() + gap_begin, input.begin() + end);
-	return row;
-}
 
 RowTemplatePool::RowTemplatePool() {
 	entries_.emplace_back();
@@ -197,19 +142,14 @@ bool RowTemplatePool::checkMemoryAccounting() const {
 	return keys == key_bytes_ && index == index_bytes_ && refs == references_;
 }
 
-void ComponentCache::init(uint64_t max_cells, uint64_t max_age_inserts,
-		bool single_sort, bool profile_keys) {
+void ComponentCache::init(uint64_t max_cells, uint64_t max_age_inserts) {
 	clearStorage();
-	single_sort_ = single_sort;
-	profile_keys_ = profile_keys;
 	max_cells_ = max_cells;
 	admission_skips_ = 0;
 	max_age_inserts_ = max_age_inserts;
 	insertion_sequence_ = 0;
 	lazy_evictions_ = 0;
 	duplicate_inserts_ = 0;
-	key_build_calls_ = 0;
-	key_build_seconds_ = 0;
 	templates_ = RowTemplatePool();
 	vector<CachedComponent*>().swap(entry_base_);
 	vector<CacheEntryID>().swap(free_entry_base_slots_);
@@ -235,90 +175,26 @@ ComponentCache::~ComponentCache() {
 }
 
 void ComponentCache::clearStorage() {
-	for (CachedComponent* entry : entry_base_) {
-		if (entry == nullptr) continue;
-		releaseTemplates(*entry);
-		delete entry;
-	}
-	templates_.reclaim(true);
+	// init() replaces the whole private pool, and the destructor destroys it.
+	// Per-entry reference decoding is only needed when the pool survives.
+	for (CachedComponent* entry : entry_base_) delete entry;
 	entry_base_.clear();
 	table_.clear();
 	oldest_ = newest_ = pending_oldest_ = pending_newest_ = 0;
 	stored_entries_ = 0;
 }
 
-PendingComponentKey ComponentCache::pendingKey(
-		const ReferenceKey& key) const {
-	PendingComponentKey pending;
-	const vector<uint8_t>& input = key.bytes;
-	size_t position = 0;
-	const uint64_t version = readUnsigned(input, position, input.size());
-	if (version != CacheKeyEncoding::snapshotVersion) throw logic_error("unsupported residual cache key version");
-	const uint64_t variables = readUnsigned(input, position, input.size());
-	uint64_t previous_variable = 0;
-	for (uint64_t i = 0; i < variables; ++i) {
-		const uint64_t before = previous_variable;
-		CacheKeyEncoding::readDelta(input, position, input.size(), previous_variable);
-		if (i != 0 && before == previous_variable)
-			throw logic_error("duplicate cache variable");
-	}
-	pending.variables.assign(input.begin(), input.begin() + position);
-
-	const uint64_t records = readUnsigned(input, position, input.size());
-	pending.records.reserve(records);
-	for (uint64_t i = 0; i < records; ++i) {
-		const uint64_t length = readUnsigned(input, position, input.size());
-		if (length > input.size() - position)
-			throw logic_error("truncated residual cache record");
-		const size_t end = position + static_cast<size_t>(length);
-		if (position >= end) throw logic_error("empty residual cache record");
-		ResidualRecordKey record;
-		record.kind = input[position++];
-		if (record.kind == 1) {
-			record.lower = splitResidualRow(input, position, end);
-			position = end;
-		} else if (record.kind == 2) {
-			if (position >= end) throw logic_error("missing equality lower state");
-			if (input[position++]) {
-				const uint64_t row_length = readUnsigned(input, position, end);
-				if (row_length > end - position)
-					throw logic_error("truncated equality lower row");
-				record.lower = splitResidualRow(
-						input, position, position + static_cast<size_t>(row_length));
-				position += static_cast<size_t>(row_length);
-			}
-			if (position >= end) throw logic_error("missing equality upper state");
-			if (input[position++]) {
-				const uint64_t row_length = readUnsigned(input, position, end);
-				if (row_length > end - position)
-					throw logic_error("truncated equality upper row");
-				record.upper = splitResidualRow(
-						input, position, position + static_cast<size_t>(row_length));
-				position += static_cast<size_t>(row_length);
-			}
-			if (position != end) throw logic_error("trailing equality cache data");
-		} else {
-			throw logic_error("invalid residual cache record kind");
-		}
-		pending.records.emplace_back(std::move(record));
-	}
-	if (position != input.size()) throw logic_error("trailing residual cache key data");
-	return pending;
-}
-
 namespace {
 // The omitted clause offset and an explicit zero offset both represent s=1.
 // Subtracting one preserves the numeric order used for row dominance.
 int compareCacheGap(const vector<uint8_t>& left, const vector<uint8_t>& right) {
-	size_t lp = 0, rp = 0;
-	const auto ln = left.empty() ? 0 : CacheKeyEncoding::readMagnitudeLength(left, lp, left.size());
-	const auto rn = right.empty() ? 0 : CacheKeyEncoding::readMagnitudeLength(right, rp, right.size());
-	if (ln != left.size() - lp || rn != right.size() - rp)
-		throw logic_error("invalid residual cache gap length");
-	if (ln != rn) return ln < rn ? -1 : 1;
-	for (; lp < left.size(); ++lp, ++rp)
-		if (left[lp] != right[rp]) return left[lp] < right[rp] ? -1 : 1;
-	return 0;
+	// Canonical nonempty encoding length grows strictly with magnitude length.
+	// Equal lengths have identical length prefixes and big-endian payloads.
+	const size_t left_size = max<size_t>(1, left.size());
+	const size_t right_size = max<size_t>(1, right.size());
+	if (left_size != right_size) return left_size < right_size ? -1 : 1;
+	if (left_size == 1) return 0;
+	return std::memcmp(left.data(), right.data(), left_size);
 }
 
 struct CompactRowReference {
@@ -335,14 +211,13 @@ struct CompactRecordReference {
 bool ComponentCache::compactKey(
 		const PendingComponentKey& pending, bool take_references,
 		CompactComponentKey& compact) {
-	CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
 	struct AcquiredReferences {
 		RowTemplatePool& pool;
-		vector<RowTemplateID> ids;
+		boost::container::small_vector<RowTemplateID, 8> ids;
 		~AcquiredReferences() { for (auto id : ids) pool.release(id); }
 	} acquired{templates_, {}};
 	if (take_references) acquired.ids.reserve(pending.records.size() * 2);
-	vector<CompactRecordReference> records;
+	boost::container::small_vector<CompactRecordReference, 4> records;
 	records.reserve(pending.records.size());
 	for (const auto& source : pending.records) {
 		CompactRecordReference record{source.kind, {}, {}};
@@ -373,8 +248,7 @@ bool ComponentCache::compactKey(
 		if (lower) return lower < 0;
 		return a.upper.id && compareCacheGap(*a.upper.gap, *b.upper.gap) < 0;
 	});
-	vector<RowTemplateID> discarded;
-	if (take_references) discarded.reserve(records.size());
+	boost::container::small_vector<RowTemplateID, 4> discarded;
 	size_t kept = 0;
 	for (const auto& record : records) {
 		if (record.kind == 1 && kept != 0 && records[kept - 1].kind == 1 &&
@@ -388,10 +262,11 @@ bool ComponentCache::compactKey(
 		}
 	}
 	records.resize(kept);
-	compact.bytes = pending.variables;
-	if (compact.bytes.empty() || compact.bytes.front() != CacheKeyEncoding::snapshotVersion)
+	if (pending.variables.empty() || pending.variables.front() != CacheKeyEncoding::snapshotVersion)
 		throw logic_error("invalid cache variable header");
-	compact.bytes.front() = CacheKeyEncoding::compactVersion;
+	compact.bytes.reserve(pending.variables.size() + 1 + records.size() * 3);
+	compact.bytes.push_back(CacheKeyEncoding::compactVersion);
+	compact.bytes.insert(compact.bytes.end(), pending.variables.begin() + 1, pending.variables.end());
 	appendUnsigned(records.size(), compact.bytes);
 	uint64_t previous_single = 0, previous_lower = 0, previous_upper = 0;
 	for (const auto& source : records) {
@@ -486,9 +361,7 @@ CacheEntryID ComponentCache::createEntryFor(Component& comp, unsigned stack_id,
 	component->setCacheEligible(eligible);
 	if (enabled() && !eligible) ++admission_skips_;
 	if (eligible) {
-		CacheKeyTimer timer(profile_keys_, key_build_seconds_, key_build_calls_);
-		component->setPendingKey(single_sort_ ? manager.pendingKey(comp, assigns)
-				: pendingKey(manager.referenceKey(comp, assigns)));
+		component->setPendingKey(manager.pendingKey(comp, assigns));
 	}
 	CacheEntryID id;
 	if (free_entry_base_slots_.empty()) {

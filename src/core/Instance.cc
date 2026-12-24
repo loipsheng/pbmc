@@ -248,80 +248,34 @@ void PBInstance::prepareRows() {
 }
 
 void PBInstance::computeVarCoeffScore(double maxCoeffScore, bool alternating) {
-	// Called after preparing and preprocessing the rows.
-
-	varCoeffScores.clear();
-	phase.clear(); // also going to set phase here
-	phase.resize(vars, -1);
-	std::vector<std::vector<Int>> varCoeffScorePhase(vars);
-	
+	phase.assign(vars, -1);
+	std::vector<double> peak(vars, 0);
 	std::vector<double> varScoreVec(vars, 0);
-	// varCoeffScores.resize(vars, 0);
-	// create vector of vector to store coeff score for each var per constraint
-	std::vector<std::vector<double>> varCoeffScoreVec(vars);
 	std::vector<double> alternatingScoreVec;
 
-	for (PBconstraint& C : preparedRows) {
-		assert(C.lits.size() == C.coeffs.size());
-		for (int i = 0; i < C.lits.size(); i++) {
-			const double numerator = std::abs(static_cast<double>(C.coeffs[i]));
-			const double denominator = std::abs(static_cast<double>(C.rhs));
-			double cvarScore = denominator == 0.0
-					? 1.0 : numerator / denominator;
-			cvarScore = std::min(1.0, cvarScore); // ceil at 1.0
-			// varCoeffScoreVec[std::abs(C.lits[i])].push_back(cvarScore);
-			varCoeffScoreVec.at(std::abs(C.lits[i]) -1).push_back(cvarScore); //offset by 1 for variable 0
-			varCoeffScorePhase.at(std::abs(C.lits[i]) -1).push_back(C.lits[i]);
+	for (const PBconstraint& row : preparedRows) {
+		assert(row.lits.size() == row.coeffs.size());
+		const double denominator = std::abs(static_cast<double>(row.rhs));
+		for (size_t i = 0; i < row.lits.size(); ++i) {
+			const auto v = std::abs(row.lits[i]) - 1;
+			const double numerator = std::abs(static_cast<double>(row.coeffs[i]));
+			const double score = std::min(1.0, denominator == 0.0 ? 1.0 : numerator / denominator);
+			varScoreVec.at(v) += score;
+			if (score > peak[v]) {
+				peak[v] = score;
+				phase[v] = row.lits[i] > 0 ? 1 : -1;
+			}
 		}
 	}
 
-	// take avg of each internal vector and multiply by scaling factor and round
-	double sum;
-	double avg;
-	double max; // deciding between avg and max to use
-	double current_score;
+	// Preserve the original floating-point normalization, including division by the global variable count.
 	double max_varscore = 0;
-	for (int i = 0; i < vars; i++ ) {
-		sum = 0;
-		avg = 0;
-		max = 0;
-		current_score = 0;
-		for (int j=0; j < varCoeffScoreVec[i].size(); j++){
-			double element = varCoeffScoreVec[i][j];
-			sum += element;
-			if (element > max) {
-				max = element;
-				if (varCoeffScorePhase[i][j] > 0) {
-					phase[i] = 1;
-				} else {
-					phase[i] = -1;
-				}
-			}
-		}
-		// for (double element : varCoeffScoreVec[i]) {
-		// 	sum += element;
-		// 	if (element > max) {
-		// 		max = element;
-		// 	}
-		// }
-		if (!varCoeffScoreVec.empty()) {
-			avg = sum / (double) varCoeffScoreVec.size();
-		}
-		// decide if score should be avg or max
-		current_score = avg;
-		// current_score = max;
-		// varCoeffScores[i] = (int) std::round(avg * maxCoeffScore);
-		varScoreVec[i] = current_score;
-		if (current_score > max_varscore) {
-			max_varscore = current_score;
-		}
+	for (double& score : varScoreVec) {
+		score /= static_cast<double>(vars);
+		max_varscore = std::max(max_varscore, score);
 	}
-	// normalize variable scores
-	if (max_varscore > 0) {
-		for (int i = 0; i < varScoreVec.size(); i++) {
-			varScoreVec[i] = varScoreVec[i] / max_varscore;
-		}
-	}
+	if (max_varscore > 0)
+		for (double& score : varScoreVec) score /= max_varscore;
 	// if alternating, then we alternate the variables Highest, Lowest, Highest -1 etc.
 	if (alternating) {
 		std::vector<std::pair<double, rs::Var>> temp_score_variable_vector;
@@ -355,11 +309,8 @@ void PBInstance::computeVarCoeffScore(double maxCoeffScore, bool alternating) {
 			varScoreVec[temp_score_variable_vector[i].second] = alternatingScoreVec[i];
 		}
 	}
-	// store in map
-	for (int i = 0; i < vars; i++) {
-		// varCoeffScores[i] = (int) std::round(varScoreVec[i] * maxCoeffScore);
-		varCoeffScores[i] = varScoreVec[i] * maxCoeffScore;
-	}	
+	for (double& score : varScoreVec) score *= maxCoeffScore;
+	varCoeffScores = std::move(varScoreVec);
 }
 
 PBconstraint PBInstance::normalizeCoefficients(const PBconstraint& origConstraint) {

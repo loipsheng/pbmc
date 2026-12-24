@@ -100,10 +100,10 @@ def main() -> int:
     for filename in filenames:
         instance = cases / filename
         disabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
+            solver, instance, "-ablation=1:2:3:4:5:6:7:8:9:10", "-vs=0"
         )
         enabled = run_solver(
-            solver, instance, "-mode=0", "-ablation=10:9:8:7:6:5:4:3:2:1:3", "-vs=0"
+            solver, instance, "-ablation=10:9:8:7:6:5:4:3:2:1:3", "-vs=0"
         )
         oracle = count_models(instance)
         off_count = exact_count(disabled, f"{filename} disabled")
@@ -124,7 +124,7 @@ def main() -> int:
 
     base = cases / "or_ge.opb"
     for option in ("-rmvsatcl", "-no-rmvsatcl", "-rmvsatclthd=2"):
-        result = run_solver(solver, base, "-mode=0", option)
+        result = run_solver(solver, base, option)
         if result.returncode == 0 or "Unknown flag" not in result.stdout:
             raise AssertionError(f"legacy option {option} was not rejected\n{result.stdout}")
 

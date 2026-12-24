@@ -71,7 +71,8 @@ public:
 		if (simplifyNode().status != GPMC::SimpStatus::IMPLIED) return false;
 		if (runPropagationWithoutLearnt(true)) return false;
 		return rs::isTrue(Level, 2) && rs::isTrue(Level, 4) &&
-				simp_stats.bicp_common >= 2 && simp_stats.bicp_implied == 1;
+				simp_stats.bicp_common >= 2 && simp_stats.bicp_implied == 2 &&
+				simp_stats.bicp_calls == 1;
 	}
 
 	bool equalityDirections() {

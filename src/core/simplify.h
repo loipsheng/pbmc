@@ -36,6 +36,13 @@ struct SimpResult {
 	SimpStatus status = SimpStatus::UNCHANGED;
 	std::vector<RowVersionID> conflict_rows; // real-node conflict premises only
 	bool solved = false; // no open row; the counter still accounts for free variables
+	bool needs_brs = false; // a rewrite exposed an overlay unit or conflict
+};
+
+struct SimpPass {
+	std::size_t next_phase = 0;
+	SimpStatus rows = SimpStatus::UNCHANGED;
+	bool implied = false;
 };
 
 struct SimpRow {
@@ -283,13 +290,12 @@ class Simplifier {
 	};
 
 public:
-	static SimpResult run(PBcounter& counter);
+	static SimpResult run(PBcounter& counter, SimpPass& pass);
 	// Read-only full audit, called automatically only in debug builds.
 	static void auditPropagation(PBcounter& counter);
 
 private:
 	static std::vector<const RowInfo*> scopedRows(PBcounter& counter);
-	static PBconstraint baseResidual(PBcounter& counter, const RowInfo& row);
 	static void syncDirty(PBcounter& counter);
 	static bool needs(PBcounter& counter, const RowInfo& row, unsigned stage);
 	static void done(PBcounter& counter, const RowInfo& row, unsigned stage);
@@ -300,6 +306,7 @@ private:
 	static const EqGroup& findGroup(
 			PBcounter& counter, EqualityGroupID group);
 	static void deactivate(PBcounter& counter, const RowInfo& row);
+	static void rewrite(PBcounter& counter, const RowInfo& row, PBconstraint changed);
 	static SimpResult imply(PBcounter& counter, int literal);
 	static SimpResult brs(PBcounter& counter);
 	static SimpResult bicp(PBcounter& counter);

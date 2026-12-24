@@ -52,7 +52,7 @@ def check(solver, path, large=False):
             options.append((f"-cache-max-cells={cache}", f"-ablation={ablation}"))
     for extra in options:
         label = f"{path.name}/{extra}"
-        result = subprocess.run([str(solver), "-heuristic=legacy", "-mode=0", "-vs=0", *extra, str(path)],
+        result = subprocess.run([str(solver), "-heuristic=legacy", "-vs=0", *extra, str(path)],
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 check=False, timeout=30)
         if count(result, label) != models:

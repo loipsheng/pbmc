@@ -44,7 +44,7 @@ def exact_count(result: subprocess.CompletedProcess, label: str) -> int:
 
 def check_count(solver: Path, instance: Path, *options: str) -> subprocess.CompletedProcess:
     oracle = count_models(instance)
-    result = run_solver(solver, instance, "-mode=0", *options)
+    result = run_solver(solver, instance, *options)
     actual = exact_count(result, f"{instance.name} {' '.join(options)}")
     if actual != oracle:
         raise AssertionError(
@@ -135,7 +135,7 @@ def main() -> int:
     )
 
     overflow = run_solver(
-        solver, cases / "overflow_less_equal.opb", "-mode=0"
+        solver, cases / "overflow_less_equal.opb"
     )
     if overflow.returncode == 0 or "integer overflow while canonicalizing <=" not in overflow.stdout:
         raise AssertionError(f"<= overflow was not rejected precisely\n{overflow.stdout}")
@@ -148,7 +148,7 @@ def main() -> int:
         malformed = directory_path / "malformed.opb"
         malformed.write_text("* #variable= 1 #constraint= 1\n+1 x1 0 ;\n")
         malformed_result = run_solver(
-            solver, malformed, "-mode=0"
+            solver, malformed
         )
         if malformed_result.returncode == 0 or "malformed PB row" not in malformed_result.stdout:
             raise AssertionError(
@@ -163,7 +163,7 @@ def main() -> int:
             if oracle in (0, 1 << variable_count):
                 continue
             result = run_solver(
-                solver, instance, "-mode=0", "-vs=0"
+                solver, instance, "-vs=0"
             )
             actual = exact_count(result, f"random Gate 0E case {accepted}")
             if actual != oracle:

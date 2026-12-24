@@ -2,29 +2,26 @@
 
 ## 简介
 
-PBCSim 是无权精确伪布尔模型计数器，结合分量分解、组件缓存、RoundingSat 的 PB 传播与冲突学习，以及递归简化技术。输入为 OPB 文件，输出全部原始布尔变量上的满足赋值数。
+PBCSim 读取原生 OPB 约束，精确计算所有声明布尔变量的满足赋值数。求解器使用 RoundingSat 的 PB 传播和冲突学习，并结合递归简化、分量分解和组件缓存。
 
 ## 编译
 
-Ubuntu/Debian 可用下面两条命令安装基础工具并构建。
+在 Ubuntu/Debian 上安装基础工具，然后在仓库根目录构建。
 
 ```bash
 sudo apt install build-essential cmake python3 xz-utils libgmp-dev libboost-dev
 make JOBS=4
 ```
 
-`JOBS=4` 允许最多四个构建任务并行执行。`make` 默认用两个构建任务，并从随附源码包准备 GLPK，生成根目录的 `./PBCSim`。可用 `make reviewer JOBS=4` 构建并使用随附源码包里的 GMP。
+`JOBS=4` 允许最多四个构建任务并行。构建会准备随附的 GLPK，并在根目录生成 `./PBCSim`。可用 `make reviewer JOBS=4` 使用随附源码构建的 GMP。 [依赖与复现说明](utils/README.md)
 
-默认启发式 DHP-P 需要 PaToH。构建会查找本地 EDPLLSim 参考目录中的 `patoh.h` 和 `libpatoh`，也可以用 `make PBMC_PATOH_ROOT=/path/to/patoh` 指定安装前缀，或将文件放入 `lib/patoh/include` 和 `lib/patoh/lib`。没有 PaToH 的环境可显式运行 `make PBMC_USE_PATOH=OFF`，该构建默认使用 VCIS。 [依赖说明](utils/README.md)
+默认的 DHP-P 使用 PaToH。构建会查找本地 EDPLLSim 参考目录中的 PaToH，也支持 `make PBMC_PATOH_ROOT=/path/to/patoh`。在没有 PaToH 的环境中，`make PBMC_USE_PATOH=OFF` 构建以 VCIS 为默认启发式的版本。
 
-```bash
-make check JOBS=4   # 完整回归测试
-make clean         # 清理程序和构建目录，保留数据及本地依赖
-```
+`make check` 运行回归，`make clean` 清理 `build/` 和 `./PBCSim`，保留本地依赖和数据集。
 
 ## 数据集
 
-原生 OPB 数据集放置在以下目录，数据文件不随 Git 分发，需要事先解压到本地：
+原始 OPB 数据文件需在本地准备，并放在以下目录。小型回归输入位于 `tests/examples/`。
 
 | 数据集 | 目录 |
 |---|---|
@@ -33,54 +30,97 @@ make clean         # 清理程序和构建目录，保留数据及本地依赖
 | Sensor placement | `benchmarks/opb/graph/` |
 | Cost-aware sensor placement | `benchmarks/cost-graph/` |
 
-`benchmarks/cnf/` 是编码后的 CNF，不是 PBCSim 的原生输入。`tests/` 下的小文件仅用于正确性回归。
-
 ## 使用
 
 ```bash
 ./PBCSim <instance.opb> [options]
-./PBCSim tests/examples/two-components.opb   # 预期 9 个解
 ```
 
-`[INFO]` 行显示求解器名称、启发式、输入规模、简化和缓存设置。两条星号线之间的 `Number of solutions: N` 是精确计数，其余各行是搜索、缓存、耗时和内存摘要。
+`[INFO]` 显示启发式、输入规模、简化配置和缓存参数。两条星号线之间的 `Number of solutions` 是精确解数，同一区域还报告搜索、缓存、耗时和峰值内存。
 
-### 原生数据集上的简化对比
+搜索统计依次显示 `Decompose count`、`Select_variable count`、`Total actions` 和 `Conflicts`。`Total actions` 是分解次数与变量选择次数之和。
 
-以下直接运行原始背包文件，对比固定 BRS 与增加 RIR-LP；其他可选技术关闭。下表是缓存清理前的历史构建测量，使用 Ryzen 9 7950X、Release、关闭 TD，取三次串行运行的墙钟中位数；具体旧参数见原始实测记录。当前构建已移除原缓存模式与字节预算，需重新测量，不能直接沿用表中性能结论。
+`Run time (s)` 从主程序入口开始计时，包含读取、预处理和搜索。
 
-| 原生实例编号 | 变量 / 约束 | 固定 BRS | BRS + RIR-LP | 加速 | 精确计数 |
-|---|---:|---:|---:|---:|---:|
-| `556-74-10` | 74 / 10 | 46.06 s | 19.25 s | 2.39× | 15775294 |
-| `590-249-4` | 249 / 4 | 1.23 s | 0.29 s | 4.18× | 156340626 |
+### 真实测例
 
-主例的决策数从 1,461,062 降至 74,946。第二例运行较短，便于快速核对；耗时随机器变化。[完整实测记录](docs/experiments/native_simplification_20261216/README.md)保存命令、逐次结果及日志。
-
-下列命令统一使用 EDPLLSim 的默认缓存准入上限 20 和 DHP-P。上表保留原始测量时的配置与结果。
+从项目根目录运行。以下四个实例均使用 DHP-P、默认缓存准入上限 512 和全部简化技术。省略 `-ablation` 即全开，输出会显示 `Disabled simplifications: none (all enabled)`。
 
 ```bash
-instance=benchmarks/opb/knapsack/k-dim-knapsack-bench-556-74-10.opb
-./PBCSim "$instance" -heuristic=dhp-p -cache-max-cells=20 -ablation=1:2:3:4:5:6:7:8:9:10
-./PBCSim "$instance" -heuristic=dhp-p -cache-max-cells=20 -ablation=1:2:3:4:5:6:7:8:9
-
-instance=benchmarks/opb/knapsack/k-dim-knapsack-bench-590-249-4.opb
-./PBCSim "$instance" -heuristic=dhp-p -cache-max-cells=20 -ablation=1:2:3:4:5:6:7:8:9:10
-./PBCSim "$instance" -heuristic=dhp-p -cache-max-cells=20 -ablation=1:2:3:4:5:6:7:8:9
+./PBCSim benchmarks/opb/auction/auction-bench-396-24-2-0.57.opb -heuristic=dhp-p
+./PBCSim benchmarks/opb/knapsack/k-dim-knapsack-bench-238-30-1.opb -heuristic=dhp-p
+./PBCSim benchmarks/opb/graph/random-gnm-graph-37.mtx.opb -heuristic=dhp-p
+./PBCSim benchmarks/cost-graph/cost-random-er-graph-28.mtx.opb -heuristic=dhp-p
 ```
 
-### 参数
+| 数据集 | 变量 / 约束 | 实测精确计数 |
+|---|---:|---:|
+| Auction | 24 / 2 | 2,693,160 |
+| 多维背包 | 30 / 1 | 459,312,152 |
+| Sensor placement | 24 / 75 | 11,414 |
+| Cost-aware sensor placement | 20 / 159 | 2,566 |
 
-```text
--ablation=IDS           关闭指定简化技术，以冒号分隔；默认全部开启
--cache-max-cells=N      残余变量数*内部约束行数 <= N 才准入，默认 512，0 关闭缓存
--cache-max-age-inserts=N  懒淘汰年龄，默认 51200；20*N 条目触发清理至约 1/4；0 同时关闭两者
--heuristic=NAME         统一选择分支策略，默认 dhp-p（DHP-P）
--heuristic=legacy       使用频率/活动度基线，不计算 TD/VCIS 分数
--verb=1                 简洁摘要，可省略
-```
+### 常用参数
 
-当前只有一套缓存，按残余内容建立 LHS 模板，执行 `>=` 的 GCD/向上取整与 gap 饱和，同 LHS 保留最大 gap；变量、文字和模板 ID 使用差分编码，命中比较完整键。正 gap `s` 存为 `s−1`，规范化后系数全为 1 且 gap 为 1 的子句省略 gap 字段。CS/SC 的改写不覆盖已冻结快照。缓存桶与全局插入顺序使用双向 ID 链，按负载自动扩桶；批量淘汰跳过 root 和活跃搜索节点。完整键重复插入只保留已有payload，不新增条目、不续龄；重复搜索节点仅保留回跳管理信息。缓存由 `-cache-max-cells` 控制启用与准入；回收只依据插入年龄和 `20×age` 数量阈值，已移除 `-cs` 与 `-simp-cache`。完整设计、与 EDPLLSim 的差异及审查修复见 [缓存设计与审查](docs/inprocessing/cache_design_audit_20261216_CN.md)。
+| 参数 | 用途 |
+|---|---|
+| `-heuristic=NAME` | 选择分支启发式，标准构建默认 `dhp-p` |
+| `-ablation=IDS` | 关闭指定简化技术，例如 `-ablation=2:6:10` |
+| `-cache-max-cells=N` | 残余变量数 × 内部约束行数 ≤ N 时准入缓存，默认 512，0 关闭缓存 |
+| `-cache-max-age-inserts=N` | 缓存插入年龄上限，默认 51200，0 关闭年龄和数量淘汰 |
 
-BRS（原生传播及基础 RIR）固定执行，不参与消融。可选技术按执行顺序编号：
+其他可用的输入参数如下。布尔选项可用 `-no-` 前缀关闭，例如 `-no-bj`。
+
+| 参数 | 默认值 | 用途 |
+|---|---|---|
+| `-heuristic-seed=N` | 1 | Random 和 PaToH 的随机种子 |
+| `-vs=0` 或 `-vs=1` | 1 | GPMC 评分选择规则。1 依次比较额外评分、出现频率和活动度，0 使用出现频率与额外评分的组合规则。动态 VCIS 要求 1 |
+| `-bj` / `-no-bj` | 开启 | 控制受限非顺序回跳 |
+| `-bjthd=R` | 0.5 | 回跳目标层数与当前层数的比值阈值，取值 0 < R < 1 |
+| `-cpu-lim=N` | 无程序设置的上限 | 进程 CPU 时间限制，单位秒 |
+| `-mem-lim=N` | 无程序设置的上限 | 进程虚拟地址空间限制，单位 MiB |
+| `-help` | — | 显示全部参数、默认值、解释和可选启发式名称 |
+
+以下参数用于 `td`、`vcis` 和动态 VCIS 的树分解评分。
+
+| 参数 | 默认值 | 用途 |
+|---|---|---|
+| `-alwtd` / `-no-alwtd` | 关闭 | 强制尝试树分解并采用其评分 |
+| `-tdvarlim=N` | 150000 | 自动尝试树分解的变量数上限 |
+| `-tddenlim=R` | 0.10 | 原始图边数 / 变量数平方的上限 |
+| `-tdratiolim=R` | 30 | 原始图边数 / 变量数的上限 |
+| `-twvarlim=R` | 0.25 | 采用树分解评分时的树宽 / 变量数上限 |
+| `-tdtime=T` | 0 | 树分解迭代改进的 CPU 时间阈值，单位秒 |
+| `-tdout=FILE` | 关闭 | 将构建出的树分解写入文件 |
+
+回跳、资源限制、树分解调节和帮助参数继承自 GPMC。缓存键固定采用单次排序构造。
+
+`-vs` 用于 Legacy、TD 和静态 VCIS 的评分排序。DHP-P 正常选点使用超图分区和候选复用，在回退到 Legacy 时应用 `-vs`。
+
+#### 启发式选项
+
+用 `-heuristic=NAME` 选择策略，例如 `-heuristic=td`。标准构建默认 `dhp-p`。
+
+| `NAME` | 选变量的依据 |
+|---|---|
+| `dhp`、`dhp-p` | 对偶超图分区，DHP-P 复用割集候选 |
+| `shp` | 在根节点计算静态超图分区顺序 |
+| `bc`、`bc-p` | 变量共现图的介数中心性，BC-P 复用候选 |
+| `wdeg`、`domwdeg`、`domwdeg-p` | 约束加权度，DomWdeg-P 复用候选 |
+| `legacy` | 变量出现频率与冲突活动度 |
+| `td` | 树分解评分 |
+| `vcis` | 树分解与静态 VCIS 评分 |
+| `dyvcis`、`dyvcis-p` | 树分解与动态 VCIS 评分，P 版复用候选 |
+| `dyvcis-tight`、`dyvcis-tight-p` | 树分解与紧度加权的动态 VCIS 评分，P 版复用候选 |
+| `random` | 均匀随机选择未赋值变量 |
+
+`dhp`、`dhp-p`、`shp` 需要 PaToH。`-heuristic-seed=N` 设置 Random 和 PaToH 的随机种子，默认 1。运行时可在 `[INFO] Branch heuristic` 查看所选策略。 [评分与树分解参数](docs/heuristics/README.md)
+
+#### 简化消融
+
+BRS 包含原生传播和基础 RIR，固定执行。其余技术可按下表编号消融。
+
+每项技术在当前分量上完成一轮扫描，后续技术接收更新后的残余系统。固定变量时先完成原生传播，再从后续阶段继续。整轮有变化才从头开始下一轮，达到不动点后进入分解或枚举。
 
 | 编号 | 技术 | 编号 | 技术 |
 |---:|---|---:|---|
@@ -90,27 +130,44 @@ BRS（原生传播及基础 RIR）固定执行，不参与消融。可选技术�
 | 4 | Cardinality | 9 | RUP |
 | 5 | SC | 10 | RIR-LP |
 
-输入行进入 RoundingSat 时执行基础 `postProcess()`；递归中的 CS+GCD 和 Cardinality 仅在相关赋值、行改写或回溯改变残余行后重新处理，并在一次调用中处理完当前分量的待处理行。各阶段共用当前完整残余系统；SC、SC-LP、RPR、RSR、RUP 和 RIR-LP 在本阶段内连续提交改写或删除，再进入下一阶段。BRS 批量删除已满足行，并负责改写行的单位传播与冲突检测；发现固定变量时先交回传播流程。
+### 实验资源限制
 
-三种 LP 技术直接使用当前活动残余行建立 GLPK 的 0/1 整数模型，不再启动第二个 PB 求解器复核；保留求解状态、数值范围与整数目标值检查。SC-LP/RIR-LP 排除正在处理的目标行，提交结果后更新系统再处理下一候选。RUP 保留定义所需的传播证明，采用分量内局部变量编号，每个成功候选只证明一次。
+省略资源参数时，PBCSim 继承运行环境的限制。每个实例限定为 3600 秒实际经过时间、16 GiB 虚拟内存，可运行下面的命令。
 
 ```bash
-./PBCSim input.opb -ablation=2:6:10                   # 关闭三种 LP 技术
-./PBCSim input.opb -ablation=1:2:3:4:5:6:7:8:9:10     # 只保留固定 BRS
+timeout --signal=TERM --kill-after=5s 3600s ./PBCSim benchmarks/opb/auction/auction-bench-396-24-2-0.57.opb -mem-lim=16384
 ```
 
-使用 `-heuristic=NAME` 选择策略。`vcis` 使用 TD 与静态 VCIS。`dyvcis`、`dyvcis-tight` 及其 `-p` 版本使用动态评分。`-p` 自动复用候选。 [启发式说明](docs/heuristics/README.md)
+`timeout` 到期发送终止信号，5 秒后仍在运行则强制终止。`-mem-lim` 以 MiB 为单位设置虚拟地址空间上限。`-cpu-lim` 按 CPU 时间计时，与实际经过时间分别控制。
 
-回归和需要逐规则统计的实验使用构建目录中的 `build/PBCSim-stats`。它运行同一计数算法，并在 stdout 输出回归脚本读取的统计。
+### 按固定顺序跑批量实验
+
+每份清单按文件名的字节顺序排列。对照配置可以使用同一份清单。
+
+| 数据集 | 顺序清单 | 实例数 |
+|---|---|---:|
+| Auction | [auction_order.txt](benchmarks/auction_order.txt) | 1,000 |
+| 多维背包 | [knapsack_order.txt](benchmarks/knapsack_order.txt) | 1,000 |
+| Sensor placement | [graph_order.txt](benchmarks/graph_order.txt) | 1,500 |
+
+在 Bash 中将 `dataset` 设为 `auction`、`knapsack` 或 `graph`。
+
+```bash
+dataset=auction
+while IFS= read -r instance; do
+    printf '\n=== %s ===\n' "$instance"
+    ./PBCSim "benchmarks/opb/$dataset/$instance" -heuristic=dhp-p || break
+done < "benchmarks/${dataset}_order.txt"
+```
 
 ## 源码入口
 
-```text
-src/core/Main.cc              命令行与结果输出
-src/core/Counter.cc           主计数算法、传播和冲突处理
-src/core/simplify.cc          递归简化
-src/core/ComponentManager.cc  分量分解
-src/core/ComponentCache.cc    组件缓存
-src/core/heuristic.cc         分支启发式
-src/core/Instance.cc          OPB 输入与根部处理
-```
+| 文件 | 内容 |
+|---|---|
+| `src/core/Main.cc` | 命令行和结果输出 |
+| `src/core/Instance.cc` | OPB 读取和根部预处理 |
+| `src/core/Counter.cc` | 搜索、传播和冲突处理 |
+| `src/core/ComponentManager.cc` | 分量分解 |
+| `src/core/ComponentCache.cc` | 分量缓存 |
+| `src/core/simplify.cc` | 递归简化与根部 K 诊断 |
+| `src/core/heuristic.cc` | 分支启发式 |

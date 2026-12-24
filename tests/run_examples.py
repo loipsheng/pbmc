@@ -23,7 +23,7 @@ def main():
         expected = count_models(case)
         for options in ((), ("-heuristic=legacy",), ("-heuristic=td",),
                         ("-heuristic=vcis",), ("-heuristic=dyvcis-p",)):
-            result = subprocess.run([str(args.solver.resolve()), "-mode=0", *options, str(case)],
+            result = subprocess.run([str(args.solver.resolve()), *options, str(case)],
                                     capture_output=True, text=True, timeout=20)
             count = parse_count(result.stdout)
             if result.returncode or count is None or int(count) != expected:

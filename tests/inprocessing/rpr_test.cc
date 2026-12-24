@@ -48,7 +48,7 @@ public:
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
 				simplifyNode().status != GPMC::SimpStatus::UNCHANGED)
 			return false;
-		if (simp_stats.rpr_calls != 4 || simp_stats.rpr_proposals != 2 ||
+		if (simp_stats.rpr_calls != 2 || simp_stats.rpr_proposals != 2 ||
 				simp_stats.rpr_revalidations != 2 ||
 				simp_stats.rpr_removed_rows != 2 || simp_stats.rpr_commits != 2)
 			return false;
@@ -148,7 +148,7 @@ public:
 		const auto result = simplifyNode();
 		return result.status == (safe_last ? GPMC::SimpStatus::ROW_REMOVED :
 				GPMC::SimpStatus::UNCHANGED) && models() == before &&
-				simp_stats.rpr_rows == (safe_last ? 128 * 129 / 2 : 128) &&
+				simp_stats.rpr_rows == 128 &&
 				simp_stats.rpr_pairs == (safe_last ? 127 : 0) &&
 				simp_stats.rpr_commits == (safe_last ? 127 : 0);
 	}

@@ -15,15 +15,12 @@ using namespace GPMC;
 
 // static const char* omain = "GPMC -- MAIN";
 static const char* omain = "PBCSim -- MAIN";
-static IntOption		opt_mode		(omain, "mode", "Compatibility option (0 = exact MC).", 0, IntRange(0, 3));
-static IntOption opt_vs(omain, "vs", "Compatibility: score ranking policy (0 or 1)", 1, IntRange(0,1));
+static IntOption opt_vs(omain, "vs", "Score selection rule: 1 compares extra score, frequency, then activity; 0 combines frequency and extra score with an activity preference. Dynamic VCIS requires 1.", 1, IntRange(0,1));
 static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, random, bc, dhp, wdeg, domwdeg, bc-p, dhp-p, domwdeg-p, shp", patohAvailable() ? "dhp-p" : "vcis");
 static IntOption opt_heuristic_seed(omain, "heuristic-seed", "Branch heuristic random seed", 1, IntRange(0, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static StringOption opt_ablation (omain, "ablation", "Disabled IDs separated by ':' (1=BICP, 2=SB-LP, 3=CS+GCD, 4=Cardinality, 5=SC, 6=SC-LP, 7=RPR, 8=RSR, 9=RUP, 10=RIR-LP)", "");
-static BoolOption opt_cache_key_single_sort(omain, "cache-key-single-sort", "Skip the redundant residual record sort before template encoding", true);
-static BoolOption opt_cache_key_profile(omain, "cache-key-profile", "Measure residual cache key construction time", false);
 static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=cache off)", defaultCacheMaxCells, IntRange(0, INT32_MAX));
 static IntOption opt_cache_max_age(omain, "cache-max-age-inserts", "Lazy insertion age; at 20*age entries retain about one quarter (0=both off)", 51200, IntRange(0, INT32_MAX));
 
@@ -74,8 +71,6 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 }
 
 Configuration::Configuration() {
-	if (opt_mode != 0)
-		throw std::invalid_argument("PBCSim only supports exact MC (-mode=0)");
 	cntr.backjump = opt_bj;
 	cntr.bj_threshold = opt_bj_thd;
 	cntr.ablation = parseAblation(opt_ablation);
@@ -96,8 +91,6 @@ Configuration::Configuration() {
 	if (requiresPatoh(cm.heuristic) && !patohAvailable())
 		throw std::invalid_argument(std::string("-heuristic=") + branchHeuristicName(cm.heuristic) +
 				" requires PBMC_USE_PATOH=ON");
-	cm.cacheKeySingleSort = opt_cache_key_single_sort;
-	cm.cacheKeyProfile = opt_cache_key_profile;
 	cm.cacheMaxCells = opt_cache_max_cells;
 	cm.cacheMaxAgeInserts = opt_cache_max_age;
 	td.varlim = opt_td_varlim;

@@ -52,7 +52,7 @@ public:
 	int vars = 0;
 	std::vector<PBconstraint> clauses;
 	std::vector<PBconstraint> preparedRows;
-	std::unordered_map<int, double> varCoeffScores; // zero-based variable ID to coefficient score
+	std::vector<double> varCoeffScores; // indexed by zero-based variable ID
 	std::vector<int> phase; // zero-based variable ID
 	std::unordered_map<rs::Var, bool> inferredAssignment;
 	bool unsat = false;

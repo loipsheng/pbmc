@@ -97,7 +97,6 @@ static void SIGINT_interrupt(int signum) {
 	if(detailedOutput()) printf("c o\n");
 	if(detailedOutput()) printf("c o *** INTERRUPTED by signal %d ***\n", signum);
     else fprintf(stderr, "Interrupted by signal %d\n", signum);
-	if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 	fflush(stdout);
 	if (pbcounter != NULL) {
 		rs::asynch_interrupt = true; // setting this to true should cause interrupt in rs
@@ -112,7 +111,6 @@ static void SIGINT_exit(int signum) {
 	if(detailedOutput()) printf("c o\n");
 	if(detailedOutput()) printf("c o *** INTERRUPTED by signal %d ***\n", signum);
     else fprintf(stderr, "Interrupted by signal %d\n", signum);
-	if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 	fflush(stdout);
 	_exit(1); }
 
@@ -153,7 +151,7 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
 	// Loading input
 	bool solved_at_root = false;
 	if (filename.empty()) {
-		fprintf(stderr, "Error: no input filename. Use '--help' for help.\n");
+		fprintf(stderr, "Error: no input filename. Use '-help' for help.\n");
 		exit((1));
 	}
 	else {
@@ -196,7 +194,6 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
             ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "static" : "off"));
         printf("c o Coefficient phase     = %s\n", S.config.useCoeffPhase ? "on" : "off");
         printf("c o Reading and preprocessing finished.\n");
-        printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
     } else {
         cerr << "[INFO] Solver: PBCSim\n";
         cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic) << '\n';
@@ -214,7 +211,6 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
         if(detailedOutput()) printf("c o Preparing extra variable scores ...\n");
         S.setExtraVarScore();
         if(detailedOutput()) {
-            printf("c o Elapsed time %.2lf s\nc o\n", cpuTime());
             printf("c o Counting starts ...\n");
             fflush(stdout);
         }
@@ -237,14 +233,12 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
     if(!detailedOutput()) {
         S.printSummaryStats(wall_seconds);
         printf("Run time (s): %.6f\n", wall_seconds);
-        printf("CPU time (s): %.6f\n", cpuTime());
         const double rss = peakRSSMegabytes();
         if(rss < 0) printf("Peak RSS (MB): N/A\n");
         else printf("Peak RSS (MB): %.3f\n", rss);
         printf("*************************************\n");
     } else {
         printf("c o \nc o PBCSim counting finished.\nc o\n");
-        printf("c o CPU time    = %.6f s\n", cpuTime());
         printf("c o Real time   = %.6f s\n", wall_seconds);
     }
     fflush(stdout);
@@ -267,8 +261,6 @@ int main(int argc, char** argv)
 		//
 #ifdef PBCSIM_DIAGNOSTICS
         diagnosticOutput = true;
-#else
-        IntOption verb("MAIN", "verb", "Summary output (only 1 is supported).", 1, IntRange(1, 1));
 #endif
 		IntOption    cpu_lim("MAIN", "cpu-lim","Limit on CPU time allowed in seconds.\n", INT32_MAX, IntRange(0, INT32_MAX));
 		IntOption    mem_lim("MAIN", "mem-lim","Limit on memory usage in megabytes.\n", INT32_MAX, IntRange(0, INT32_MAX));
@@ -329,7 +321,6 @@ int main(int argc, char** argv)
 		exit(1);
 	} catch(std::bad_alloc& err) {
 		fprintf(stderr, "Error: INDETERMINATE (bad_alloc exception)\n");
-		if(detailedOutput()) printf("c o Elapsed time %.2lf s\n", cpuTime());
 		double mem_used = memUsedPeak();
 		// if (mem_used != 0)
 		// 	printf("c o Memory used = %.2f MB\n", mem_used);

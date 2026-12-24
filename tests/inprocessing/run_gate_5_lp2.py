@@ -26,8 +26,6 @@ def run(solver: Path, instance: Path, cache: int, ablation: str) -> subprocess.C
         [
             str(solver),
             "-heuristic=legacy",
-            "-mode=0",
-
             f"-cache-max-cells={cache}",
             f"-ablation={ablation}",
             "-vs=0",

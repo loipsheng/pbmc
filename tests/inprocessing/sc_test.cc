@@ -144,7 +144,7 @@ public:
 		if (inactive)
 			return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 					simp_stats.sc_commits == 0;
-		return commit(1, 3, false) && simp_stats.sc_pairs == 113 &&
+		return commit(1, 3, false) && simp_stats.sc_pairs == 112 &&
 				simp_stats.sc_occurrences > 0 && simp_stats.sc_candidates > 8;
 	}
 

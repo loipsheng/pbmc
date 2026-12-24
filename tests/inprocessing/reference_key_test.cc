@@ -555,8 +555,7 @@ int main() {
 	ReferenceCounter snapshot(residual_config);
 	snapshot.init();
 	if (!snapshot.prepare(ordered) || !snapshot.cacheSnapshot()) return 23;
-	for (bool single_sort : {false, true}) {
-		residual_config.cm.cacheKeySingleSort = single_sort;
+	{
 		ReferenceCounter records(residual_config);
 		records.init();
 		if (!records.prepare(

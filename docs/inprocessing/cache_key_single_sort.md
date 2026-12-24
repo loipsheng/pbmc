@@ -1,5 +1,7 @@
 # PBMC Component Cache 单次记录排序
 
+> 2026-12-18 更新。PBCSim 已固定使用单次排序，移除排序切换、构键计时开关及 `scripts/compare_cache_keys.py`。下文记录当时的开发和测量过程。
+
 > 当前接口更新（2026-12-16）：已删除 `-cs`、`-simp-cache`、旧缓存及模式切换。本文的旧参数和测量仅作为历史记录；当前只有残余内容缓存，`-cache-max-cells=0` 关闭，默认20。参见[项目 README](../../README.md)。
 
 后续实现更新见 [EDPLLSim/PBMC 逐项复核](cache_edpllsim_followup_20261215_CN.md)：该轮新增数值模板 ID 排序、同 LHS 最大 gap 合并、residual gap 饱和及可选 N*M 准入。本文下述实现与测量保留为当时版本记录。
@@ -48,7 +50,7 @@ PBMC 的 `RowTemplatePool::find()` 对 LHS 模板完整字节判等，模板不�
 
 模板请求次数可能变化：lookup 遇到第一个不存在的模板就返回，改变记录遍历顺序会改变提前返回前的 probe 次数。
 
-对照脚本为 [compare_cache_keys.py](../../scripts/compare_cache_keys.py)。它交替运行新旧路径，核对每个实例各轮完成结果的精确计数，记录构键时间、模板请求次数、lookup/hit/insert/reduce、命中率、进程 Peak RSS 和整体墙钟时间。超时会终止整个进程组并记录失败，不能作为更快的求解结果。
+对照脚本为 `compare_cache_keys.py`（已随旧模式移除）。它交替运行新旧路径，核对每个实例各轮完成结果的精确计数，记录构键时间、模板请求次数、lookup/hit/insert/reduce、命中率、进程 Peak RSS 和整体墙钟时间。超时会终止整个进程组并记录失败，不能作为更快的求解结果。
 
 ```bash
 python3 scripts/compare_cache_keys.py \

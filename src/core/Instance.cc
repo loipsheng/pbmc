@@ -6,7 +6,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 #include "core/Instance.h"
 
-#include "mtl/Sort.h"
+#include "utils/Output.h"
 
 #include <iostream>
 #include <fstream>
@@ -15,25 +15,12 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <limits>
 #include <chrono>
 #include <cinttypes>
-#include <cctype>
+#include <charconv>
+#include <string_view>
 
 using namespace Glucose;
 using namespace GPMC;
 using namespace std;
-
-static void Tokens(string buf, vector<string>& ret) {
-	ret.push_back("");
-	for (char c : buf) {
-		if (std::isspace(static_cast<unsigned char>(c))) {
-			if (!ret.back().empty()) {
-				ret.push_back("");
-			}
-		} else {
-			ret.back() += c;
-		}
-	}
-	if (ret.back().empty()) ret.pop_back();
-}
 
 static Int checkedLong(const mpz_class& value, const char* operation) {
 	static const mpz_class min_value(std::numeric_limits<Int>::min());
@@ -65,6 +52,7 @@ void RootStats::print() const {
 	printf("c o Root equalities        = %"PRIu64"\n", equalities);
 	printf("c o Root input terms       = %"PRIu64"\n", terms);
 	printf("c o Root nonzeros          = %"PRIu64"\n", nnz);
+	printf("c o Root incidence wedges = %s\n", incidence_wedges.get_str().c_str());
 	printf("c o Root empty supports    = %"PRIu64"\n", empty_rows);
 	printf("c o Root max support       = %"PRIu64"\n", max_support);
 	printf("c o Root max degree        = %"PRIu64"\n", max_degree);
@@ -75,169 +63,164 @@ void RootStats::print() const {
 	printf("c o Root feature entries   = %"PRIu64"\n", peak_entries);
 }
 
-void RootStats::add(const PBconstraint& row,
-		std::unordered_map<Int, std::uint64_t>& degrees) {
-	const auto start = std::chrono::steady_clock::now();
-	std::unordered_map<Int, mpz_class> net;
-	for (size_t i = 0; i < row.lits.size(); ++i) {
-		const Int literal = row.lits[i];
-		const Int variable = std::abs(literal);
-		degrees.emplace(variable, 0);
-		// a*~x = a-a*x: polarity changes the affine coefficient, not support.
-		if (literal > 0) net[variable] += row.coeffs[i];
-		else net[variable] -= row.coeffs[i];
-	}
-	std::uint64_t support = 0;
-	for (const auto& term : net) {
-		if (term.second == 0) continue;
-		++support;
-		auto& degree = degrees.at(term.first);
-		if (degree++ == 0) ++active_vars;
-		max_degree = std::max(max_degree, degree);
-	}
-	vars = degrees.size();
-	++rows;
-	equalities += row.equals;
-	terms += row.lits.size();
-	nnz += support;
-	empty_rows += support == 0;
-	max_support = std::max(max_support, support);
-	peak_entries = std::max(peak_entries,
-			static_cast<std::uint64_t>(degrees.size() + net.size()));
-	seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+namespace {
+
+std::string_view nextToken(std::string_view& line) {
+	const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+	while (!line.empty() && space(line.front())) line.remove_prefix(1);
+	size_t size = 0;
+	while (size < line.size() && !space(line[size])) ++size;
+	const auto token = line.substr(0, size);
+	line.remove_prefix(size);
+	return token;
 }
 
-void PBInstance::load(istream& in) {
+template<class Integer>
+Integer parseNumber(std::string_view token) {
+	if (!token.empty() && token.front() == '+') {
+		token.remove_prefix(1);
+		if (!token.empty() && token.front() == '-') throw std::invalid_argument("invalid OPB sign");
+	}
+	Integer value;
+	const auto end = token.data() + token.size();
+	const auto result = std::from_chars(token.data(), end, value);
+	if (result.ec != std::errc{} || result.ptr != end)
+		throw std::invalid_argument("invalid OPB integer: " + std::string(token));
+	return value;
+}
 
-	std::string buf;
-	vector<std::string> tokens;
-	Int max_variable = 0;
-	SourceRowID source_row = 0;
-	root = {};
-	std::unordered_map<Int, std::uint64_t> root_degrees;
+// Scratch is local to a single load. Keep sparse IDs from allocating a
+// header-sized table. References to unordered_map elements survive rehash.
+struct RootCollector {
+	struct Entry {
+		__int128 net = 0;
+		std::uint64_t last_row = 0, degree = 0;
+	};
+	std::vector<Entry> dense;
+	std::unordered_map<Int, Entry> sparse;
+	std::vector<Entry*> touched;
+	__uint128_t wedges = 0;
 
-	while (getline(in, buf)) {
-		if (buf.empty()) continue;
-		tokens.clear();
-		Tokens(buf, tokens);
-
-
-		if(tokens.size() == 0) {
-			continue;
-		} else if (tokens[0] == "*") {
-			if (tokens.size() <= 2) continue;
-			if (tokens[1] == "#variable=") {
-				if (tokens.size() < 5 || tokens[3] != "#constraint=")
-					throw std::invalid_argument("malformed OPB header");
-				vars = stoi(tokens[2]);
-				root.declared_vars = vars;
-				root.declared_rows = stoi(tokens[4]);
-				if (vars < 0 || root.declared_rows < 0)
-					throw std::invalid_argument("negative OPB variable or constraint count");
+	void add(RootStats& stats, const PBconstraint& row) {
+		using Clock = std::chrono::steady_clock;
+		const auto start = detailedOutput() ? Clock::now() : Clock::time_point{};
+		constexpr int dense_limit = 65536; // bound direct indexing to 2 MiB of entries
+		if (dense.empty()) dense.resize(1 + std::min(stats.declared_vars, dense_limit));
+		touched.clear();
+		for (size_t i = 0; i < row.lits.size(); ++i) {
+			const Int lit = row.lits[i];
+			const auto id = static_cast<size_t>(std::abs(lit));
+			auto& entry = id < dense.size() ? dense[id] : sparse[id];
+			if (entry.last_row != stats.rows) {
+				stats.vars += entry.last_row == 0;
+				entry.last_row = stats.rows;
+				entry.net = 0;
+				touched.push_back(&entry);
 			}
-		} else { // Read clause/constraint
-			bool prevIsCoeff = false;
-			bool upperBound = false;
-			std::string currentToken;
-			PBconstraint currentConstraint;
-
-			bool isEndTokenSpaced = false;
-			if (tokens.back() == ";") {
-				isEndTokenSpaced = true;
-				tokens.pop_back(); // removing ";" at end of token vector
-			}
-			int numTokens = tokens.size();
-			int comparatorCount = 0;
-			for (const std::string& token : tokens)
-				if (token == ">=" || token == "<=" || token == "=") comparatorCount++;
-			if (numTokens < 2 || comparatorCount != 1 ||
-					(tokens[numTokens - 2] != ">=" && tokens[numTokens - 2] != "<=" &&
-					 tokens[numTokens - 2] != "="))
-				throw std::invalid_argument("malformed PB row: expected one comparator and a right-hand side");
-			for (int i = 0; i < numTokens; i++) {
-				currentToken = tokens.at(i);
-				if (i == numTokens - 1 ) {
-					// last token
-					// removing line end ';' and parsing as Int (int64) only if ";" is not spaced
-					if (isEndTokenSpaced) {
-						currentConstraint.rhs = std::stol(currentToken);
-					} else {
-						currentConstraint.rhs = std::stol(currentToken.substr(0, currentToken.size() - 1));
-					}
-				} else if (i == numTokens - 2) {
-					// Internally every non-equality row is represented as >=.
-					if (tokens.at(i) == "=") {
-						currentConstraint.equals = true;
-					} else if (tokens.at(i) == ">=") {
-						currentConstraint.equals = false;
-					} else if (tokens.at(i) == "<=") {
-						currentConstraint.equals = false;
-						upperBound = true;
-					} else {
-						throw std::invalid_argument(
-								"unsupported PB comparator: " + tokens.at(i));
-					}
-				} else {
-					const bool negated = currentToken.rfind("~x", 0) == 0;
-					if (currentToken.front() == 'x' || negated) {
-						const std::string id = currentToken.substr(negated ? 2 : 1);
-						std::size_t parsed = 0;
-						const Int variable = std::stol(id, &parsed);
-						if (parsed != id.size() || variable < 1 || variable > std::numeric_limits<int>::max())
-							throw std::invalid_argument("invalid OPB literal: " + currentToken);
-						max_variable = std::max(max_variable, variable);
-						if (!prevIsCoeff) currentConstraint.coeffs.push_back(1);
-						currentConstraint.lits.push_back(negated ? -variable : variable);
-						prevIsCoeff = false;
-					} else {
-						// coefficient
-						currentConstraint.coeffs.push_back(std::stol(currentToken));
-						prevIsCoeff = true;
-					}
-				}
-			}
-			if (currentConstraint.lits.size() != currentConstraint.coeffs.size())
-				throw std::invalid_argument("malformed PB row: coefficient without literal");
-			root.add(currentConstraint, root_degrees);
-
-			// Zero terms are semantically irrelevant and cannot enter the positive
-			// coefficient normalizer (which deliberately requires nonzero terms).
-			PBconstraint withoutZeros;
-			withoutZeros.rhs = currentConstraint.rhs;
-			withoutZeros.equals = currentConstraint.equals;
-			for (size_t i = 0; i < currentConstraint.coeffs.size(); ++i) {
-				if (currentConstraint.coeffs[i] == 0) continue;
-				withoutZeros.coeffs.push_back(currentConstraint.coeffs[i]);
-				withoutZeros.lits.push_back(currentConstraint.lits[i]);
-			}
-			currentConstraint = std::move(withoutZeros);
-
-			if (upperBound) {
-				for (Int& coeff : currentConstraint.coeffs)
-					coeff = checkedNeg(coeff, "canonicalizing <= coefficient");
-				currentConstraint.rhs = checkedNeg(
-						currentConstraint.rhs, "canonicalizing <= right-hand side");
-			}
-			currentConstraint.constraintId = ++source_row;
-			addClause(currentConstraint);
+			// Even SIZE_MAX signed 64-bit terms fit. Widen before negating LONG_MIN.
+			const __int128 coefficient = row.coeffs[i];
+			entry.net += lit > 0 ? coefficient : -coefficient;
 		}
+		std::uint64_t support = 0;
+		for (Entry* entry : touched) {
+			if (!entry->net) continue;
+			++support;
+			stats.active_vars += entry->degree == 0;
+			// C(d+1,2) - C(d,2) = d. W <= C(total terms,2).
+			wedges += entry->degree++;
+			stats.max_degree = std::max(stats.max_degree, entry->degree);
+		}
+		if (row.lits.size() > UINT64_MAX - stats.terms)
+			throw std::overflow_error("root term count overflow");
+		stats.equalities += row.equals;
+		stats.terms += row.lits.size();
+		stats.nnz += support;
+		stats.empty_rows += support == 0;
+		stats.max_support = std::max(stats.max_support, support);
+		stats.peak_entries = std::max(stats.peak_entries, stats.vars + touched.size());
+		if (detailedOutput()) stats.seconds += std::chrono::duration<double>(Clock::now() - start).count();
+	}
+};
+
+} // namespace
+
+void PBInstance::load(istream& in, bool collect_features) {
+	*this = PBInstance{};
+	RootCollector collector;
+	std::string buf;
+	Int max_variable = 0;
+	while (getline(in, buf)) {
+		std::string_view line(buf);
+		auto token = nextToken(line);
+		if (token.empty()) continue;
+		if (token.front() == '*') {
+			if (token != "*" || nextToken(line) != "#variable=") continue;
+			vars = root.declared_vars = parseNumber<int>(nextToken(line));
+			if (nextToken(line) != "#constraint=") throw std::invalid_argument("malformed OPB header");
+			root.declared_rows = parseNumber<int>(nextToken(line));
+			if (vars < 0 || root.declared_rows < 0)
+				throw std::invalid_argument("negative OPB variable or constraint count");
+			continue;
+		}
+
+		PBconstraint row;
+		bool has_zero = false;
+		while (token != ">=" && token != "<=" && token != "=") {
+			Int coefficient = 1;
+			if (token.substr(0, 1) != "x" && token.substr(0, 2) != "~x") {
+				coefficient = parseNumber<Int>(token);
+				token = nextToken(line);
+			}
+			const bool negated = token.substr(0, 2) == "~x";
+			if (!negated && token.substr(0, 1) != "x")
+				throw std::invalid_argument("malformed PB row: expected literal");
+			token.remove_prefix(negated ? 2 : 1);
+			if (token.empty() || token.front() == '+') throw std::invalid_argument("invalid OPB literal");
+			const int variable = parseNumber<int>(token);
+			if (variable < 1) throw std::invalid_argument("invalid OPB literal");
+			max_variable = std::max<Int>(max_variable, variable);
+			row.coeffs.push_back(coefficient);
+			row.lits.push_back(negated ? -variable : variable);
+			has_zero |= coefficient == 0;
+			token = nextToken(line);
+		}
+		row.equals = token == "=";
+		const bool upper = token == "<=";
+		auto rhs = nextToken(line);
+		if (!rhs.empty() && rhs.back() == ';') rhs.remove_suffix(1);
+		else if (nextToken(line) != ";") throw std::invalid_argument("missing OPB row terminator");
+		row.rhs = parseNumber<Int>(rhs);
+		if (!nextToken(line).empty()) throw std::invalid_argument("trailing tokens after OPB row");
+
+		if (root.rows == static_cast<std::uint64_t>(std::numeric_limits<Int>::max()))
+			throw std::overflow_error("source row ID overflow");
+		row.constraintId = ++root.rows;
+		if (collect_features) collector.add(root, row);
+
+		// Preserve zero terms in the statistics only. Compact in place when needed.
+		if (has_zero) {
+			size_t kept = 0;
+			for (size_t i = 0; i < row.coeffs.size(); ++i) {
+				if (!row.coeffs[i]) continue;
+				row.coeffs[kept] = row.coeffs[i];
+				row.lits[kept++] = row.lits[i];
+			}
+			row.coeffs.resize(kept);
+			row.lits.resize(kept);
+		}
+		if (upper) {
+			for (Int& coeff : row.coeffs)
+				coeff = checkedNeg(coeff, "canonicalizing <= coefficient");
+			row.rhs = checkedNeg(row.rhs, "canonicalizing <= right-hand side");
+		}
+		if (row.lits.empty()) unsat |= row.equals ? row.rhs != 0 : row.rhs > 0;
+		else clauses.push_back(std::move(row));
 	}
 	if (max_variable > vars)
 		throw std::invalid_argument("OPB literal ID exceeds the declared variable count");
-}
-
-void PBInstance::addClause(const PBconstraint& parsedConstraint) {
-	// consider doing more checks here?
-	if (parsedConstraint.lits.size() == 0) {
-		const bool satisfied = parsedConstraint.equals
-				? parsedConstraint.rhs == 0
-				: parsedConstraint.rhs <= 0;
-		if (!satisfied) unsat = true;
-		return;
-	}
-	// do we want to do something with unit constraints?
-	// do not really need to sort the parsedConstraint since this is temporary and will get sorted in constraint allocator later on
-	clauses.push_back(parsedConstraint);
+	if (collect_features)
+		mpz_import(root.incidence_wedges.get_mpz_t(), 1, 1,
+				sizeof(collector.wedges), 0, 0, &collector.wedges);
 }
 
 void PBInstance::prepareRows() {

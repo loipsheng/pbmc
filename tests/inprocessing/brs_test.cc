@@ -208,6 +208,47 @@ public:
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED && simp_stats.brs_rows == 2;
 	}
 
+	bool siblingQueues() {
+		if (simplifyNode().solved || simp_dirty_.open != 2) return false;
+		syncAssign();
+		if (cmpmgr.splitComponent(assigns) != 2) return false;
+		for (int i = 0; i < 2; ++i) {
+			if (simplifyNode().solved || simp_dirty_.open != 1) return false;
+			decide(cmpmgr.topComponent()[0] + 1);
+			if (runPropagationWithoutLearnt(true) || !simplifyNode().solved) return false;
+			backjumpTo(0);
+			cmpmgr.popComponent();
+		}
+		return !simplifyNode().solved && simp_dirty_.open == 2 &&
+				simp_dirty_.brs_queue.empty() && simp_stats.brs_rows == 6;
+	}
+
+	bool retryConflict() {
+		decide(5);
+		if (runPropagationWithoutLearnt(true)) return false;
+		auto impossible = rows_[1].content;
+		impossible.rhs = 3;
+		if (!simp_rows_.set(rows_[1], impossible, true, decisionLevel())) return false;
+		for (int i = 0; i < 2; ++i)
+			if (simplifyNode().status != GPMC::SimpStatus::CONFLICT ||
+					simp_dirty_.open != 1 || simp_dirty_.brs_queue.size() != 1) return false;
+		backjumpTo(0);
+		return !simplifyNode().solved && simp_dirty_.open == 2 &&
+				simp_dirty_.brs_queue.empty() && simp_stats.brs_rows == 4;
+	}
+
+	bool deferredRemoval() {
+		decide(1);
+		if (runPropagationWithoutLearnt(true)) return false;
+		auto forced = rows_[1].content;
+		forced.rhs = 2;
+		if (!simp_rows_.set(rows_[1], forced, true, decisionLevel())) return false;
+		const auto result = simplifyNode();
+		return result.solved && result.status == GPMC::SimpStatus::ROW_REMOVED &&
+				simp_stats.brs_calls == 2 && simp_stats.brs_rows == 3 &&
+				simp_stats.brs_implied == 2 && simp_stats.brs_removed_rows == 2;
+	}
+
 	bool pendingSatisfiedRows() {
 		decide(1);
 		decide(3);
@@ -336,6 +377,12 @@ int main() {
 		auto options = config(20);
 		BrsCounter counter(options); counter.init();
 		if (!counter.prepare(disjoint) || !counter.pendingSatisfiedRows()) return 14;
+	}
+	for (auto check : {&BrsCounter::siblingQueues, &BrsCounter::retryConflict,
+			&BrsCounter::deferredRemoval}) {
+		auto options = config(0);
+		BrsCounter counter(options); counter.init();
+		if (!counter.prepare(disjoint) || !(counter.*check)()) return 15;
 	}
 	return 0;
 }

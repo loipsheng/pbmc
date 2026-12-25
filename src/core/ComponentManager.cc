@@ -71,7 +71,7 @@ void ComponentManager::init(int nvars,
 			binding.version = version->second;
 			binding.group = metadata->second->group;
 			binding.side = metadata->second->side;
-			if (!row_binds_.emplace(binding.version, binding).second)
+			if (!row_binds_.emplace(binding.version, binding.clid).second)
 				throw logic_error("duplicate ComponentManager row binding");
 		}
 		clid_binds_.push_back(binding);
@@ -138,14 +138,14 @@ const ComponentBind& ComponentManager::rowBind(RowVersionID version) const {
 	auto found = row_binds_.find(version);
 	if (found == row_binds_.end())
 		throw logic_error("unknown row version in ComponentManager");
-	return found->second;
+	return clid_binds_.at(found->second);
 }
 
 bool ComponentManager::validRowBind(
 		RowVersionID version, uint64_t solver_id) const {
 	auto found = row_binds_.find(version);
 	if (found == row_binds_.end()) return false;
-	const ComponentBind& binding = found->second;
+	const ComponentBind& binding = clid_binds_.at(found->second);
 	if (binding.clid < 0 || static_cast<size_t>(binding.clid) >= constraints_.size() ||
 			constraints_[binding.clid].ofs != binding.cref.ofs)
 		return false;

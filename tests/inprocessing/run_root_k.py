@@ -15,32 +15,37 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from mc_oracle import count_models, parse_opb
-from run_gate_4b import count
+from run_gate_4b import count, stat
 from run_rpr_opposite import OFF
 
 
 def expected(path):
     _, rows = parse_opb(path)
-    seen, supports = set(), []
+    supports = []
     for row in rows:
         net = {}
         for term in row.terms:
-            seen.add(term.variable)
             net[term.variable] = net.get(term.variable, 0) + (
                 -term.coefficient if term.negated else term.coefficient)
         supports.append({v for v, coefficient in net.items() if coefficient})
+    n = len(set().union(*supports))
     pairs = len(rows) * (len(rows) - 1) // 2
-    values = {"Root K state": "complete",
-              "Root K policy": "SC/SC-LP", "Root K n0": str(len(seen)),
-              "Root K m0": str(len(rows)), "Root K all pairs": str(pairs),
-              "Root K Jreg": "unavailable", "Root K value": "unavailable"}
-    score = sum((Fraction(len(a & b), len(a | b)) if a | b else Fraction(0)
-                 for a, b in combinations(supports, 2)), Fraction(0)) / (pairs + 1)
-    raw = len(seen) * (1 - score)
+    intersection = union = 0
+    for a, b in combinations(supports, 2):
+        intersection += len(a & b)
+        union += len(a | b)
+    shrink = Fraction(pairs, pairs + 1)
+    pooled = Fraction(intersection, union) if union else Fraction(0)
+    score = shrink * pooled
+    raw = n * (1 - score)
     k = (2 * raw.numerator + raw.denominator) // (2 * raw.denominator)
-    values["Root K Jreg"] = str(score)
-    values["Root K value"] = str(min(len(seen), max(1, k)) if seen else 0)
-    return values
+    return {"Root K state": "complete", "Root K policy": "SC/SC-LP",
+            "Root K formula": "pooled-shrink", "Root K n0": str(n),
+            "Root K m0": str(len(rows)), "Root K s0": str(sum(map(len, supports))),
+            "Root K W": str(intersection), "Root K D": str(union),
+            "Root K all pairs": str(pairs), "Root K shrink": str(shrink),
+            "Root K Jpool": str(pooled), "Root K Jreg": str(score),
+            "Root K value": str(min(n, max(1, k)) if n else 0)}
 
 
 def check(solver, path, large=False):
@@ -67,12 +72,66 @@ def check(solver, path, large=False):
         for name, value in features.items():
             if stats.get(name) != value:
                 raise AssertionError(f"{label}: {name}={stats.get(name)}, expected {value}")
-        for name in ("Root K work", "Root K entries"):
-            if int(stats[name]) < 0:
-                raise AssertionError(f"{label}: invalid operation or storage counter")
+        if result.stdout.count("c o [Root K diagnostics]") != 1:
+            raise AssertionError(f"{label}: expected one root K diagnostic")
         seconds = float(stats["Root K seconds"])
         if not math.isfinite(seconds) or seconds < 0:
             raise AssertionError("invalid root K time")
+
+
+def check_routing(solver, path):
+    cases = (
+        # n_t=2, K=3 after root preprocessing fixes x3 and x4.
+        ("below", 4, 3, ["+1 x1 +1 x2 +1 x3 +1 x4 >= 3",
+                         "+1 x3 >= 1", "+1 x4 >= 1"], (True, False)),
+        # n_t=K=2 after root preprocessing fixes x3.
+        ("at", 3, 2, ["+1 x1 +1 x2 +1 x3 >= 2",
+                      "+1 x1 +1 x2 -1 x3 >= 0", "+1 x3 >= 1"], (True, False)),
+        # n_t=3, K=2 before branching. One branch assignment fixes the rest.
+        ("above", 3, 2, ["+2 x1 -1 x2 -1 x3 >= 0",
+                         "-2 x1 +1 x2 +1 x3 >= 0"], (False, True)),
+        # SC-LP at the root and SC in the smaller components after branching.
+        ("cross", 3, 2, ["+1 x1 +1 x2 +1 x3 >= 1",
+                         "-1 x1 -1 x2 -1 x3 >= -2"], (True, True)),
+        # x2 is free after fixing x1. It remains in the root variable list.
+        ("free in component", 4, 2, ["+1 x1 +1 x2 +1 x3 +1 x4 >= 1"] * 3 +
+         ["+1 x3 +1 x4 >= 1", "+1 x1 >= 1"], (False, True)),
+    )
+    for name, n, k, rows, expected_calls in cases:
+        path.write_text(f"* #variable= {n} #constraint= {len(rows)}\n" +
+                        "".join(f"{row} ;\n" for row in rows))
+        models = count_models(path)
+        profiles = [
+            ("1:2:3:4:7:8:9:10", expected_calls, True),
+            ("1:2:3:4:6:7:8:9:10", (True, False), False),
+            ("1:2:3:4:5:7:8:9:10", (False, True), False),
+            (OFF, (False, False), False),
+        ]
+        if name == "at":
+            # Keep both other MIP rules enabled when N == K.
+            profiles.append(("1:3:4:7:8:9", expected_calls, True))
+        for ablation, calls, uses_k in profiles:
+            label = f"{name}/ablation={ablation}"
+            result = subprocess.run(
+                [str(solver), "-heuristic=legacy", "-vs=0", "-cache-max-cells=0",
+                 f"-ablation={ablation}", str(path)], text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, check=False, timeout=30,
+            )
+            if count(result, label) != models:
+                raise AssertionError(f"{label}: expected exact count {models}")
+            actual = tuple(stat(result.stdout, rule + " calls", label) > 0
+                           for rule in ("SC", "SC-LP"))
+            if actual != calls:
+                raise AssertionError(f"{label}: SC/SC-LP called={actual}, expected {calls}")
+            if uses_k:
+                if stat(result.stdout, "Root K value", label) != k:
+                    raise AssertionError(f"{label}: expected K={k}")
+            elif "c o [Root K diagnostics]" in result.stdout:
+                raise AssertionError(f"{label}: computed root K without both rules")
+            if ablation == "1:3:4:7:8:9":
+                for rule in ("SB-LP", "RIR-LP"):
+                    if stat(result.stdout, rule + " calls", label) == 0:
+                        raise AssertionError(f"{label}: K incorrectly skipped {rule}")
 
 
 def main():
@@ -110,7 +169,8 @@ def main():
             check(solver, path)
         path.write_text("* #variable= 2 #constraint= 700\n" + "+1 x1 +1 x2 >= 1 ;\n" * 700)
         check(solver, path, large=True)
-    print("Independent root Jaccard/K and exact-MC oracles, three caches and full scans passed")
+        check_routing(solver, path)
+    print("Independent pooled root K, exact-MC oracles, and coefficient routing passed")
     return 0
 
 

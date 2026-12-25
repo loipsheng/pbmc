@@ -44,6 +44,12 @@ public:
 				simp_stats.sc_pairs == 65 * 64 + 64;
 	}
 
+	bool noReducibleTargets() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sc_calls == 1 && simp_stats.sc_occurrences == 0 &&
+				simp_stats.sc_pairs == 0 && simp_stats.sc_lambdas == 0;
+	}
+
 	bool rsrPairs() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rsr_pairs == 4950 && simp_stats.rsr_checks == 9900 &&
@@ -52,7 +58,7 @@ public:
 
 	bool scRatios() {
 		return simplifyNode().status == GPMC::SimpStatus::ROW_CHANGED &&
-				simp_stats.sc_calls == 1 && simp_stats.sc_pairs == 2 && simp_stats.sc_lambdas == 72 &&
+				simp_stats.sc_calls == 1 && simp_stats.sc_pairs == 2 && simp_stats.sc_lambdas == 60 &&
 				simp_stats.sc_commits == 2;
 	}
 
@@ -94,7 +100,14 @@ int main() {
 		counter.init();
 		if (!counter.prepare(star(rule == GPMC::SimpRule::SC ? 65 : 100))) return 3;
 		if (rule == GPMC::SimpRule::SC) {
-			if (!counter.scPairs() || !counter.visits()) return 4;
+			if (!counter.noReducibleTargets() || !counter.visits()) return 4;
+			// Keep the full sweep and single-target invalidation checks on
+			// weighted rows for which all directed pairs pass the slack bound.
+			ScanCounter weighted(options);
+			weighted.init();
+			std::string input = "* #variable= 3 #constraint= 65\n";
+			for (int i = 0; i < 65; ++i) input += "+2 x1 +1 x2 +1 x3 >= 2 ;\n";
+			if (!weighted.prepare(input) || !weighted.scPairs()) return 7;
 		} else if (!counter.rsrPairs()) return 5;
 	}
 	{

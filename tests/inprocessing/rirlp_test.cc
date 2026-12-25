@@ -96,7 +96,7 @@ public:
 
 	bool targetIsExcluded() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_mip_calls == 4 &&
+				simp_stats.rirlp_mip_calls == 3 &&
 				simp_stats.rirlp_candidates == 0 &&
 				simp_stats.rirlp_commits == 0 && simp_rows_.size() == 0;
 	}
@@ -202,7 +202,7 @@ public:
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 130 &&
+				simp_stats.rirlp_targets == 65 && simp_stats.rirlp_mip_calls == 66 &&
 				simp_rows_.size() == 0 && trail.empty();
 	}
 

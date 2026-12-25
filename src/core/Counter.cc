@@ -20,7 +20,6 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <stdexcept>
 #include <unordered_set>
 
-// using namespace rs;
 using namespace Glucose;
 using namespace GPMC;
 
@@ -59,10 +58,11 @@ PBcounter::PBcounter(Configuration& options)
 // Load instance
 void PBcounter::load(std::istream& in)
 {
-	pbins.load(in);
 	root_k = {};
-	if (config.adaptiveSC())
-		root_k.compute(pbins.root, pbins.clauses);
+	const bool adaptive = config.adaptiveSC();
+	pbins.load(in, adaptive || detailedOutput());
+	if (adaptive)
+		root_k.compute(pbins.root);
 
 	progress = LOADED;
 }
@@ -220,12 +220,6 @@ bool PBcounter::addEq(const PBconstraint& row) {
 	group.lower = lower_version;
 	group.upper = upper_version;
 	group.revision = 0;
-	vector<RowInfo> staged = rows_;
-	staged.push_back(lower);
-	staged.push_back(upper);
-	if (!validGroup(group, staged))
-		throw std::logic_error("invalid equality group before publication");
-
 	rows_.push_back(std::move(lower));
 	rows_.push_back(std::move(upper));
 	groups_.push_back(group);
@@ -320,16 +314,11 @@ void PBcounter::validateRows(bool component_bound) const {
 		if (!validGroup(group, rows_))
 			throw std::logic_error("invalid published equality group");
 		if (component_bound) {
-			const RowInfo* lower = nullptr;
-			const RowInfo* upper = nullptr;
-			for (const RowInfo& row : rows_) {
-				if (row.version == group.lower) lower = &row;
-				if (row.version == group.upper) upper = &row;
-			}
-			if (lower->state == RowState::ATTACHED &&
-					upper->state == RowState::ATTACHED) {
-				const ComponentBind& lower_bind = cmpmgr.rowBind(lower->version);
-				const ComponentBind& upper_bind = cmpmgr.rowBind(upper->version);
+			const auto& lower = rowInfo(group.lower);
+			const auto& upper = rowInfo(group.upper);
+			if (lower.state == RowState::ATTACHED && upper.state == RowState::ATTACHED) {
+				const ComponentBind& lower_bind = cmpmgr.rowBind(lower.version);
+				const ComponentBind& upper_bind = cmpmgr.rowBind(upper.version);
 				if (lower_bind.clid == upper_bind.clid ||
 						lower_bind.cref == upper_bind.cref)
 					throw std::logic_error("equality directions share a component binding");
@@ -340,52 +329,21 @@ void PBcounter::validateRows(bool component_bound) const {
 
 
 //=================================================================================================
-// Auxilary helper methods:
 void PBcounter::syncAssign() {
-	// off by 1 because assign should be 0 index as passing to cmpmgr
-	// Pos index according to variables
-	for (rs::Var v=1; v < Pos.size(); v++) {
-		if (Pos[v] == rs::INF) {
-			// assigns[v] = l_Undef;
-			assigns[v-1] = l_Undef;
-		} else {
-			// assigns[v] = Glucose::lbool(!(trail[Pos[v]] > 0));
-			// 0 is true, 1 is false for lbool
-			if (trail[Pos[v]] > 0 ) {
-				assigns[v-1] = l_True;
-			} else if (trail[Pos[v]] < 0 ) {
-				assigns[v-1] = l_False;
-			} else {
-				// cannot be 0 in trail
-				assert(false);
-			}
-		}
-	}
-	return;
+	for (int v = 1; v < Pos.size(); ++v)
+		assigns[v - 1] = Pos[v] == rs::INF ? l_Undef : (trail[Pos[v]] > 0 ? l_True : l_False);
 }
 
 void PBcounter::copyPBInsPhase() {
 	if (!config.useCoeffPhase) return;
-	for (int i = 0; i < pbins.phase.size(); i++) {
-		// phase[i+1] = pbins.phase[i]; // phase in counter is 1 indexed, pashe in pbins is 0 indexed
-		if (pbins.phase[i] > 0) {
-			phase[i+1] = i+1;
-		} else {
-			phase[i+1] = -(i+1);
-		}
-	}
-	return;
+	for (int i = 0; i < pbins.phase.size(); ++i)
+		phase[i + 1] = pbins.phase[i] > 0 ? i + 1 : -(i + 1);
 }
-
-//=================================================================================================
-// RS solver state checkpoint helper methods:
-// for backjump simulations
 
 template <typename V_data>
 void PBcounter::checkpointVector(std::vector<V_data> &source, std::vector<V_data> &target) {
 	for (int i=0; i < source.size(); i++) {
 		if (i >= target.size()) {
-			// target.push_back(source[i]);
 			target.emplace_back(source[i]);
 			continue;
 		}
@@ -759,7 +717,7 @@ void PBcounter::printStats() const
 	if(detailedOutput()) {
 		if(progress != INIT) {
 			pbins.root.print();
-			root_k.print();
+			root_k.print(pbins.root);
 		}
 		if(progress == COMPLETED || progress == FAILED) {
 			printf("c o [Statistics]\n");

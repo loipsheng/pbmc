@@ -15,14 +15,11 @@ struct RootStats;
 struct RootK {
 	enum class State : std::uint8_t { OFF, COMPLETE };
 	State state = State::OFF;
-	std::uint64_t n = 0, rows = 0, k = 0;
-	std::uint64_t work = 0, overlaps = 0, peak_entries = 0;
-	mpz_class pairs = 0;
-	mpq_class jreg = 0;
+	std::uint64_t k = 0;
 	double seconds = 0.0;
 
-	void compute(const RootStats& root, const std::vector<PBconstraint>& input);
-	void print() const;
+	void compute(const RootStats& root);
+	void print(const RootStats& root) const;
 };
 
 enum class SimpStatus : std::uint8_t {
@@ -232,7 +229,6 @@ struct SimpStats {
 	double wall_seconds = 0.0;
 };
 
-// Search-node visit identity for statistics, not a work allowance.
 class Component;
 
 struct SimpNode {
@@ -250,14 +246,19 @@ struct SimpNode {
 
 struct SimpDirty {
 	enum : unsigned { CS = 1, GCD = 2, CARD = 4, ALL = 7 };
+	enum class Brs : std::uint8_t { PENDING, OPEN, SATISFIED, INACTIVE };
 	struct Row {
-		unsigned pending = 0; // attached input already passed postProcess()
-		bool brs_pending = true; // satisfaction needs its own first check
-		bool brs_satisfied = false;
+		unsigned pending = 0; // input already passed postProcess()
+		Brs brs = Brs::PENDING;
+		bool in_scope = false;
+		bool queued() const { return brs == Brs::PENDING || brs == Brs::SATISFIED; }
 	};
-	std::vector<Row> rows; // frozen ComponentManager ClID, not solver CRef
-	std::vector<int> trail;
-	void clear() { rows.clear(); trail.clear(); }
+	std::vector<Row> rows;
+	std::vector<int> trail, scope_ids, brs_queue;
+	std::vector<const RowInfo*> scope_rows;
+	std::size_t open = 0;
+
+	void clear() { *this = {}; }
 };
 
 // SC remembers completed target sweeps, not an O(rows^2) table of row pairs.
@@ -276,6 +277,7 @@ struct SimpSC {
 class PBcounter;
 
 class Simplifier {
+	struct MipSystem;
 	struct CurrentRow {
 		PBconstraint content;
 		bool active = false;
@@ -288,7 +290,7 @@ public:
 	static void auditPropagation(PBcounter& counter);
 
 private:
-	static std::vector<const RowInfo*> scopedRows(PBcounter& counter);
+	static void selectScope(PBcounter& counter);
 	static void syncDirty(PBcounter& counter);
 	static bool needs(PBcounter& counter, const RowInfo& row, unsigned stage);
 	static void done(PBcounter& counter, const RowInfo& row, unsigned stage);
@@ -298,7 +300,7 @@ private:
 			PBcounter& counter, const RowInfo& row, bool overlay = true);
 	static const EqGroup& findGroup(
 			PBcounter& counter, EqualityGroupID group);
-	static void deactivate(PBcounter& counter, const RowInfo& row);
+	static void deactivate(PBcounter& counter, const RowInfo& row, bool both_sides = false);
 	static void rewrite(PBcounter& counter, const RowInfo& row, PBconstraint changed);
 	static SimpResult imply(PBcounter& counter, int literal);
 	static SimpResult brs(PBcounter& counter);

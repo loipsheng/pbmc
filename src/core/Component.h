@@ -612,7 +612,7 @@ class ComponentManager {
 	rs::ConstraintAllocator pbca_;
 	rs::ConstrExpPools cepools_;
 	vector<rs::CRef> constraints_;
-	unordered_map<RowVersionID, ComponentBind> row_binds_;
+	unordered_map<RowVersionID, ClID> row_binds_;
 	vector<ComponentBind> clid_binds_;
 	const SimpRows* simp_rows_ = nullptr;
 	HeuristicView buildHeuristicScope(const vec<lbool>& assigns, bool root);

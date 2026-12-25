@@ -46,6 +46,7 @@ def expected_features(path):
         "Root equalities": sum(row.comparator == "=" for row in rows),
         "Root input terms": terms,
         "Root nonzeros": nnz,
+        "Root incidence wedges": sum(d * (d - 1) // 2 for d in degrees.values()),
         "Root empty supports": empty,
         "Root max support": maximum,
         "Root max degree": max(degrees.values(), default=0),

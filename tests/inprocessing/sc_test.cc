@@ -46,6 +46,24 @@ public:
 				simp_stats.sclp_calls == 1 && simp_stats.sc_calls == 1;
 	}
 
+	bool adaptiveAfterSplit() {
+		if (root_k.k != 2 || runPropagationWithoutLearnt(true)) return false;
+		decide(-4); // fixed outside the smaller component
+		if (runPropagationWithoutLearnt(true)) return false;
+		syncAssign();
+		if (cmpmgr.splitComponent(assigns) != 2 || cmpmgr.topComponent().nVars() != 3)
+			return false;
+		auto check = [&](int sc, int lp) {
+			return simplifyNode().status != GPMC::SimpStatus::CONFLICT &&
+					simp_stats.sc_calls == sc && simp_stats.sclp_calls == lp;
+		};
+		if (!check(0, 1)) return false; // three unfixed here despite one global assignment
+		decide(-1);
+		if (runPropagationWithoutLearnt(true) || !check(1, 1)) return false;
+		backjumpTo(1);
+		return check(1, 2);
+	}
+
 	bool commit(rs::Lit literal, Int replacement, bool check_fixpoint = true) {
 		if (rows_.size() < 2 || rows_.front().state != RowState::ATTACHED)
 			return false;
@@ -159,13 +177,13 @@ public:
 		if (inactive)
 			return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 					simp_stats.sc_commits == 0;
-		return commit(1, 3, false) && simp_stats.sc_pairs == 112 &&
-				simp_stats.sc_occurrences > 0 && simp_stats.sc_candidates > 8;
+		return commit(1, 3, false) && simp_stats.sc_pairs == 11 &&
+				simp_stats.sc_occurrences > 0 && simp_stats.sc_candidates == 11;
 	}
 
 	bool disjointIndex() {
 		return unchanged(false) && simp_stats.sc_candidates == 0 &&
-				simp_stats.sc_occurrences == 2 * rows_.size();
+				simp_stats.sc_occurrences == 3 * rows_.size();
 	}
 
 	bool unsaturatedHelper() {
@@ -184,7 +202,7 @@ public:
 
 	bool helperChangeAndRollback() {
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
-				simp_stats.sc_pairs != 2) return false;
+				simp_stats.sc_pairs != 0 || simp_stats.sc_occurrences == 0) return false;
 		decide(-4); // Only the helper changes; the first target contains no x4.
 		if (runPropagationWithoutLearnt(true) || !commit(1, 3)) return false;
 		backjumpTo(0);
@@ -240,6 +258,15 @@ GPMC::Configuration scConfig(
 }
 
 int main() {
+	{
+		auto config = scConfig(512);
+		config.cntr.ablation.erase(GPMC::SimpRule::SCLP);
+		SCTestCounter counter(config);
+		counter.init();
+		std::string formula = "* #variable= 8 #constraint= 16\nx4 x5 x6 x7 x8 >= 1 ;\n";
+		for (int i = 0; i < 15; ++i) formula += "x1 x2 x3 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.adaptiveAfterSplit()) return 26;
+	}
 	{
 		GPMC::Configuration config = scConfig();
 		config.cntr.ablation.erase(GPMC::SimpRule::SCLP);
@@ -311,7 +338,7 @@ int main() {
 				"* #variable= 4 #constraint= 2\n"
 				"+8 x1 +3 x2 +2 x3 >= 5 ;\n"
 				"+1 x2 +1 x4 >= 1 ;\n";
-		if (!counter.prepare(formula) || !counter.unchanged()) return 6;
+		if (!counter.prepare(formula) || !counter.unchanged(false)) return 6;
 	}
 	{
 		GPMC::Configuration config = scConfig();
@@ -368,7 +395,7 @@ int main() {
 		formula << "* #variable= 13 #constraint= 12\n"
 				<< "+8 x1 +3 x2 +2 x3 >= 5 ;\n";
 		for (int variable = 4; variable <= 13; ++variable)
-			formula << "+1 x1 +1 x" << variable << " >= 1 ;\n";
+			formula << "+1 x1 +1 x2 +1 x" << variable << " >= 2 ;\n";
 		formula << "+1 x2 +1 x3 >= 1 ;\n";
 		if (!counter.prepare(formula.str()) || !counter.indexedHelper(inactive))
 			return 13;
@@ -378,9 +405,10 @@ int main() {
 		SCTestCounter counter(config);
 		counter.init();
 		std::ostringstream formula;
-		formula << "* #variable= 40 #constraint= 20\n";
-		for (int variable = 1; variable <= 40; variable += 2)
-			formula << "+1 x" << variable << " +1 x" << variable + 1 << " >= 1 ;\n";
+		formula << "* #variable= 60 #constraint= 20\n";
+		for (int variable = 1; variable <= 60; variable += 3)
+			formula << "+2 x" << variable << " +1 x" << variable + 1
+					<< " +1 x" << variable + 2 << " >= 2 ;\n";
 		if (!counter.prepare(formula.str()) || !counter.disjointIndex()) return 14;
 	}
 	{

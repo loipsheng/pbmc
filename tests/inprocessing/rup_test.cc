@@ -193,6 +193,12 @@ constexpr const char* kCoefficients =
 		"+2 x1 +1 x3 +1 x4 >= 2 ;\n"
 		"+1 x1 +1 x2 >= 1 ;\n"
 		"+1 x1 +1 ~x2 >= 1 ;\n";
+// Neither helper propagates until both x1 and x2 have been falsified.
+constexpr const char* kMultipleTriggers =
+		"* #variable= 4 #constraint= 3\n"
+		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
+		"+1 x1 +1 x2 +1 x4 >= 1 ;\n"
+		"+1 x1 +1 x2 +1 ~x4 >= 1 ;\n";
 constexpr const char* kNoProof =
 		"* #variable= 3 #constraint= 2\n"
 		"+1 x1 +1 x3 >= 1 ;\n"
@@ -302,11 +308,20 @@ int main(int argc, char** argv) {
 				"+1 x1 +1 x2 +1 x3 >= 1 ;\n") ||
 				!counter.batchRemovals()) return 31;
 	}
-	for (const char* formula : {kPositive, kNegative, kCoefficients}) {
+	for (const char* formula : {kPositive, kNegative, kCoefficients, kMultipleTriggers}) {
 		GPMC::Configuration options = config(0);
 		RupCounter counter(options);
 		counter.init();
 		if (!counter.prepare(formula) || !counter.removesFirst()) return 1;
+	}
+	{
+		auto options = config(0);
+		RupCounter counter(options);
+		counter.init();
+		if (!counter.prepare("* #variable= 4 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= 2 ;\n"
+				"+1 x2 +1 x3 +1 x4 >= 2 ;\n") ||
+				!counter.noFalseDelete() || counter.simp_stats.rup_work != 0) return 32;
 	}
 	{
 		GPMC::Configuration options = config(20);

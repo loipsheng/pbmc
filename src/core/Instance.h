@@ -28,13 +28,13 @@ struct RootStats {
 	std::uint64_t equalities = 0;
 	std::uint64_t terms = 0; // original terms, including explicit zeros/repetitions
 	std::uint64_t nnz = 0; // sum of affine support sizes, equality counted once
+	mpz_class incidence_wedges = 0; // sum over variables of choose(degree, 2)
 	std::uint64_t empty_rows = 0;
 	std::uint64_t max_support = 0;
 	std::uint64_t max_degree = 0;
-	std::uint64_t peak_entries = 0; // temporary variable + per-row map entries
+	std::uint64_t peak_entries = 0; // distinct IDs seen + distinct IDs in the current row
 	double seconds = 0.0;
 
-	void add(const PBconstraint& row, std::unordered_map<Int, std::uint64_t>& degrees);
 	void print() const;
 	double meanDegree() const { return vars == 0 ? 0.0 : double(nnz) / vars; }
 	double density() const { return vars == 0 || rows == 0 ? 0.0 : double(nnz) / vars / rows; }
@@ -44,7 +44,7 @@ class PBInstance {
 public:
 	RootStats root; // parsed before normalization, inference and equality expansion
 
-	void load(std::istream& in);
+	void load(std::istream& in, bool collect_features = true);
 	void prepareRows();
 	void preprocessRows();
 	void computeVarCoeffScore(double maxCoeffScore, bool alternating = false);
@@ -59,7 +59,6 @@ public:
 	bool inferredUnsat = false;
 
 private:
-	void addClause(const PBconstraint& row);
 	PBconstraint normalizeCoefficients(const PBconstraint& origConstraint);
 	void inferAssignment(PBconstraint &constraint, std::unordered_map<rs::Var, bool> &inferredAssignmentMap);
 	void addCheckInferredAssign(Int inferredLit, std::unordered_map<rs::Var, bool>&currentInferredAssignment);

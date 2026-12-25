@@ -71,6 +71,45 @@ int main() {
 		}
 		{
 			GPMC::PBInstance input;
+			std::istringstream first("* #variable= 2 #constraint= 3\n"
+					"x1 >= 1 ;\nx1 x2 >= 2 ;\n>= 1 ;\n");
+			input.load(first);
+			input.prepareRows();
+			input.preprocessRows();
+			require(input.unsat && input.root.incidence_wedges == 1, "bad reload fixture");
+			std::istringstream second("* #variable= 3 #constraint= 1\n"
+					"0 x2 +2 x1 0 x2 -3 ~x3 >= 0;\n");
+			input.load(second, false);
+			require(!input.unsat && !input.inferredUnsat && input.inferredAssignment.empty() &&
+					input.preparedRows.empty() && input.clauses.size() == 1 &&
+					input.clauses[0].lits == std::vector<Int>{1, -3} &&
+					input.clauses[0].coeffs == std::vector<Int>{2, -3} &&
+					input.root.rows == 1 && input.root.declared_vars == 3 &&
+					input.root.terms == 0 && input.root.incidence_wedges == 0,
+					"reload or disabled feature collection leaked input state");
+		}
+		{
+			GPMC::PBInstance input;
+			std::istringstream sparse("* #variable= 2147483647 #constraint= 3\n"
+					"x1 x2147483647 ~x2147483647 >= 1 ;\n"
+					"x2147483647 x1 >= 1 ;\n"
+					"x2147483647 -9223372036854775808 ~x1 -9223372036854775808 x1 >= 0 ;\n");
+			input.load(sparse);
+			require(input.root.vars == 2 && input.root.active_vars == 2 &&
+					input.root.nnz == 4 && input.root.incidence_wedges == 2 &&
+					input.root.max_degree == 2, "sparse or extreme signed support differs");
+		}
+		for (const char* row : {"x1 >= 10", "2junk x1 >= 1 ;", "x1 >= 1a ;",
+				"x1 >= 1 ; x1 >= 0 ;", "x1 >= 1 ; extra", "1 2 x1 >= 1 ;"}) {
+			GPMC::PBInstance input;
+			std::istringstream formula(std::string("* #variable= 1 #constraint= 1\n") + row);
+			bool rejected = false;
+			try { input.load(formula); }
+			catch (const std::invalid_argument&) { rejected = true; }
+			require(rejected, "malformed input changed the formula silently");
+		}
+		{
+			GPMC::PBInstance input;
 			std::ostringstream text;
 			text << "* #variable= 5 #constraint= 45000\n";
 			for (int row = 0; row < 45000; ++row)

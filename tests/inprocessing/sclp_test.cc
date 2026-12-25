@@ -147,7 +147,7 @@ public:
 	bool scansWithoutFullModelProbe() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_targets == 2 && simp_stats.sclp_terms == 6 &&
-				simp_stats.sclp_mip_calls == 6 && simp_stats.sclp_conflicts == 0;
+				simp_stats.sclp_mip_calls == 2 && simp_stats.sclp_conflicts == 0;
 	}
 
 	bool infeasibleHelpers() {
@@ -178,14 +178,14 @@ public:
 	bool wideScan() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_targets == 65 && simp_stats.sclp_terms == 130 &&
-				simp_stats.sclp_mip_calls == 130 &&
+				simp_stats.sclp_mip_calls == 65 &&
 				simp_rows_.size() == 0 && trail.empty();
 	}
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_commits == 0 && simp_stats.sclp_targets == 9 &&
-				simp_stats.sclp_terms == 18 && simp_stats.sclp_mip_calls == 18;
+				simp_stats.sclp_terms == 18 && simp_stats.sclp_mip_calls == 9;
 	}
 
 

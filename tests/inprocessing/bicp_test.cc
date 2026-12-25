@@ -97,13 +97,17 @@ public:
 		const auto saved_reasons = Reason;
 		const auto saved_phase = phase;
 		const auto saved_activity = activity;
-		for (unsigned round = 1; round <= 3; ++round)
+		for (unsigned round = 1; round <= 3; ++round) {
+			const auto before = simp_stats.bicp_probes;
 			if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED ||
 					simp_stats.bicp_candidates != 40 * round ||
-					simp_stats.bicp_probes != 80 * round ||
+					// This positive clause has no watches for positive decisions.
+					simp_stats.bicp_probes <= before || simp_stats.bicp_probes > before + 40 ||
+					simp_stats.bicp_complete != simp_stats.bicp_probes ||
 					trail != saved_trail || Reason != saved_reasons ||
 					phase != saved_phase || activity != saved_activity)
 				return false;
+		}
 		return true;
 	}
 };

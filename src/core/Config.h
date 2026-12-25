@@ -44,6 +44,7 @@ struct ConfigCounter {
 };
 
 inline constexpr int defaultCacheMaxCells = 512;
+inline constexpr int defaultCacheMaxAgeInserts = 51200;
 
 struct ConfigComponentManager {
 	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;
@@ -52,7 +53,7 @@ struct ConfigComponentManager {
 	int varSelectionHueristics;
 	// Like EDPLLSim: zero disables caching; positive limits admit N*M <= limit.
 	uint64_t cacheMaxCells = defaultCacheMaxCells;
-	uint64_t cacheMaxAgeInserts = 51200;
+	uint64_t cacheMaxAgeInserts = defaultCacheMaxAgeInserts;
 };
 
 std::string simplificationNames(const ConfigCounter& config, bool enabled);

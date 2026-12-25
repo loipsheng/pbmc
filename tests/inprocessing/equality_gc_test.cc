@@ -29,10 +29,21 @@ public:
 		std::swap(constraints.front(), constraints.back());
 		for (const auto& old : before)
 			if (solverRef(old.first) != old.second) return false;
-		std::swap(constraints.front(), constraints.back());
-
+		// Bind in reversed solver order. Add a root unit with no RowInfo,
+		// just like the inferred assignments imported after the formula.
+		if (addUnitConstraint(-3, rs::Origin::FORMULA).second == rs::ID_Unsat) return false;
+		import();
+		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
+		validateRows(true);
+		if (cmpmgr.rowCount() != 3 || cmpmgr.rowVersion(2) != NO_ROW_VERSION) return false;
+		for (const auto& row : rows_)
+			if (cmpmgr.rowBind(row.version).row != &row) return false;
+		syncAssign();
+		const auto key = cmpmgr.referenceKey(cmpmgr.topComponent(), assigns);
+		std::swap(constraints.front(), constraints[1]);
 		garbage_collect();
-		validateRows(false);
+		validateRows(true);
+		if (cmpmgr.referenceKey(cmpmgr.topComponent(), assigns) != key) return false;
 		bool moved = false;
 		for (const auto& old : before) {
 			const rs::CRef current = solverRef(old.first);

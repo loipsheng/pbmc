@@ -17,12 +17,12 @@ using namespace GPMC;
 static const char* omain = "PBCSim -- MAIN";
 static IntOption opt_vs(omain, "vs", "Score selection rule: 1 compares extra score, frequency, then activity; 0 combines frequency and extra score with an activity preference. Dynamic VCIS requires 1.", 1, IntRange(0,1));
 static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, wdeg, wdeg-p, bc, bc-p, dhp, dhp-p, shp", patohAvailable() ? "dhp-p" : "vcis");
-static IntOption opt_heuristic_seed(omain, "heuristic-seed", "PaToH partition seed for dhp, dhp-p, and shp", 1, IntRange(0, INT32_MAX));
+static IntOption opt_heuristic_seed(omain, "heuristic-seed", "PaToH seed for dhp, dhp-p, shp (0..2147483646, 0 disables partition reuse)", 1, IntRange(0, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static StringOption opt_ablation (omain, "ablation", "Disabled IDs separated by ':' (1=BICP, 2=SB-LP, 3=CS+GCD, 4=Cardinality, 5=SC, 6=SC-LP, 7=RPR, 8=RSR, 9=RUP, 10=RIR-LP)", "");
 static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=cache off)", defaultCacheMaxCells, IntRange(0, INT32_MAX));
-static IntOption opt_cache_max_age(omain, "cache-max-age-inserts", "Lazy insertion age; at 20*age entries retain about one quarter (0=both off)", 51200, IntRange(0, INT32_MAX));
+static IntOption opt_cache_max_age(omain, "cache-max-age-inserts", "Lazy insertion age; at 20*age entries retain about one quarter (0=both off)", defaultCacheMaxAgeInserts, IntRange(0, INT32_MAX));
 
 // static const char* otd = "GPMC -- Tree Decomposition";
 static const char* otd = "PBCSim -- Tree Decomposition";

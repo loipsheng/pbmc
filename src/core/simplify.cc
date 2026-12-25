@@ -454,6 +454,14 @@ const SimpRow* SimpRows::find(RowVersionID row) const {
 	return found == rows_.end() ? nullptr : &found->second;
 }
 
+RowView effectiveRow(const RowInfo& row, const SimpRows* overlays) {
+	const auto* changed = overlays && row.version ? overlays->find(row.version) : nullptr;
+	if (!changed) return {row.content, row.state == RowState::ATTACHED};
+	if (changed->group != row.group || changed->side != row.side)
+		throw std::logic_error("residual overlay changed the row identity");
+	return {changed->content, changed->active};
+}
+
 void SimpRows::validate(int level) const {
 	if (level < 0)
 		throw std::logic_error("invalid simplification validation level");
@@ -531,16 +539,15 @@ const EqGroup& Simplifier::findGroup(
 
 void Simplifier::deactivate(PBcounter& counter, const RowInfo& row, bool both_sides) {
 	if (row.group == NO_EQUALITY_GROUP) {
-		const auto* overlay = counter.simp_rows_.find(row.version);
-		const auto& content = overlay ? overlay->content : row.content;
+		const auto& content = effectiveRow(row, &counter.simp_rows_).content;
 		if (!counter.simp_rows_.set(row, content, false, counter.decisionLevel()))
 			throw std::logic_error("failed to deactivate a simplification row");
 		return;
 	}
 
 	const EqGroup& group = findGroup(counter, row.group);
-	const auto lower = effective(counter, counter.rowInfo(group.lower));
-	const auto upper = effective(counter, counter.rowInfo(group.upper));
+	const auto lower = effectiveRow(counter.rowInfo(group.lower), &counter.simp_rows_);
+	const auto upper = effectiveRow(counter.rowInfo(group.upper), &counter.simp_rows_);
 	if (!counter.simp_rows_.setGroup(group,
 			lower.content, lower.active && !both_sides && row.side != RowSide::LOWER,
 			upper.content, upper.active && !both_sides && row.side != RowSide::UPPER,
@@ -556,48 +563,26 @@ void Simplifier::rewrite(PBcounter& counter, const RowInfo& row, PBconstraint ch
 		published = counter.simp_rows_.set(row, changed, true, level);
 	} else {
 		const EqGroup& group = findGroup(counter, row.group);
-		auto lower = effective(counter, counter.rowInfo(group.lower));
-		auto upper = effective(counter, counter.rowInfo(group.upper));
-		if (row.side == RowSide::LOWER) lower.content = std::move(changed);
-		else if (row.side == RowSide::UPPER) upper.content = std::move(changed);
-		else throw std::logic_error("invalid equality target side");
-		published = counter.simp_rows_.setGroup(group, lower.content, lower.active,
-				upper.content, upper.active, level);
+		const auto lower = effectiveRow(counter.rowInfo(group.lower), &counter.simp_rows_);
+		const auto upper = effectiveRow(counter.rowInfo(group.upper), &counter.simp_rows_);
+		published = counter.simp_rows_.setGroup(group,
+				row.side == RowSide::LOWER ? changed : lower.content, lower.active,
+				row.side == RowSide::UPPER ? changed : upper.content, upper.active, level);
 	}
 	if (!published) throw std::logic_error("failed to publish a changed residual row");
 }
 
-Simplifier::CurrentRow Simplifier::effective(
-		PBcounter& counter, const RowInfo& row, bool overlay) {
-	CurrentRow result;
-	const SimpRow* changed = overlay
-			? counter.simp_rows_.find(row.version) : nullptr;
-	if (changed != nullptr) {
-		if (changed->group != row.group || changed->side != row.side)
-			throw std::logic_error("residual overlay changed the row identity");
-		result.content = changed->content;
-		result.active = changed->active;
-	} else {
-		result.content = row.state == RowState::ATTACHED
-				? counter.contentOf(
-						counter.ca[counter.solverRef(row.version)], row.source)
-				: row.content;
-		result.active = row.state == RowState::ATTACHED;
-	}
-	return result;
-}
-
 Simplifier::CurrentRow Simplifier::current(
 		PBcounter& counter, const RowInfo& row, bool overlay) {
-	CurrentRow result = effective(counter, row, overlay);
-	if (!result.active) return result;
+	const auto view = effectiveRow(row, overlay ? &counter.simp_rows_ : nullptr);
+	if (!view.active) return {view.content, false, false};
 
-	rs::BigVal gap(result.content.rhs);
+	rs::BigVal gap(view.content.rhs);
 	rs::BigVal available = 0;
 	rs::CeArb residual = counter.cePools.takeArb();
-	for (size_t i = 0; i < result.content.lits.size(); ++i) {
-		const rs::Lit literal = static_cast<rs::Lit>(result.content.lits[i]);
-		const rs::BigCoef coefficient(result.content.coeffs[i]);
+	for (size_t i = 0; i < view.content.lits.size(); ++i) {
+		const rs::Lit literal = static_cast<rs::Lit>(view.content.lits[i]);
+		const rs::BigCoef coefficient(view.content.coeffs[i]);
 		if (rs::isTrue(counter.Level, literal)) {
 			gap -= coefficient;
 		} else if (!rs::isFalse(counter.Level, literal)) {
@@ -605,16 +590,14 @@ Simplifier::CurrentRow Simplifier::current(
 			residual->addLhs(coefficient, literal);
 		}
 	}
-	if (gap <= 0) return result;
+	if (gap <= 0) return {view.content, true, false};
 	if (available < gap)
 		throw std::logic_error(
 				"simplification found a conflict missed by native propagation");
 	residual->addRhs(gap);
 	if (residual->getDegree() != gap)
 		throw std::logic_error("simplification built a residual row with the wrong gap");
-	result.content = counter.contentOf(residual, row.source);
-	result.open = true;
-	return result;
+	return {counter.contentOf(residual, row.source), true, true};
 }
 
 void Simplifier::auditPropagation(PBcounter& counter) {
@@ -650,8 +633,8 @@ void Simplifier::auditPropagation(PBcounter& counter) {
 void Simplifier::selectScope(PBcounter& counter) {
 	auto& dirty = counter.simp_dirty_;
 	auto& component = counter.cmpmgr.topComponent();
-	const int* first = &component[component.nVars() + 1];
-	const int* last = first + component.nlongCls();
+	const int* first = component.rowsBegin();
+	const int* last = component.rowsEnd();
 	// A recycled Component address or cache ID cannot identify the row set.
 	if (std::equal(first, last, dirty.scope_ids.begin(), dirty.scope_ids.end())) return;
 
@@ -1158,7 +1141,8 @@ SimpResult Simplifier::normalize(PBcounter& counter, unsigned stage) {
 		Candidate result;
 		if (!needs(counter, info, stage)) {
 			if (info.state == RowState::ATTACHED) skip(1);
-			result.row = effective(counter, info); // preserve a clean equality sibling
+			const auto view = effectiveRow(info, &counter.simp_rows_);
+			result.row = {view.content, view.active, false}; // preserve a clean equality sibling
 			return result;
 		}
 		result.row = current(counter, info);
@@ -1207,7 +1191,6 @@ SimpResult Simplifier::normalize(PBcounter& counter, unsigned stage) {
 	};
 
 	bool published = false;
-	std::unordered_set<EqualityGroupID> groups;
 	for (const RowInfo* info : counter.simp_dirty_.scope_rows) {
 		checkStop();
 		const RowInfo& row = *info;
@@ -1224,7 +1207,12 @@ SimpResult Simplifier::normalize(PBcounter& counter, unsigned stage) {
 					candidate.row.active, counter.decisionLevel()))
 				throw std::logic_error("normalization failed to publish a residual row");
 		} else {
-			if (!groups.insert(row.group).second) continue;
+			// Both sides use the same transaction. A missing lower side
+			// leaves the upper side responsible for this group.
+			if (row.side == RowSide::UPPER) {
+				const int mate = counter.cmpmgr.rowBind(row.version).equality_mate;
+				if (mate != clid_Undef && counter.simp_dirty_.rows[mate].in_scope) continue;
+			}
 			const EqGroup& group = findGroup(counter, row.group);
 			const RowInfo& lower = counter.rowInfo(group.lower);
 			const RowInfo& upper = counter.rowInfo(group.upper);
@@ -1713,24 +1701,13 @@ SimpResult Simplifier::rpr(PBcounter& counter) {
 	auto normalize = [&](const RowInfo& info, NormalizedRow& result) {
 		const CurrentRow row = current(counter, info);
 		if (!row.open) return false;
-		Int divisor = 0;
-		for (Int coefficient : row.content.coeffs) {
-			divisor = std::gcd(divisor, coefficient);
-			if (divisor == 1) break;
-		}
 		result.version = info.version;
 		result.group = info.group;
 		result.helper_safe = counter.simp_rows_.find(info.version) == nullptr;
 		result.terms.reserve(row.content.lits.size());
 		for (size_t i = 0; i < row.content.lits.size(); ++i)
-			result.terms.emplace_back(
-					row.content.lits[i], row.content.coeffs[i] / divisor);
-		std::sort(result.terms.begin(), result.terms.end(),
-				[](const auto& left, const auto& right) {
-					return std::abs(left.first) < std::abs(right.first);
-				});
-		result.degree = row.content.rhs / divisor +
-				(row.content.rhs % divisor == 0 ? 0 : 1);
+			result.terms.emplace_back(row.content.lits[i], row.content.coeffs[i]);
+		result.degree = normalizePrimitiveRow(result.terms, row.content.rhs);
 		// Orient the smallest variable positively. Complementing all literals
 		// turns g*L >= d into L' <= sum(a/g) - ceil(d/g).
 		result.upper = result.terms.front().first < 0;

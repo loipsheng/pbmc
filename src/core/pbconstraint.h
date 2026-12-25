@@ -9,6 +9,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <cstdint>
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <vector>
 #include <gmpxx.h>
 #include <sstream>
@@ -85,6 +86,25 @@ struct PBconstraint {
 	}
 };
 
+// Shared by RPR and the cache. An open Boolean >= row has positive
+// coefficients and degree. Sort by global variable before any local renaming.
+inline Int normalizePrimitiveRow(vector<std::pair<Int, Int>>& terms, Int gap) {
+	assert(!terms.empty() && gap > 0);
+	Int divisor = 0;
+	for (const auto& term : terms) {
+		divisor = std::gcd(divisor, term.second);
+		if (divisor == 1) break;
+	}
+	if (divisor > 1) {
+		for (auto& term : terms) term.second /= divisor;
+		gap = 1 + (gap - 1) / divisor;
+	}
+	std::sort(terms.begin(), terms.end(), [](const auto& a, const auto& b) {
+		return std::abs(a.first) < std::abs(b.first);
+	});
+	return gap;
+}
+
 using SourceRowID = uint64_t;
 using EqualityGroupID = uint64_t;
 using RowVersionID = uint64_t;
@@ -114,28 +134,17 @@ struct EqGroup {
 	uint64_t revision = 0;
 };
 
-inline bool validGroup(const EqGroup& group, const vector<RowInfo>& rows) {
+inline bool validGroupPair(const EqGroup& group, const RowInfo& low, const RowInfo& high) {
 	if (group.id == NO_EQUALITY_GROUP || group.source == 0 ||
-			group.lower == NO_ROW_VERSION || group.upper == NO_ROW_VERSION ||
-			group.lower == group.upper)
+			group.lower == NO_ROW_VERSION || group.upper == NO_ROW_VERSION || group.lower == group.upper ||
+			low.version != group.lower || high.version != group.upper)
+		return false;
+	if (low.source != group.source || high.source != group.source ||
+			low.group != group.id || high.group != group.id ||
+			low.side != RowSide::LOWER || high.side != RowSide::UPPER)
 		return false;
 
-	const RowInfo* lower = nullptr;
-	const RowInfo* upper = nullptr;
-	size_t group_rows = 0;
-	for (const RowInfo& row : rows) {
-		if (row.version == group.lower) lower = &row;
-		if (row.version == group.upper) upper = &row;
-		if (row.group == group.id) group_rows++;
-	}
-	if (lower == nullptr || upper == nullptr || group_rows != 2)
-		return false;
-	if (lower->source != group.source || upper->source != group.source ||
-			lower->group != group.id || upper->group != group.id ||
-			lower->side != RowSide::LOWER || upper->side != RowSide::UPPER)
-		return false;
-
-	for (const RowInfo* row : {lower, upper}) {
+	for (const RowInfo* row : {&low, &high}) {
 		if (row->state == RowState::ATTACHED) {
 			if (row->solver_id == NO_SOLVER_ID) return false;
 		} else if (row->state == RowState::ROOT_TRUE) {
@@ -144,7 +153,21 @@ inline bool validGroup(const EqGroup& group, const vector<RowInfo>& rows) {
 			return false;
 		}
 	}
-	return lower->state != RowState::ATTACHED ||
-			upper->state != RowState::ATTACHED ||
-			lower->solver_id != upper->solver_id;
+	return low.state != RowState::ATTACHED ||
+			high.state != RowState::ATTACHED ||
+			low.solver_id != high.solver_id;
+}
+
+// Standalone metadata validation also accepts sparse, unordered catalogs.
+inline bool validGroup(const EqGroup& group, const vector<RowInfo>& rows) {
+	const RowInfo* lower = nullptr;
+	const RowInfo* upper = nullptr;
+	size_t count = 0;
+	for (const auto& row : rows) {
+		if (row.group != group.id) continue;
+		if (row.version == group.lower) lower = &row;
+		if (row.version == group.upper) upper = &row;
+		++count;
+	}
+	return count == 2 && lower && upper && validGroupPair(group, *lower, *upper);
 }

@@ -1,6 +1,7 @@
 #ifndef PBMC_HEURISTIC_H
 #define PBMC_HEURISTIC_H
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 #include <vector>
 #include <gmpxx.h>
 #include "core/SolverTypes.h"
+#include "mtl/Vec.h"
 #include "core/pbconstraint.h"
 
 namespace GPMC {
@@ -38,6 +40,9 @@ struct HeuristicRow {
     // leave these empty and avoid coefficient conversion costs.
     std::vector<mpz_class> coefficients;
     mpz_class gap = 0;
+    // A positive sum from residualRow avoids a second coefficient pass.
+    // Zero requests exact GMP summation (standalone views or larger totals).
+    unsigned long available = 0;
 };
 
 // IDs are stable, zero-based PBMC variables, never local graph indices.
@@ -76,7 +81,6 @@ struct DynamicVCISStats {
     std::uint64_t selections = 0, recomputations = 0, hits = 0, skips = 0;
     double seconds = 0;
 };
-bool hasPoolCandidate(const HeuristicView& view, const HeuristicPathState& state);
 // TD/frequency/activity vectors align with view.variables. Only P modes persist ranking.
 HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<double>& td,
     const std::vector<double>& frequency, const std::vector<long double>& activity,
@@ -86,6 +90,7 @@ HeuristicChoice selectDynamicVCIS(const HeuristicView& view, const std::vector<d
 struct HeuristicStats {
     std::uint64_t selections = 0, fallbacks = 0, empty_cuts = 0;
     std::uint64_t budgets = 0, backend_failures = 0, patoh_calls = 0, zero_degrees = 0;
+    std::uint64_t partition_hits = 0;
     std::uint64_t weight_updates = 0, unmapped_conflicts = 0;
     std::uint64_t persistent_hits = 0, persistent_skips = 0, persistent_rebuilds = 0;
     std::uint64_t shp_builds = 0, shp_fallback_leaves = 0, shp_skips = 0;
@@ -94,14 +99,22 @@ struct HeuristicStats {
     double shp_build_seconds = 0;
 };
 
+class HeuristicIndex;
+
 class HeuristicEngine {
 public:
     void configure(BranchHeuristic kind, std::uint32_t seed);
-    void reset();
+    void reset(std::size_t variables = 0);
+    // Search-time ranking reads the solver's stable-ID arrays in place.
+    HeuristicChoice rankDynamicVCIS(const HeuristicView& view, const Glucose::vec<double>& td,
+        const Glucose::vec<double>& frequency, const std::vector<long double>& activity,
+        DynamicVCISMode mode, DynamicVCISStats& stats);
     BranchHeuristic kind() const { return kind_; }
     bool needsWeights() const;
-    bool needsResidualRows(const HeuristicView& scope, const HeuristicPathState& inherited) const;
+    HeuristicChoice selectFromOrder(const Glucose::Var* first, const Glucose::Var* last,
+        const HeuristicPathState& inherited, DynamicVCISStats* dynamic = nullptr);
     mpz_class weight(RowVersionID row) const;
+    void bumpRow(RowVersionID row);
     void bumpRows(const std::vector<RowVersionID>& rows);
     void initializeRootOrder(const HeuristicView& root);
     bool rootOrderInitialized() const { return root_order_initialized_; }
@@ -122,9 +135,21 @@ private:
     HeuristicStats stats_;
     bool root_order_initialized_ = false;
     std::vector<Glucose::Var> root_order_;
-    HeuristicChoice centrality(const HeuristicView& view, std::vector<Glucose::Var>* ties = nullptr);
-    HeuristicChoice partition(const HeuristicView& view, std::vector<Glucose::Var>* cuts = nullptr,
-                              std::vector<int>* row_parts = nullptr);
+    // Reused across components. Only the current view's entries are written.
+    std::vector<int> positions_;
+    // Unit-weight PaToH input in local variable and row order. Only DHP-P
+    // retains small partitions. Current eligibility and Wdeg never enter here.
+    struct Partition {
+        std::vector<int> offsets, pins, sides;
+    };
+    Partition small_graph_;
+    std::vector<std::array<Partition, 2>> partitions_;
+    const std::vector<int>* partitionSides(Partition& graph, int rows, bool reuse);
+    using Children = std::array<std::vector<Glucose::Var>, 2>;
+    HeuristicChoice centrality(const HeuristicView& view, const HeuristicIndex& index,
+                               std::vector<Glucose::Var>* ties);
+    HeuristicChoice partition(const HeuristicView& view, const HeuristicIndex& index,
+                              std::vector<Glucose::Var>* cuts, Children* children = nullptr);
 };
 
 // Testable independently of PaToH's randomized partition choice.

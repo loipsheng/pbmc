@@ -270,7 +270,6 @@ public:
 		auto& cache = cmpmgr.cache();
 		const auto father = cmpmgr.topComponent().id();
 		const auto child = cache.createEntryFor(scope, 1, cmpmgr, unassigned);
-		cache.entry(child).set_father(father);
 		cache.add_descendant(father, child);
 		cache.storeValueOf(child, mpz_class(4));
 		cache.entry(child).eraseComponentStackID();

@@ -92,7 +92,9 @@ protected:
 	SimpResult simplifyNode(rs::CeSuper& native_conflict);
 	rs::CeArb makeCe(const PBconstraint& row);
 	PBconstraint contentOf(const rs::CeArb& ce, SourceRowID source) const;
-	PBconstraint contentOf(const rs::Constr& constraint, SourceRowID source) const;
+	PBconstraint contentOf(const rs::Constr& constraint, SourceRowID source) const {
+		return snapshotConstraint(constraint, source);
+	}
 	bool addDir(const PBconstraint& row, EqualityGroupID group, RowSide side,
 			RowVersionID version, const rs::CeSuper& ce, RowInfo& result);
 	bool addEq(const PBconstraint& row);

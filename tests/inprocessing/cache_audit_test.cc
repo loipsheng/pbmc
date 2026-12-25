@@ -109,6 +109,17 @@ static bool codec() {
 		size_t at = 0;
 		if (encoding::readUnsigned(bytes, at, bytes.size()) != value) return false;
 	}
+	for (const uint64_t value : {uint64_t(0), uint64_t(1), uint64_t(255), uint64_t(256),
+			uint64_t(INT64_MAX), UINT64_MAX}) {
+		std::vector<uint8_t> bytes;
+		encoding::appendMagnitude(value, bytes);
+		size_t at = 0;
+		const auto length = encoding::readMagnitudeLength(bytes, at, bytes.size());
+		if (length + at != bytes.size()) return false;
+		uint64_t decoded = 0;
+		while (at < bytes.size()) decoded = (decoded << 8) | bytes[at++];
+		if (decoded != value) return false;
+	}
 	std::vector<uint8_t> deltas;
 	uint64_t previous = 0;
 	for (const auto value : {uint64_t(127), uint64_t(128), uint64_t(255), uint64_t(256)})
@@ -155,7 +166,6 @@ public:
 			Component distinct(3, 0);
 			scope(version++, distinct);
 			const auto id = cache.createEntryFor(distinct, 1, cmpmgr, assigns);
-			cache.entry(id).set_father(father ? father : root);
 			cache.add_descendant(father ? father : root, id);
 			cache.storeValueOf(id, mpz_class(8));
 			return id;
@@ -217,7 +227,6 @@ public:
 				simp_rows_.set(rows_[index], content, true, 0);
 			}
 			last = cache.createEntryFor(component, 1, cmpmgr, assigns);
-			cache.entry(last).set_father(component.id());
 			cache.add_descendant(component.id(), last);
 			cache.storeValueOf(last, mpz_class(17));
 		}
@@ -249,14 +258,12 @@ public:
 		free_scope.pushVar(0); free_scope.pushVar(1);
 		free_scope.closeVar(); free_scope.closeClID();
 		const auto parent = cache.createEntryFor(free_scope, 1, cmpmgr, assigns);
-		cache.entry(parent).set_father(root);
 		cache.add_descendant(root, parent);
 		cache.storeValueOf(parent, mpz_class(4));
 		const auto sequence = cache.insertionSequence();
 		const auto references = cache.templateReferences();
 		const auto mark = cache.traversalSequence();
 		const auto duplicate = cache.createEntryFor(component, 1, cmpmgr, assigns);
-		cache.entry(duplicate).set_father(parent);
 		cache.add_descendant(parent, duplicate);
 		const auto pending_bytes = cache.entry(duplicate).SizeInBytes();
 		cache.storeValueOf(duplicate, value);
@@ -271,6 +278,8 @@ public:
 		const auto mismatch = cache.createEntryFor(component, 1, cmpmgr, assigns);
 		try { cache.storeValueOf(mismatch, value + 1); return false; }
 		catch (const std::logic_error&) {}
+		if (cache.templateReferences() != references || !cache.entry(mismatch).hasPendingKey() ||
+				!cache.checkMemoryAccounting() || !cache.checkLinkConsistency()) return false;
 		cache.eraseEntry(mismatch);
 		const auto query = cache.createEntryFor(component, 1, cmpmgr, assigns);
 		component.set_id(query);
@@ -285,7 +294,6 @@ public:
 		child_scope.pushVar(2); child_scope.pushVar(3);
 		child_scope.closeVar(); child_scope.closeClID();
 		const auto child = cache.createEntryFor(child_scope, 1, cmpmgr, assigns);
-		cache.entry(child).set_father(duplicate);
 		cache.add_descendant(duplicate, child);
 		cache.storeValueOf(child, mpz_class(4));
 		cache.entry(duplicate).eraseComponentStackID();
@@ -409,6 +417,19 @@ public:
 		content.rhs = 7; // floor would incorrectly identify this with 15/2.
 		simp_rows_.set(rows_.front(), content, true, 0);
 		if (cmpmgr.referenceKey(cmpmgr.topComponent(), assigns) == scaled) return false;
+		// Even when several true coefficients together exceed Int, the row
+		// must disappear as soon as its positive gap is covered.
+		const Int limit = std::numeric_limits<Int>::max();
+		content.coeffs = {limit, limit - 1, limit - 2, limit - 3};
+		content.rhs = limit;
+		simp_rows_.set(rows_.front(), content, true, 0);
+		const auto wide = cmpmgr.pendingKey(cmpmgr.topComponent(), assigns);
+		if (wide.records.size() != 1) return false;
+		size_t offset = 0;
+		if (readGap(wide.records.front().lower.gap, offset) != limit) return false;
+		for (auto lit : content.lits) assigns[rs::toVar(lit) - 1] = lit > 0 ? l_True : l_False;
+		if (!cmpmgr.pendingKey(cmpmgr.topComponent(), assigns).records.empty()) return false;
+		syncAssign();
 		content.coeffs = {3000000001L,3000000000L,3000000000L,3000000000L};
 		content.rhs = 6000000001L;
 		simp_rows_.set(rows_.front(), content, true, 0);
@@ -441,7 +462,6 @@ public:
 		auto& cache = cmpmgr.cache();
 		const auto root = cmpmgr.topComponent().id();
 		const auto known_zero = cache.createEntryFor(unsat, 1, cmpmgr, assigns);
-		cache.entry(known_zero).set_father(root);
 		cache.add_descendant(root, known_zero);
 		cache.storeValueOf(known_zero, mpz_class(0));
 		// The x1/x2 OR is visited first and misses. A later zero hit must
@@ -463,7 +483,6 @@ static bool pollution() {
 	const auto root = cache.createEntryFor(component, 1, manager, assigns);
 	auto child = [&](CacheEntryID parent, unsigned pinned) {
 		const auto id = cache.createEntryFor(component, pinned, manager, assigns);
-		cache.entry(id).set_father(parent);
 		cache.add_descendant(parent, id);
 		return id;
 	};

@@ -134,10 +134,11 @@ public:
             syncAssign(); return cmpmgr.buildHeuristicView(assigns, true, true);
         };
         auto root = snapshot();
-        require(root.rows.size() == 1 && root.rows[0].gap == 10, "initial numeric gap");
+        require(root.rows.size() == 1 && root.rows[0].gap == 10 && root.rows[0].available == 18,
+                "initial numeric gap and coefficient sum");
         decide(1);
         auto residual = snapshot();
-        require(residual.rows[0].gap == 2 &&
+        require(residual.rows[0].gap == 2 && residual.rows[0].available == 10 &&
                 residual.rows[0].coefficients == std::vector<mpz_class>({4, 3, 3}),
                 "numeric gap subtracts real positive assignment once");
         require(std::fabs(computeDynamicPBScores(residual).tight_mean[0] - .2) < 1e-12,
@@ -147,6 +148,7 @@ public:
         backjumpTo(0);
         auto restored = snapshot();
         require(restored.rows[0].gap == root.rows[0].gap &&
+                restored.rows[0].available == root.rows[0].available &&
                 restored.rows[0].coefficients == root.rows[0].coefficients,
                 "numeric snapshot restored after rollback");
     }
@@ -276,15 +278,25 @@ public:
         activity[0] = 100000;
         activity[1] = 10; activity[2] = 20; activity[3] = 100;
         cmpmgr.topComponent().heuristic_inherited = {
-            std::make_shared<const std::vector<int>>(std::vector<int>{1, 0}), 0};
+            std::make_shared<const std::vector<int>>(std::vector<int>{99, 1, 0}), 0};
         const auto before = cmpmgr.heuristicEngine().stats().row_views;
         const int selected = cmpmgr.pickBranchVar(activity, exscore, assigns);
         const auto& engine = cmpmgr.heuristicEngine();
         require(engine.stats().row_views == before + reads_rows,
                 "row view is built only when scoring needs it");
         require(selected >= 0 && selected < 3, "eligible selection");
-        if (pool_hit) require(selected == 1, "reusable pool bypasses ranking");
-        else if (engine.kind() == BranchHeuristic::Legacy || engine.kind() == BranchHeuristic::DHP)
+        if (pool_hit) {
+            const auto& stats = engine.stats();
+            const auto& dynamic = cmpmgr.dynamicVCISStats();
+            require(selected == 1 && cmpmgr.topComponent().heuristic_child.next == 2 &&
+                    cmpmgr.topComponent().heuristic_inherited.next == 0,
+                    "pool hit advances only the child cursor");
+            require(stats.persistent_hits + dynamic.hits == 1 &&
+                    stats.persistent_skips + dynamic.skips == 1 &&
+                    stats.selections + dynamic.selections == 1 &&
+                    stats.persistent_rebuilds + dynamic.recomputations == 0,
+                    "pool lookup counts a skipped candidate and a hit once");
+        } else if (engine.kind() == BranchHeuristic::Legacy || engine.kind() == BranchHeuristic::DHP)
             require(selected == 2, "PB activity uses one-based RoundingSat IDs");
         else require(selected == 0, "pool-off follows its base heuristic");
         if (!pool_hit && engine.kind() != BranchHeuristic::SHP) {
@@ -385,10 +397,43 @@ static void persistentEngineChecks(HeuristicEngine& engine) {
         require(reranked.variable == other && reranked.child_state.pending &&
                 reranked.child_state.pending->back() == dhp.variable,
                 "DHP-P ranks the same PaToH cut by descending weighted degree");
-        const auto calls = engine.stats().patoh_calls;
+        require(engine.stats().patoh_calls == 1 && engine.stats().partition_hits == 1 &&
+                engine.stats().persistent_rebuilds == 2 && engine.stats().persistent_hits == 0,
+                "DHP-P reuses only the partition and reranks using current weights");
         auto next = engine.select(triangle, dhp.child_state);
-        require(next.variable != dhp.variable && engine.stats().patoh_calls == calls,
-                "DHP-P reuses cut without partitioning again");
+        require(next.variable != dhp.variable && engine.stats().patoh_calls == 1 &&
+                engine.stats().partition_hits == 1 && engine.stats().persistent_hits == 1,
+                "candidate hits bypass the partition table");
+
+        auto renamed = graph({10, 14, 18}, {{10, 14}, {14, 18}, {10, 18}});
+        renamed.eligible = {other + 10};
+        auto filtered = engine.select(renamed);
+        require(filtered.variable == other + 10 && !filtered.child_state.pending &&
+                engine.stats().partition_hits == 2, "map cached sides to current IDs and eligibility");
+        engine.setWorkLimit(1);
+        require(engine.select(renamed).status == HeuristicStatus::Budget &&
+                engine.stats().partition_hits == 2, "partition hits cannot bypass work limits");
+        engine.setWorkLimit(2000000);
+        std::swap(renamed.rows[0], renamed.rows[1]);
+        engine.select(renamed);
+        require(engine.stats().patoh_calls == 2, "same dimensions and degrees, different ordered pins");
+        renamed.rows.emplace_back();
+        engine.select(renamed);
+        require(engine.stats().patoh_calls == 3, "an extra empty row changes the partition input");
+
+        engine.configure(BranchHeuristic::DHP_P, 7);
+        engine.select(triangle);
+        require(engine.stats().patoh_calls == 1 && !engine.stats().partition_hits,
+                "changing seeds clears partition history");
+        engine.configure(BranchHeuristic::DHP_P, 0);
+        engine.select(triangle);
+        engine.select(triangle);
+        require(engine.stats().patoh_calls == 2 && !engine.stats().partition_hits,
+                "seed zero must call PaToH for every refresh");
+        bool rejected = false;
+        try { engine.configure(BranchHeuristic::DHP_P, INT32_MAX); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "reject the PaToH seed that can stall the backend");
     }
 }
 
@@ -412,6 +457,11 @@ static void staticEngineChecks(HeuristicEngine& engine) {
     require(rejected, "SHP cannot initialize lazily on a child component");
     engine.initializeRootOrder(root);
     auto order = engine.rootOrder();
+    HeuristicEngine indexed;
+    indexed.configure(BranchHeuristic::SHP, 7);
+    indexed.reset(26);
+    indexed.initializeRootOrder(root);
+    require(indexed.rootOrder() == order, "SHP workspace preserves the sparse-ID root order");
     auto sorted = order;
     std::sort(sorted.begin(), sorted.end());
     require(sorted == root.variables, "SHP root order is a complete permutation");
@@ -614,6 +664,14 @@ int main() {
         auto weighted = graph({0, 4, 8}, {{0, 4}, {4, 8}, {0}});
         weighted.rows.back().failure_weight = 1000;
         require(engine.select(weighted).variable == 4, "ignore unary weighted row");
+        engine.reset(16);
+        require(engine.select(weighted).variable == 4 &&
+                engine.select(graph({2, 6, 12}, {{2, 6}, {6, 12}})).variable == 6,
+                "reuse the same positions for disjoint components");
+        bool stale = false;
+        try { engine.select(graph({2, 6, 12}, {{4, 6}})); }
+        catch (const std::logic_error&) { stale = true; }
+        require(stale, "reject a previous component's variable at the same local index");
         engine.bumpRows({1, 1, 0});
         require(engine.weight(1) == 2 && engine.stats().weight_updates == 1,
                 "deduplicate conflict premises");

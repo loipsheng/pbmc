@@ -18,7 +18,6 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
-#include <unordered_set>
 
 using namespace Glucose;
 using namespace GPMC;
@@ -143,8 +142,7 @@ PBconstraint PBcounter::contentOf(
 	return result;
 }
 
-PBconstraint PBcounter::contentOf(
-		const rs::Constr& constraint, SourceRowID source) const {
+PBconstraint GPMC::snapshotConstraint(const rs::Constr& constraint, SourceRowID source) {
 	PBconstraint result;
 	result.constraintId = static_cast<Int>(source);
 	result.rhs = checkedPBInt(constraint.degree(), "recording attached PB degree");
@@ -293,10 +291,16 @@ rs::CRef PBcounter::solverRef(RowVersionID version) const {
 }
 
 void PBcounter::validateRows(bool component_bound) const {
-	unordered_set<RowVersionID> versions;
-	for (const RowInfo& row : rows_) {
-		if (row.version == NO_ROW_VERSION || !versions.insert(row.version).second)
-			throw std::logic_error("invalid or duplicate PB row version");
+	// Immutable, dense row and group IDs let us check membership once per
+	// row instead of searching the whole formula for each equality.
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		const auto& row = rows_[i];
+		if (row.version != i + 1) throw std::logic_error("misplaced PB row version");
+		if (row.group != NO_EQUALITY_GROUP) {
+			const auto& group = groups_.at(row.group - 1);
+			if (group.id != row.group || (group.lower != row.version && group.upper != row.version))
+				throw std::logic_error("unexpected equality group member");
+		}
 		const rs::CRef cr = solverRef(row.version);
 		if (row.state == RowState::ROOT_TRUE) {
 			if (cr != rs::CRef_Undef || row.solver_id != NO_SOLVER_ID)
@@ -311,18 +315,15 @@ void PBcounter::validateRows(bool component_bound) const {
 		}
 	}
 	for (const EqGroup& group : groups_) {
-		if (!validGroup(group, rows_))
+		const auto& lower = rowInfo(group.lower);
+		const auto& upper = rowInfo(group.upper);
+		if (!validGroupPair(group, lower, upper))
 			throw std::logic_error("invalid published equality group");
-		if (component_bound) {
-			const auto& lower = rowInfo(group.lower);
-			const auto& upper = rowInfo(group.upper);
-			if (lower.state == RowState::ATTACHED && upper.state == RowState::ATTACHED) {
-				const ComponentBind& lower_bind = cmpmgr.rowBind(lower.version);
-				const ComponentBind& upper_bind = cmpmgr.rowBind(upper.version);
-				if (lower_bind.clid == upper_bind.clid ||
-						lower_bind.cref == upper_bind.cref)
-					throw std::logic_error("equality directions share a component binding");
-			}
+		if (component_bound && lower.state == RowState::ATTACHED && upper.state == RowState::ATTACHED) {
+			const auto& low = cmpmgr.rowBind(lower.version);
+			const auto& high = cmpmgr.rowBind(upper.version);
+			if (low.equality_mate != high.clid || high.equality_mate != low.clid)
+				throw std::logic_error("inconsistent component equality pair");
 		}
 	}
 }
@@ -512,9 +513,8 @@ void PBcounter::count_main()
 			while (rs::stats.NCONFL >= rs::stats.NCLEANUP * nconfl_to_reduce) nconfl_to_reduce += rs::options.dbCleanInc.get();
 		}
 
-		// DECIDE A LITERAL FROM TOP COMPONENT
-		if (cmpmgr.heuristicEngine().kind() != BranchHeuristic::Legacy ||
-				config.dynamicVCIS != DynamicVCISMode::Off) syncAssign();
+		// Both routes to this decision already synchronized assigns: splitComponent
+		// uses the current trail, and cancelCurDL restores it before visiting a sibling.
 		Var dec_var = cmpmgr.pickBranchVar(activity, exscore, assigns);
 		decisions++;
 
@@ -921,9 +921,8 @@ void PBcounter::setExtraVarScore()
 
 	if(config.doTD) {
 		computeTDScore();
-		// Capture TD before adding the static coefficient component.
-		cmpmgr.setDynamicTDScore(exscore);
-		if(config.useVCIS) addCoeffVarScore();
+		// Dynamic VCIS reads the root TD scores directly from exscore.
+		if (config.useVCIS && config.dynamicVCIS == DynamicVCISMode::Off) addCoeffVarScore();
 	}
 }
 

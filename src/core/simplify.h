@@ -90,6 +90,14 @@ public:
 	void acknowledgeTouches() { touched_.clear(); }
 };
 
+// Borrowed until the next overlay update or undo. Persistent cache keys
+// own encoded bytes, never references into the simplification overlay.
+struct RowView {
+	const PBconstraint& content;
+	bool active;
+};
+RowView effectiveRow(const RowInfo& row, const SimpRows* overlays);
+
 struct SimpStats {
 	std::uint64_t calls = 0;
 	std::uint64_t changed = 0;
@@ -294,8 +302,6 @@ private:
 	static void syncDirty(PBcounter& counter);
 	static bool needs(PBcounter& counter, const RowInfo& row, unsigned stage);
 	static void done(PBcounter& counter, const RowInfo& row, unsigned stage);
-	static CurrentRow effective(
-			PBcounter& counter, const RowInfo& row, bool overlay = true);
 	static CurrentRow current(
 			PBcounter& counter, const RowInfo& row, bool overlay = true);
 	static const EqGroup& findGroup(

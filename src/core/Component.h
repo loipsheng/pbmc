@@ -14,6 +14,9 @@ Use of this source code is governed by an MIT-style license that can be found in
 
 #include <gmpxx.h>
 #include <vector>
+#include <deque>
+#include <memory>
+#include <variant>
 #include <unordered_map>
 #include <utility>
 #include <stdexcept>
@@ -33,12 +36,13 @@ class ComponentCache;
 typedef int ClID;
 #define clid_Undef (-1)
 
+// The counter freezes its row catalog before component initialization.
+// These references survive solver GC. No solver allocator offsets are retained.
+PBconstraint snapshotConstraint(const rs::Constr& constraint, SourceRowID source);
+
 struct ComponentBind {
-	RowVersionID version = NO_ROW_VERSION;
-	ClID clid = clid_Undef;
-	rs::CRef cref = rs::CRef_Undef;
-	EqualityGroupID group = NO_EQUALITY_GROUP;
-	RowSide side = RowSide::SINGLE;
+	const RowInfo* row;
+	ClID clid;
 	ClID equality_mate = clid_Undef;
 };
 
@@ -70,7 +74,6 @@ struct ResidualRecordKey {
 struct PendingComponentKey {
 	vector<uint8_t> variables;
 	vector<ResidualRecordKey> records;
-	bool empty() const { return variables.empty() && records.empty(); }
 
 	uint64_t sizeInBytes() const {
 		uint64_t bytes = variables.capacity();
@@ -266,12 +269,16 @@ public:
 	}
 
 	// Access
-	int nVars() {
+	int nVars() const {
 		return nvars_;
 	}
-	int nlongCls() {
+	int nlongCls() const {
 		return ncls_;
 	}
+	const Var* varsBegin() const { return &data_[0]; }
+	const Var* varsEnd() const { return varsBegin() + nvars_; }
+	const ClID* rowsBegin() const { return &data_[nvars_ + 1]; }
+	const ClID* rowsEnd() const { return rowsBegin() + ncls_; }
 	int& operator [](int i) {
 		assert(data_[nvars_] == var_Undef);
 		return data_[i];
@@ -308,12 +315,12 @@ class CachedComponent {
 	CacheEntryID next_sibling_ = 0;
 	CacheEntryID previous_sibling_ = 0;
 	CacheEntryID bucket_older_ = 0, bucket_newer_ = 0;
-	// Shared by the pending-record list and the published insertion list.
+	// Only published entries participate in insertion order.
 	CacheEntryID older_ = 0, newer_ = 0;
-	PendingComponentKey pending_key_;
-	CompactComponentKey compact_key_;
-	bool cache_eligible_ = true;
-	bool value_finalized_ = false;
+	// A pending snapshot is replaced in place by either an owned compact
+	// key or a duplicate marker. Traversal-only nodes start with monostate.
+	struct Duplicate {};
+	variant<monostate, PendingComponentKey, CompactComponentKey, Duplicate> key_;
 	// Zero means traversal-only/pending; age starts when a value is published.
 	uint64_t stored_sequence_ = 0;
 	uint64_t birth_sequence_ = 0;
@@ -324,8 +331,7 @@ public:
 	CachedComponent& operator=(const CachedComponent&) = delete;
 	const mpz_class& model_count() const { return model_count_; }
 	void set_model_count(const mpz_class& count) { model_count_ = count; }
-	bool cacheEligible() const { return cache_eligible_; }
-	void setCacheEligible(bool eligible) { cache_eligible_ = eligible; }
+	bool cacheEligible() const { return hasPendingKey() || hasCompactKey(); }
 	uint64_t storedSequence() const { return stored_sequence_; }
 	void setStoredSequence(uint64_t sequence) { stored_sequence_ = sequence; }
 	uint64_t birthSequence() const { return birth_sequence_; }
@@ -343,20 +349,14 @@ public:
 	void setComponentStackID(unsigned id) {
 		component_stack_id_ = id;
 	}
-	unsigned component_stack_id() {
-		return component_stack_id_;
+
+	uint64_t SizeInBytes() const {
+		uint64_t bytes = sizeof(CachedComponent) + valueBytes(model_count_);
+		if (hasPendingKey()) bytes += pendingKey().sizeInBytes();
+		if (hasCompactKey()) bytes += compactKey().bytes.capacity();
+		return bytes;
 	}
 
-	unsigned long SizeInBytes() const {
-		return sizeof(CachedComponent)
-				+ pending_key_.sizeInBytes()
-				+ compact_key_.bytes.capacity()
-				+ valueBytes(this->model_count_);
-	}
-
-	void set_father(CacheEntryID f) {
-		father_ = f;
-	}
 	void set_next_sibling(CacheEntryID sb) {
 		next_sibling_ = sb;
 	}
@@ -374,26 +374,11 @@ public:
 		return first_descendant_;
 	}
 
-	void setPendingKey(PendingComponentKey key) {
-		if (key.empty() || !pending_key_.empty() || hasCompactKey())
-			throw logic_error("residual cache entry key is not a fresh snapshot");
-		pending_key_ = std::move(key);
-	}
-	const PendingComponentKey& pendingKey() const { return pending_key_; }
-	bool hasPendingKey() const { return !pending_key_.empty(); }
-	void clearPendingKey() {
-		if (!hasPendingKey() || !hasCompactKey())
-			throw logic_error("invalid residual cache snapshot transition");
-		pending_key_ = PendingComponentKey();
-	}
-	void setCompactKey(CompactComponentKey key) {
-		if (!hasPendingKey() || hasCompactKey() || key.bytes.empty())
-			throw logic_error("residual cache snapshot was already finalized");
-		compact_key_ = std::move(key);
-	}
-	const CompactComponentKey& compactKey() const { return compact_key_; }
-	bool hasCompactKey() const { return !compact_key_.bytes.empty(); }
-	// Diagnostic view; ownership is encoded in compact_key_, not duplicated.
+	const PendingComponentKey& pendingKey() const { return get<PendingComponentKey>(key_); }
+	bool hasPendingKey() const { return holds_alternative<PendingComponentKey>(key_); }
+	const CompactComponentKey& compactKey() const { return get<CompactComponentKey>(key_); }
+	bool hasCompactKey() const { return holds_alternative<CompactComponentKey>(key_); }
+	// Diagnostic view of the ownership references encoded in the compact key.
 	vector<RowTemplateID> templateRefs() const;
 
 private:
@@ -404,27 +389,20 @@ private:
 
 
 class ComponentCache {
-	vector<CachedComponent *> entry_base_;
+	vector<unique_ptr<CachedComponent>> entry_base_;
 	vector<CacheEntryID> free_entry_base_slots_;
 
-	// the actual hash table
-	// by means of which the cache is accessed
 	vector<CacheEntryID> table_; // newest entry in each intrusive bucket
 	CacheEntryID oldest_ = 0, newest_ = 0;
-	CacheEntryID pending_oldest_ = 0, pending_newest_ = 0;
 	uint64_t stored_entries_ = 0;
 	uint64_t entry_limit_evictions_ = 0, entry_limit_cleanups_ = 0;
 	uint64_t bucket_grows_ = 0;
 	uint64_t duplicate_inserts_ = 0;
 
-	//	  SolverConfiguration &config_;
-	//	  DataAndStatistics &statistics_;
-
-	unsigned long num_occupied_buckets_ = 0;
 	uint64_t my_time_ = 0;
 	uint64_t max_cells_ = defaultCacheMaxCells;
 	uint64_t admission_skips_ = 0;
-	uint64_t max_age_inserts_ = 51200;
+	uint64_t max_age_inserts_ = defaultCacheMaxAgeInserts;
 	uint64_t insertion_sequence_ = 0;
 	uint64_t lazy_evictions_ = 0;
 	RowTemplatePool templates_;
@@ -433,18 +411,18 @@ public:
 	ComponentCache() = default;
 	ComponentCache(const ComponentCache&) = delete;
 	ComponentCache& operator=(const ComponentCache&) = delete;
-	void init(uint64_t max_cells = defaultCacheMaxCells, uint64_t max_age_inserts = 51200);
+	void init(uint64_t max_cells = defaultCacheMaxCells, uint64_t max_age_inserts = defaultCacheMaxAgeInserts);
 	bool enabled() const { return max_cells_ != 0; }
 
 	void add_descendant(CacheEntryID compid, CacheEntryID descendantid) {
 		assert(descendantid != entry(compid).first_descendant());
 		auto& child = entry(descendantid);
+		child.father_ = compid;
 		child.previous_sibling_ = 0;
 		child.set_next_sibling(entry(compid).first_descendant());
 		if (child.next_sibling()) entry(child.next_sibling()).previous_sibling_ = descendantid;
 		entry(compid).set_first_descendant(descendantid);
 	}
-	~ComponentCache();
 
 	CachedComponent &entry(CacheEntryID id) {
 		assert(entry_base_.size() > id);
@@ -454,26 +432,19 @@ public:
 
 	bool hasEntry(CacheEntryID id) {
 		assert(entry_base_.size() > id);
-		return entry_base_[id];
+		return entry_base_[id] != nullptr;
 	}
 
-	// creates a CCacheEntry in the entry base
-	// which contains a frozen residual snapshot of comp
-	// returns the id of the entry created
-	// stores in the entry the position of
-	// comp which is a part of the component stack
+	// Every component gets a traversal node. Only admitted ones freeze a key.
 	CacheEntryID createEntryFor(Component &comp, unsigned stack_id, ComponentManager & manager, const vec<lbool>& assigns);
 
-	// unchecked erase of an entry from entry_base_
+	// The caller detaches the entry from its search tree before erasing it.
 	void eraseEntry(CacheEntryID id, bool reclaim_templates = true);
 	// A finished search frame without a resident value needs no cache node.
 	void releaseCompletedEntry(CacheEntryID id);
 
-	// store the number in model_count as the model count of CacheEntryID id
 	void storeValueOf(CacheEntryID id, const mpz_class &model_count);
 
-	// check if the cache contains the modelcount of comp
-	// if so, return true and out_model_count contains that model count
 	bool requestValueOf(Component &comp, mpz_class &out_model_count);
 
 	void deleteallentries();
@@ -492,7 +463,7 @@ public:
 		printf("c o Cache bucket grows    = %" PRIu64 "\n", bucket_grows_);
 		printf("c o Cache lookup          = %"PRIu64"\n", num_cache_look_ups_);
 		printf("c o Cache hit             = %"PRIu64"\n", num_cache_hits_);
-		printf("c o Cache insert          = %"PRIu64"\n", num_cache_inserts_);
+		printf("c o Cache insert          = %"PRIu64"\n", insertion_sequence_);
 		printf("c o Cache insert dedup    = %"PRIu64"\n", duplicate_inserts_);
 		printf("c o Template request      = %"PRIu64"\n", templates_.requests());
 		printf("c o Template reuse        = %"PRIu64"\n", templates_.reuses());
@@ -508,7 +479,7 @@ public:
 		printf("Peak number of cache entries: %" PRIu64 "\n", peak_live_entries_);
 	}
 	uint64_t templateReferences() const { return templates_.references(); }
-	uint64_t memoryUsageBytes() const { return cache_bytes_memory_usage_; }
+	uint64_t memoryUsageBytes() const;
 	uint64_t insertionSequence() const { return insertion_sequence_; }
 	uint64_t traversalSequence() const { return my_time_; }
 	uint64_t lazyEvictions() const { return lazy_evictions_; }
@@ -523,39 +494,26 @@ public:
 	uint64_t cleanLimitEntries() const { return cleanLimitForAge(max_age_inserts_); }
 	size_t bucketCount() const { return table_.size(); }
 	bool checkLinkConsistency() const;
-	// Diagnostic only; normal cache operations maintain the total incrementally.
-	bool checkMemoryAccounting() {
-		const uint64_t incremental = cache_bytes_memory_usage_;
-		return recompute_bytes_memory_usage() == incremental && templates_.checkMemoryAccounting();
-	}
+	bool checkMemoryAccounting() const;
 
 private:
 	uint64_t num_cache_hits_ = 0;
 	uint64_t num_cache_look_ups_ = 0;
-	uint64_t num_cache_inserts_ = 0;
-	// Live records include pending snapshots; exclude the dummy and cache-disabled
-	// traversal records. Preserve the high-water mark across cache eviction.
-	uint64_t live_entries_ = 0;
 	uint64_t peak_live_entries_ = 0;
-	uint64_t cache_bytes_memory_usage_ = 0;
+	uint64_t entry_bytes_ = 0;
 
-	// compute the size in bytes of the component cache from scratch
-	// the value is stored in bytes_memory_usage_
-	uint64_t recompute_bytes_memory_usage();
 	bool compactKey(const PendingComponentKey& pending, bool acquire,
 			CompactComponentKey& compact);
-	void releaseTemplates(CachedComponent& component);
-	void discardDuplicatePayload(CacheEntryID id);
-	void reclaimTemplates(bool all);
+	void releaseTemplates(const CompactComponentKey& key);
 	bool staleEntry(CacheEntryID id) const;
 	void cleanStaleSuffix(CacheEntryID first);
 	void unlinkOrder(CacheEntryID id);
-	void appendOrder(CacheEntryID id, bool published);
+	void appendOrder(CacheEntryID id);
+	void linkBucket(CacheEntryID id);
 	void maybeGrowBuckets();
 	void maybeCleanByEntryLimit(CacheEntryID protected_id);
 	uint64_t evictOldestToCount(uint64_t desired, CacheEntryID protected_id = 0);
 	void detachFromFather(CacheEntryID id);
-	void clearStorage();
 
 	// removes the entry id from the hash table
 	// but not from the entry base
@@ -568,13 +526,10 @@ private:
 	// delete entries, keeping the descendants tree consistent
 	inline void removeFromDescendantsTree(CacheEntryID id);
 
-	unsigned int clip(long unsigned int ofs) {
+	unsigned int clip(uint64_t ofs) const {
 		return ofs % table_.size();
 	}
 
-	bool isBucketAt(unsigned int ofs) {
-		return table_[ofs] != 0;
-	}
 };
 
 class ComponentManager {
@@ -591,8 +546,6 @@ class ComponentManager {
 
 	vec<double> var_frequency_;
 
-	// double cur_max_frequency_;
-
 	uint64_t components;
 	uint64_t num_try_split;
 	uint64_t decompose_count_ = 0;
@@ -604,31 +557,30 @@ class ComponentManager {
 
 	ConfigComponentManager config;
 	HeuristicEngine heuristic_;
-	vector<double> dynamic_td_;
 	DynamicVCISStats dynamic_stats_;
 	unordered_map<uint64_t, RowVersionID> heuristic_solver_rows_;
 
-	// for pb
-	rs::ConstraintAllocator pbca_;
-	rs::ConstrExpPools cepools_;
-	vector<rs::CRef> constraints_;
-	unordered_map<RowVersionID, ClID> row_binds_;
+	// One-based RowVersionID -> local ClID, shared with simplification.
+	vector<ClID> row_binds_;
 	vector<ComponentBind> clid_binds_;
+	// Inferred units may have no RowInfo in the counter's catalog.
+	deque<RowInfo> extra_rows_;
 	const SimpRows* simp_rows_ = nullptr;
-	HeuristicView buildHeuristicScope(const vec<lbool>& assigns, bool root);
-	void fillHeuristicRows(HeuristicView& view, const vec<lbool>& assigns, bool numeric);
+
+	struct ResidualRow {
+		vector<pair<Int, Int>> terms;
+		Int gap;
+		rs::BigVal available;
+	};
+	bool residualRow(ClID id, const vec<lbool>& assigns, ResidualRow& row) const;
+	static vector<Var> activeVariables(const Component& component, const vec<lbool>& assigns);
 	bool usesHeuristicPath() const {
 		return isPersistentHeuristic(heuristic_.kind()) || heuristic_.kind() == BranchHeuristic::SHP ||
 				dynamicVCISPersistent(config.dynamicVCIS);
 	}
-	// end for pb
 
 public:
-	ComponentManager() :
-		components(0), num_try_split(0) {
-			// added from roundingsat
-			pbca_.capacity(1024 * 1024);  // 4MB
-	}
+	ComponentManager() : components(0), num_try_split(0) {}
 
 	~ComponentManager()
 	{
@@ -646,13 +598,14 @@ public:
 		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed);
 	}
 
+	// rows and simp_rows must outlive the search. rows is immutable after addRows().
 	void init(int nvars, const vector<rs::CRef>& sconstraints,
 			const rs::ConstraintAllocator& sca, const vector<RowInfo>& rows,
 			const SimpRows* simp_rows = nullptr);
 	bool hasRowBind(RowVersionID version) const;
 	const ComponentBind& rowBind(RowVersionID version) const;
 	RowVersionID rowVersion(ClID clid) const {
-		return clid_binds_.at(static_cast<size_t>(clid)).version;
+		return clid_binds_.at(static_cast<size_t>(clid)).row->version;
 	}
 	size_t rowCount() const { return clid_binds_.size(); }
 	// Zero-based variable; frozen PB row incidence, terminated by clid_Undef.
@@ -663,11 +616,10 @@ public:
 		return &occ_pool_[occlists_[variable]];
 	}
 	bool validRowBind(RowVersionID version, uint64_t solver_id) const;
-	// Canonical by default. Unsorted records are only a transient snapshot for
-	// the cache, whose compactKey() supplies the final canonical record order.
+	// Diagnostic encoding used by the reference-key tests.
 	ReferenceKey referenceKey(Component& component, const vec<lbool>& assigns,
 			bool sort_records = true) const;
-	// Default production path builds the frozen structured snapshot directly.
+	// Production builds the structured snapshot directly.
 	PendingComponentKey pendingKey(Component& component, const vec<lbool>& assigns) const;
 
 	// -1: a zero cache hit proved the branch UNSAT; otherwise unresolved count.
@@ -684,11 +636,6 @@ public:
 	void bumpHeuristicRows(const vector<RowVersionID>& rows) { heuristic_.bumpRows(rows); }
 	const HeuristicEngine& heuristicEngine() const { return heuristic_; }
 	const DynamicVCISStats& dynamicVCISStats() const { return dynamic_stats_; }
-	void setDynamicTDScore(const vec<double>& score) {
-		if (config.dynamicVCIS == DynamicVCISMode::Off) return;
-		dynamic_td_.clear();
-		for (int i = 0; i < score.size(); ++i) dynamic_td_.push_back(score[i]);
-	}
 
 	// Decision Stack
 	Decision& topDecision() {
@@ -722,7 +669,6 @@ public:
 	}
 
 	void cacheModelCountOf(unsigned stack_comp_id, const mpz_class &value) {
-		//if (config_.perform_component_caching && (config_.perform_component_caching_in_sat || !isNotCounting()))
 		cache_.storeValueOf(stack_comp_id, value);
 	}
 	void removeCachePollutions();
@@ -758,6 +704,8 @@ public:
 			printf("c o Heuristic selections  = %" PRIu64 " (fallback %" PRIu64 ")\n", hs.selections, hs.fallbacks);
 			printf("c o Heuristic failures    = empty-cut %" PRIu64 ", zero-degree %" PRIu64 ", budget %" PRIu64 ", backend %" PRIu64 "\n", hs.empty_cuts, hs.zero_degrees, hs.budgets, hs.backend_failures);
 			printf("c o Heuristic PaToH calls = %" PRIu64 "\n", hs.patoh_calls);
+			if (config.heuristic == BranchHeuristic::DHP_P)
+				printf("c o DHP-P partition hits  = %" PRIu64 "\n", hs.partition_hits);
 			printf("c o Heuristic weights     = updates %" PRIu64 ", unmapped %" PRIu64 "\n", hs.weight_updates, hs.unmapped_conflicts);
 			printf("c o Heuristic P queue     = hits %" PRIu64 ", skips %" PRIu64 ", rebuilds %" PRIu64 "\n", hs.persistent_hits, hs.persistent_skips, hs.persistent_rebuilds);
 			printf("c o Heuristic SHP         = builds %" PRIu64 ", fallback-leaves %" PRIu64 ", skips %" PRIu64 ", time %.6f s\n", hs.shp_builds, hs.shp_fallback_leaves, hs.shp_skips, hs.shp_build_seconds);
@@ -799,8 +747,6 @@ protected:
 
 	void searchComponent(Var seed_var, const vec<lbool>& assigns,
 			int& nvar_in_comp, int& ncls_in_comp);
-	bool effectiveRow(ClID clid,
-			vector<pair<rs::Lit, rs::BigCoef>>& terms, rs::BigVal& degree) const;
 };
 
 

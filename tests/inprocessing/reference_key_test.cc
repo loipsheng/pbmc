@@ -133,14 +133,12 @@ public:
 			mpz_mul_2exp(value.get_mpz_t(), value.get_mpz_t(), 1024);
 			for (unsigned i = 0; i < 300; ++i) {
 				const auto id = cache.createEntryFor(component, i + 1, cmpmgr, assigns);
-				cache.entry(id).set_father(root);
 				cache.add_descendant(root, id);
 				cache.storeValueOf(id, value);
 				if (!accounted()) return false;
 				cache.entry(id).eraseComponentStackID();
 			}
 			const auto active = cache.createEntryFor(component, 7, cmpmgr, assigns);
-			cache.entry(active).set_father(root);
 			cache.add_descendant(root, active);
 			cache.storeValueOf(active, value);
 			if (cache.storedEntries() != 1) return false;
@@ -156,7 +154,6 @@ public:
 		mpz_mul_2exp(large.get_mpz_t(), large.get_mpz_t(), 65536);
 		const auto before = cache.memoryUsageBytes();
 		const auto large_entry = cache.createEntryFor(component, 1, cmpmgr, assigns);
-		cache.entry(large_entry).set_father(root);
 		cache.add_descendant(root, large_entry);
 		cache.storeValueOf(large_entry, large);
 		if (cache.memoryUsageBytes() < before + 8192 || !accounted()) return false;
@@ -187,7 +184,6 @@ public:
 			content.rhs = std::min<long>(content.coeffs.front(), 1 + offset % 31);
 			setSingle(0, content, true);
 			const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
-			cache.entry(id).set_father(root);
 			cache.add_descendant(root, id);
 			cache.storeValueOf(id, mpz_class(31));
 			return Candidate{id, content};
@@ -238,7 +234,6 @@ public:
 		if (insert_cleanup) {
 			setSingle(0, older.row, true);
 			const auto id = cache.createEntryFor(component, 1, cmpmgr, assigns);
-			cache.entry(id).set_father(root);
 			cache.add_descendant(root, id);
 			cache.storeValueOf(id, mpz_class(31));
 			if (cache.insertionSequence() != sequence + 1 ||

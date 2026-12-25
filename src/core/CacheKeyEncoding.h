@@ -48,6 +48,15 @@ inline uint64_t readUnsigned(const std::vector<uint8_t>& input,
 
 // A nonnegative magnitude is a ULEB128 byte count followed by big-endian
 // bytes. Zero has length zero. For a gap the magnitude represents s - 1.
+inline void appendMagnitude(uint64_t value, std::vector<uint8_t>& output) {
+	// The input catalog and overlays store positive Int coefficients/degrees.
+	// Their magnitude length fits in a single ULEB128 byte.
+	uint8_t length = 0;
+	for (auto rest = value; rest; rest >>= 8) ++length;
+	output.push_back(length);
+	while (length) output.push_back(static_cast<uint8_t>(value >> (8 * --length)));
+}
+
 inline size_t readMagnitudeLength(const std::vector<uint8_t>& input,
 		size_t& position, size_t end) {
 	const auto length = readUnsigned(input, position, end);

@@ -1,0 +1,34 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/graph/random-gnm-graph-87.mtx.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Primal graph: nodes 32, edges 496
+c o skip td
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Statistics]
+c o conflicts             = 0           (count 0, sat 0)
+c o decisions             = 1214840     (count 1214840, sat 0)
+c o Components            = 1214841
+c o Split                 = 1214768
+c o Cache lookup          = 1702355
+c o Cache hit             = 1101816
+c o Cache reduce          = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 4041965091
+c s log10-estimate 9.60659255835011
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 6.31 s
+c o Real time   = 6.43 s

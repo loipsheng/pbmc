@@ -1,0 +1,34 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/auction/auction-bench-829-66-4-0.62.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Primal graph: nodes 66, edges 1389
+c o skip td
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Statistics]
+c o conflicts             = 4788        (count 4788, sat 0)
+c o decisions             = 16016428    (count 16016428, sat 0)
+c o Components            = 16016429
+c o Split                 = 16016428
+c o Cache lookup          = 31707954
+c o Cache hit             = 16567849
+c o Cache reduce          = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 3721279437701000788
+c s log10-estimate 18.5706922832156
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 93.88 s
+c o Real time   = 95.51 s

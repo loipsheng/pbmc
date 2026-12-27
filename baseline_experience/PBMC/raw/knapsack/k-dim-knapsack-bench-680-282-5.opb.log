@@ -1,0 +1,34 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/knapsack/k-dim-knapsack-bench-680-282-5.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Primal graph: nodes 282, edges 39621
+c o skip td
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Statistics]
+c o conflicts             = 0           (count 0, sat 0)
+c o decisions             = 1247932     (count 1247932, sat 0)
+c o Components            = 1247933
+c o Split                 = 1247932
+c o Cache lookup          = 1969143
+c o Cache hit             = 1247299
+c o Cache reduce          = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 3598362356135173115606986965894636560549076952
+c s log10-estimate 45.5561048947922
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 16.56 s
+c o Real time   = 16.75 s

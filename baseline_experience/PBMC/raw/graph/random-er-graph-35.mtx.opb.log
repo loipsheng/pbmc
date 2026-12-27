@@ -1,0 +1,40 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/graph/random-er-graph-35.mtx.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Primal graph: nodes 101, edges 780
+c o FlowCutter is running...
+c o min degree heuristic
+c o td: #bags 62, tw 40, elapsed 0.000212 s
+c o min shortcut heuristic
+c o run with 0.0/0.1/0.2 min balance and node_min_expansion in endless loop with varying seed
+c o centroid bag size 40  #npvars 40
+c o ignore td
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Statistics]
+c o conflicts             = 180871      (count 180871, sat 0)
+c o decisions             = 180945      (count 180945, sat 0)
+c o Components            = 180946
+c o Split                 = 180945
+c o Cache lookup          = 177594
+c o Cache hit             = 73
+c o Cache reduce          = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 3840
+c s log10-estimate 3.58433122436753
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.77 s
+c o Real time   = 0.77 s

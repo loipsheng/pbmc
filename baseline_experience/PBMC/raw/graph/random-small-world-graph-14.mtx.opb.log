@@ -1,0 +1,5 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/graph/random-small-world-graph-14.mtx.opb ...
+Inferred UNSAT when simplifying: PB_baseline/PB_benchmarks/opb/graph/random-small-world-graph-14.mtx.opb

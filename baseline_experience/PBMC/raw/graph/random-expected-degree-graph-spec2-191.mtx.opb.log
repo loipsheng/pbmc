@@ -1,0 +1,34 @@
+c o WARNING: for repeatability, setting FPU to use double precision
+c o PBMC-0.0
+c o Mode: Model Counting
+c o Reading from the file PB_baseline/PB_benchmarks/opb/graph/random-expected-degree-graph-spec2-191.mtx.opb ...
+c o Reading and preprocessing finished.
+c o Elapsed time 0.00 s
+c o
+c o Preparing extra variable scores ...
+c o Primal graph: nodes 25, edges 300
+c o skip td
+c o Elapsed time 0.00 s
+c o
+c o Counting starts ...
+c o [Statistics]
+c o conflicts             = 21          (count 21, sat 0)
+c o decisions             = 54264       (count 54264, sat 0)
+c o Components            = 54265
+c o Split                 = 54262
+c o Cache lookup          = 57325
+c o Cache hit             = 53909
+c o Cache reduce          = 0
+c o SAT calls             = 0           (SAT 0, UNSAT 0)
+c o SAT starts            = 0
+c o
+c o [Result]
+s SATISFIABLE
+c s type mc
+c s exact arb int 6236483
+c s log10-estimate 6.79493974284004
+c o 
+c o PBMC Counting finished.
+c o
+c o CPU time    = 0.17 s
+c o Real time   = 0.18 s

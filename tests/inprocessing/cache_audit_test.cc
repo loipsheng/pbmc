@@ -506,7 +506,7 @@ int main() {
 	if (!codec()) return 1;
 	if (!pollution()) return 2;
 	if (ComponentCache::cleanLimitForAge(0) != 0 ||
-			ComponentCache::cleanLimitForAge(51200) != 1024000 ||
+			ComponentCache::cleanLimitForAge(defaultCacheMaxAgeInserts) != 2048000 ||
 			ComponentCache::cleanLimitForAge(UINT64_MAX) != UINT64_MAX) return 8;
 	for (bool growth : {false, true}) {
 		Configuration management_config;

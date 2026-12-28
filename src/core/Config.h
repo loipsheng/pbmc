@@ -47,7 +47,7 @@ struct ConfigCounter {
 };
 
 inline constexpr int defaultCacheMaxCells = 512;
-inline constexpr int defaultCacheMaxAgeInserts = 51200;
+inline constexpr int defaultCacheMaxAgeInserts = 102400;
 
 struct ConfigComponentManager {
 	DynamicVCISMode dynamicVCIS = DynamicVCISMode::Off;

@@ -67,7 +67,7 @@ make JOBS=4
 | `-heuristic=NAME` | 选择分支启发式，标准构建默认 `dhp-p` |
 | `-ablation=IDS` | 关闭指定简化技术，例如 `-ablation=2:6:10` |
 | `-cache-max-cells=N` | 残余变量数 × 内部约束行数 ≤ N 时准入缓存，默认 512，0 关闭缓存 |
-| `-cache-max-age-inserts=N` | 缓存插入年龄上限，默认 51200，0 关闭年龄和数量淘汰 |
+| `-cache-max-age-inserts=N` | 缓存插入年龄上限，默认 102400，对应全局清理阈值 2048000 条。0 关闭年龄和数量淘汰 |
 
 其他可用的输入参数如下。布尔选项可用 `-no-` 前缀关闭，例如 `-no-bj`。
 

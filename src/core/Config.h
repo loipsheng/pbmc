@@ -33,7 +33,10 @@ struct ConfigCounter {
 	double bj_threshold;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
-	bool adaptiveSC() const { return !disabled(SimpRule::SC) && !disabled(SimpRule::SCLP); }
+	bool needsRootK() const {
+		return !disabled(SimpRule::SBLP) || !disabled(SimpRule::RIRLP) ||
+				(!disabled(SimpRule::SC) && !disabled(SimpRule::SCLP));
+	}
 	std::string td_outfile;
 	bool doTD;
 	// VCIS is an addition to the original TD heuristic, never a standalone mode.

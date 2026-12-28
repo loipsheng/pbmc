@@ -85,7 +85,7 @@ void RootK::print(const RootStats& root) const {
 	const mpq_class jreg = shrink * jpool;
 	printf("c o [Root K diagnostics]\n");
 	printf("c o Root K state           = complete\n");
-	printf("c o Root K policy          = SC/SC-LP\n");
+	printf("c o Root K policy          = SC/SC-LP + SB-LP/RIR-LP\n");
 	printf("c o Root K formula         = pooled-shrink\n");
 	printf("c o Root K n0              = %"PRIu64"\n", root.active_vars);
 	printf("c o Root K m0              = %"PRIu64"\n", root.rows);
@@ -990,7 +990,7 @@ struct Simplifier::MipSystem {
 };
 
 SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
-	if (counter.config.disabled(SimpRule::SBLP)) return {};
+	if (counter.config.disabled(SimpRule::SBLP) || !aboveRootK(counter)) return {};
 
 	counter.simp_stats.sblp_calls++;
 	SimpClock clock(counter.simp_stats.sblp_seconds);
@@ -2072,7 +2072,7 @@ SimpResult Simplifier::rup(PBcounter& counter) {
 }
 
 SimpResult Simplifier::rirlp(PBcounter& counter) {
-	if (counter.config.disabled(SimpRule::RIRLP)) return {};
+	if (counter.config.disabled(SimpRule::RIRLP) || !aboveRootK(counter)) return {};
 
 	counter.simp_stats.rirlp_calls++;
 	SimpClock clock(counter.simp_stats.rirlp_seconds);
@@ -2198,28 +2198,31 @@ SimpResult Simplifier::rirlp(PBcounter& counter) {
 	return {changed ? SimpStatus::ROW_REMOVED : SimpStatus::UNCHANGED};
 }
 
+bool Simplifier::aboveRootK(PBcounter& counter) {
+	if (counter.root_k.state != RootK::State::COMPLETE)
+		throw std::logic_error("adaptive simplification requires a completed root K");
+	const auto threshold = counter.root_k.k;
+	const Component& component = counter.cmpmgr.topComponent();
+	const auto size = static_cast<std::uint64_t>(component.nVars());
+	const auto assigned = counter.trail.size();
+	// A component contains at most all globally free variables, and at
+	// most 'assigned' of its variables can already be fixed.
+	if (size <= threshold || counter.nVars() <= threshold + assigned) return false;
+	if (size - threshold > assigned) return true;
+
+	std::uint64_t unfixed = 0;
+	for (int i = 0; i < component.nVars(); ++i)
+		if (counter.Pos[component[i] + 1] == rs::INF && ++unfixed > threshold)
+			return true;
+	return false;
+}
+
 SimpResult Simplifier::strengthenCoefficients(PBcounter& counter) {
 	const bool use_sc = !counter.config.disabled(SimpRule::SC);
 	const bool use_lp = !counter.config.disabled(SimpRule::SCLP);
 	if (!use_sc) return use_lp ? sclp(counter) : SimpResult{};
 	if (!use_lp) return sc(counter);
-
-	if (counter.root_k.state != RootK::State::COMPLETE)
-		throw std::logic_error("adaptive SC requires a completed root K");
-	const auto threshold = counter.root_k.k;
-	Component& component = counter.cmpmgr.topComponent();
-	const auto size = static_cast<std::uint64_t>(component.nVars());
-	const auto assigned = counter.trail.size();
-	// A component contains at most all globally free variables, and at
-	// most 'assigned' of its variables can already be fixed.
-	if (size <= threshold || counter.nVars() <= threshold + assigned) return sc(counter);
-	if (size - threshold > assigned) return sclp(counter);
-
-	std::uint64_t unfixed = 0;
-	for (int i = 0; i < component.nVars(); ++i)
-		if (counter.Pos[component[i] + 1] == rs::INF && ++unfixed > threshold)
-			return sclp(counter);
-	return sc(counter);
+	return aboveRootK(counter) ? sclp(counter) : sc(counter);
 }
 
 SimpResult Simplifier::run(PBcounter& counter, rs::CeSuper& native_conflict) {

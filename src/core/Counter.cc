@@ -58,9 +58,9 @@ PBcounter::PBcounter(Configuration& options)
 void PBcounter::load(std::istream& in)
 {
 	root_k = {};
-	const bool adaptive = config.adaptiveSC();
-	pbins.load(in, adaptive || detailedOutput());
-	if (adaptive)
+	const bool needs_k = config.needsRootK();
+	pbins.load(in, needs_k || detailedOutput());
+	if (needs_k)
 		root_k.compute(pbins.root);
 
 	progress = LOADED;

@@ -111,24 +111,30 @@ def main() -> int:
     args = parser.parse_args()
     solver = args.solver.resolve()
     cases = Path(__file__).with_name("cases")
-    for rule, ablation, fixture in (
-        ("SB-LP", "1:3:4:5:6:7:8:9:10", "rpr_opposite_root.opb"),
-        ("RIR-LP", _RIRLP, "rpr_opposite_root.opb"),
-        ("RIR-LP", _RIRLP, "rpr_opposite_guarded.opb"),
-    ):
-        instance = cases / fixture
-        expected = count_models(instance)
-        for cache in (0, 20):
-            result = run(solver, instance, cache, ablation, "wdeg")
-            if count(result, rule) != expected or stat(result.stdout, f"{rule} conflicts", rule) != 1:
-                raise AssertionError(f"{rule}/{fixture}: expected one exact LP conflict and count {expected}")
-            if stat(result.stdout, "conflicts", rule) != 1 or "Heuristic weights     = updates 2, unmapped 0" not in result.stdout:
-                raise AssertionError(f"{rule}/{fixture}: LP conflict or weights not dispatched")
-            if (stat(result.stdout, "Select_variable count", rule) == 0) != (expected == 0):
-                raise AssertionError(f"{rule}/{fixture}: conflict occurred at the wrong search scope")
-
     with tempfile.TemporaryDirectory(prefix="pbmc-gate5-lp3-") as directory:
         root = Path(directory)
+        root_conflict = cases / "rpr_opposite_root.opb"
+        guarded = root / "guarded_above_k.opb"
+        rows = (cases / "rpr_opposite_guarded.opb").read_text().splitlines()[1:]
+        # A duplicate preserves the model set and lowers K from 5 to 4, so the
+        # guarded child with five unassigned variables still exercises RIR-LP.
+        guarded.write_text("* #variable= 7 #constraint= 4\n" + "\n".join([*rows, rows[0]]) + "\n")
+        for rule, ablation, instance in (
+            ("SB-LP", "1:3:4:5:6:7:8:9:10", root_conflict),
+            ("RIR-LP", _RIRLP, root_conflict),
+            ("RIR-LP", _RIRLP, guarded),
+        ):
+            expected = count_models(instance)
+            for cache in (0, 20):
+                result = run(solver, instance, cache, ablation, "wdeg")
+                label = f"{rule}/{instance.name}"
+                if count(result, label) != expected or stat(result.stdout, f"{rule} conflicts", label) != 1:
+                    raise AssertionError(f"{label}: expected one exact LP conflict and count {expected}")
+                if stat(result.stdout, "conflicts", label) != 1 or "Heuristic weights     = updates 2, unmapped 0" not in result.stdout:
+                    raise AssertionError(f"{label}: LP conflict or weights not dispatched")
+                if (stat(result.stdout, "Select_variable count", label) == 0) != (expected == 0):
+                    raise AssertionError(f"{label}: conflict occurred at the wrong search scope")
+
         formulas = {
             "redundant.opb": redundant_formula((False, False, False, False)),
             "negative.opb": redundant_formula((True, False, True, False)),

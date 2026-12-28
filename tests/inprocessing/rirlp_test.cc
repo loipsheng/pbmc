@@ -52,6 +52,8 @@ public:
 	bool prepare(const std::string& formula, bool preprocess = true) {
 		std::istringstream input(formula);
 		load(input);
+		// Exercise the LP rule even on small fixtures. The CLI routing test checks K.
+		root_k.k = 0;
 		pbins.prepareRows();
 		if (preprocess) pbins.preprocessRows();
 		if (pbins.inferredUnsat) return false;

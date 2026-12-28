@@ -317,6 +317,7 @@ private:
 	static SimpResult probeVariables(PBcounter& counter);
 	static SimpResult optimizeVariableBounds(PBcounter& counter);
 	static SimpResult normalize(PBcounter& counter, unsigned stage);
+	static bool aboveRootK(PBcounter& counter);
 	static SimpResult strengthenCoefficients(PBcounter& counter);
 	static SimpResult sc(PBcounter& counter);
 	static SimpResult sclp(PBcounter& counter);

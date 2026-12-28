@@ -39,7 +39,7 @@ def expected(path):
     score = shrink * pooled
     raw = n * (1 - score)
     k = (2 * raw.numerator + raw.denominator) // (2 * raw.denominator)
-    return {"Root K state": "complete", "Root K policy": "SC/SC-LP",
+    return {"Root K state": "complete", "Root K policy": "SC/SC-LP + SB-LP/RIR-LP",
             "Root K formula": "pooled-shrink", "Root K n0": str(n),
             "Root K m0": str(len(rows)), "Root K s0": str(sum(map(len, supports))),
             "Root K W": str(intersection), "Root K D": str(union),
@@ -67,7 +67,7 @@ def check(solver, path, large=False):
         stats = dict(re.findall(r"^c o (Root K.*?)\s+=\s+(.*?)\s*$", result.stdout, re.MULTILINE))
         if not uses_k:
             if stats:
-                raise AssertionError(f"{label}: computed K without both coefficient rules")
+                raise AssertionError(f"{label}: computed K without any adaptive rule")
             continue
         for name, value in features.items():
             if stats.get(name) != value:
@@ -102,15 +102,22 @@ def check_routing(solver, path):
                         "".join(f"{row} ;\n" for row in rows))
         models = count_models(path)
         profiles = [
-            ("1:2:3:4:7:8:9:10", expected_calls, True),
-            ("1:2:3:4:6:7:8:9:10", (True, False), False),
-            ("1:2:3:4:5:7:8:9:10", (False, True), False),
-            (OFF, (False, False), False),
+            ("1:2:3:4:7:8:9:10", expected_calls, (False, False), True),
+            ("1:2:3:4:6:7:8:9:10", (True, False), (False, False), False),
+            ("1:2:3:4:5:7:8:9:10", (False, True), (False, False), False),
+            (OFF, (False, False), (False, False), False),
         ]
-        if name == "at":
-            # Keep both other MIP rules enabled when N == K.
-            profiles.append(("1:3:4:7:8:9", expected_calls, True))
-        for ablation, calls, uses_k in profiles:
+        if name in ("below", "at", "above"):
+            allow_lp = name == "above"
+            profiles.extend((
+                ("1:3:4:7:8:9", expected_calls, (allow_lp, allow_lp), True),
+                ("1:2:3:4:7:8:9", expected_calls, (False, allow_lp), True),
+                ("1:3:4:7:8:9:10", expected_calls, (allow_lp, False), True),
+                ("1:3:4:6:7:8:9", (True, False), (allow_lp, allow_lp), True),
+                ("1:3:4:5:7:8:9", (False, True), (allow_lp, allow_lp), True),
+                ("1:3:4:5:6:7:8:9", (False, False), (allow_lp, allow_lp), True),
+            ))
+        for ablation, calls, lp_calls, uses_k in profiles:
             label = f"{name}/ablation={ablation}"
             result = subprocess.run(
                 [str(solver), "-heuristic=legacy", "-vs=0", "-cache-max-cells=0",
@@ -127,11 +134,33 @@ def check_routing(solver, path):
                 if stat(result.stdout, "Root K value", label) != k:
                     raise AssertionError(f"{label}: expected K={k}")
             elif "c o [Root K diagnostics]" in result.stdout:
-                raise AssertionError(f"{label}: computed root K without both rules")
-            if ablation == "1:3:4:7:8:9":
-                for rule in ("SB-LP", "RIR-LP"):
-                    if stat(result.stdout, rule + " calls", label) == 0:
-                        raise AssertionError(f"{label}: K incorrectly skipped {rule}")
+                raise AssertionError(f"{label}: computed root K without any adaptive rule")
+            actual_lp = tuple(stat(result.stdout, rule + " calls", label) > 0
+                              for rule in ("SB-LP", "RIR-LP"))
+            if actual_lp != lp_calls:
+                raise AssertionError(f"{label}: SB-LP/RIR-LP called={actual_lp}, expected {lp_calls}")
+
+
+def check_gate_after_bicp(solver, path):
+    # At the root n_t=3 and K=2. BICP fixes x1 and leaves x2 + x3 >= 1.
+    path.write_text("* #variable= 3 #constraint= 4\n"
+                    "+1 x1 +1 x3 >= 1 ;\n+1 x1 +1 x2 >= 1 ;\n"
+                    "+1 x1 +1 ~x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n")
+    models = count_models(path)
+    for ablation, rule, sb_calls in (("3:4:5:6:7:8:9", "BICP", 0),
+                                     ("1:3:4:5:6:7:8:9", "SB-LP", 1)):
+        label = f"gate after BICP/ablation={ablation}"
+        result = subprocess.run(
+            [str(solver), "-heuristic=legacy", "-vs=0", "-cache-max-cells=0",
+             f"-ablation={ablation}", str(path)], text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, check=False, timeout=30,
+        )
+        if count(result, label) != models or stat(result.stdout, "Root K value", label) != 2:
+            raise AssertionError(f"{label}: unexpected count or root threshold")
+        if stat(result.stdout, rule + " implied", label) != 1:
+            raise AssertionError(f"{label}: {rule} should fix x1")
+        if stat(result.stdout, "SB-LP calls", label) != sb_calls:
+            raise AssertionError(f"{label}: did not use the variable count after BICP")
 
 
 def main():
@@ -170,7 +199,8 @@ def main():
         path.write_text("* #variable= 2 #constraint= 700\n" + "+1 x1 +1 x2 >= 1 ;\n" * 700)
         check(solver, path, large=True)
         check_routing(solver, path)
-    print("Independent pooled root K, exact-MC oracles, and coefficient routing passed")
+        check_gate_after_bicp(solver, path)
+    print("Independent pooled root K, exact-MC oracles, and adaptive routing passed")
     return 0
 
 

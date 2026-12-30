@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/pbconstraint.h"
@@ -30,10 +31,28 @@ enum class SimpStatus : std::uint8_t {
 	CONFLICT, // component-local infeasibility under the real trail, not a probe
 };
 
+enum class ConflictKind : std::uint8_t {
+	None, BrsRow, BrsOpposite, BicpOpposite, RprBounds,
+	SbModel, ScHelpers, RirHelpers, RirUpper
+};
+
 struct SimpResult {
 	SimpStatus status = SimpStatus::UNCHANGED;
 	std::vector<RowVersionID> conflict_rows; // real-node conflict premises only
 	bool solved = false; // no open row; the counter still accounts for free variables
+	ConflictKind conflict = ConflictKind::None;
+	std::uint64_t visit = 0; // set only at the real simplifyNode boundary
+	rs::Lit pivot = 0; // first conclusion, contradicted by the second
+	// A failed assumption, or the positive variable probed in both polarities.
+	rs::Lit first_probe = 0, second_probe = 0;
+	std::vector<rs::Lit> probe_decisions{}; // empty selects the real decision prefix
+	bool mipConflict() const {
+		return conflict == ConflictKind::SbModel || conflict == ConflictKind::ScHelpers ||
+				conflict == ConflictKind::RirHelpers || conflict == ConflictKind::RirUpper;
+	}
+	static SimpResult failure(ConflictKind kind, std::vector<RowVersionID> rows = {}) {
+		return {SimpStatus::CONFLICT, std::move(rows), false, kind};
+	}
 };
 
 struct SimpRow {
@@ -103,8 +122,12 @@ struct SimpStats {
 	std::uint64_t changed = 0;
 	std::uint64_t conflicts = 0;
 	std::uint64_t nodes = 0;
+	std::uint64_t learned = 0, learned_literals = 0, learned_jumps = 0;
+	std::uint64_t learned_pruned = 0, learned_attached = 0, local_conflicts = 0, peak_scope_proofs = 0;
+	std::uint64_t mip_learned = 0, mip_local = 0;
 	std::uint64_t norm_wakes = 0;
 	std::uint64_t norm_occurrences = 0;
+	std::uint64_t reason_terms = 0, reason_shortened = 0, reason_removed = 0;
 	std::uint64_t brs_calls = 0;
 	std::uint64_t brs_implied = 0, brs_conflicts = 0;
 	std::uint64_t brs_rows = 0;
@@ -128,11 +151,12 @@ struct SimpStats {
 	std::uint64_t bicp_unsat = 0;
 	std::uint64_t bicp_implied = 0;
 	std::uint64_t bicp_work = 0;
+	std::uint64_t bicp_reused = 0, bicp_shortened = 0, bicp_removed = 0;
 	std::uint64_t sblp_calls = 0;
 	std::uint64_t sblp_rows = 0;
 	std::uint64_t sblp_variables = 0;
 	std::uint64_t sblp_targets = 0;
-	std::uint64_t sblp_mip_calls = 0;
+	std::uint64_t sblp_mip_calls = 0, sblp_sum_fixed = 0;
 	std::uint64_t sblp_candidates = 0;
 	std::uint64_t sblp_numeric_rejected = 0;
 	std::uint64_t sblp_unknown = 0;
@@ -199,7 +223,6 @@ struct SimpStats {
 	std::uint64_t sc_coefficients = 0;
 	std::uint64_t sc_revalidations = 0;
 	std::uint64_t sc_changed_rows = 0;
-	std::uint64_t sc_conflicts = 0;
 	std::uint64_t sc_commits = 0;
 	std::uint64_t sc_work = 0;
 	std::uint64_t rpr_calls = 0;
@@ -241,14 +264,22 @@ class Component;
 
 struct SimpNode {
 	const Component* component = nullptr;
-	std::vector<int> decisions;
+	std::vector<rs::Lit> decisions;
 
-	void clear() { component = nullptr; decisions.clear(); }
-	bool begin(const Component* current, const std::vector<int>& prefix) {
-		if (component == current && decisions == prefix) return false;
+	void clear() { component = nullptr; }
+	bool begin(const Component* current, const std::vector<rs::Lit>& trail,
+			const std::vector<int>& limits) {
+		bool changed = component != current || decisions.size() != limits.size();
 		component = current;
-		decisions = prefix;
-		return true;
+		decisions.resize(limits.size());
+		for (size_t i = 0; i < limits.size(); ++i) {
+			const auto literal = trail[limits[i]];
+			if (decisions[i] != literal) {
+				decisions[i] = literal;
+				changed = true;
+			}
+		}
+		return changed;
 	}
 };
 
@@ -285,7 +316,9 @@ struct SimpSC {
 class PBcounter;
 
 class Simplifier {
+	friend class PBcounter;
 	struct MipSystem;
+	struct ProbeBatch;
 	struct CurrentRow {
 		PBconstraint content;
 		bool active = false;
@@ -308,7 +341,10 @@ private:
 			PBcounter& counter, EqualityGroupID group);
 	static void deactivate(PBcounter& counter, const RowInfo& row, bool both_sides = false);
 	static void rewrite(PBcounter& counter, const RowInfo& row, PBconstraint changed);
-	static SimpResult imply(PBcounter& counter, int literal);
+	static bool canShorten(const PBcounter& counter);
+	static bool prepareGuard(const PBcounter& counter, int depth, std::vector<rs::Lit>& decisions);
+	static SimpResult imply(PBcounter& counter, rs::Lit literal,
+			const std::vector<rs::Lit>& guard = {});
 	static SimpResult brs(PBcounter& counter);
 	static SimpResult finishAssignments(PBcounter& counter, rs::CeSuper& native_conflict,
 			SimpResult result);

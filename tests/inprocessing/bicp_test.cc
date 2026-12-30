@@ -19,8 +19,7 @@ public:
 		std::istringstream input(formula);
 		load(input);
 		pbins.prepareRows();
-		pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();
@@ -82,12 +81,24 @@ public:
 
 	bool equalityDirections() {
 		if (groups_.size() != 1 || rows_.size() < 2) return false;
+		// Undo leaves a nonempty historical reason for an unassigned variable.
+		// Repeated speculative writes must preserve it, even across GC.
+		decide(1);
+		if (runPropagationWithoutLearnt(true) || Reason[2] == rs::CRef_Undef) return false;
+		backjumpTo(0);
+		garbage_collect();
+		if (Pos[2] != rs::INF || Reason[2] == rs::CRef_Undef) return false;
 		const std::vector<rs::Lit> trail_before = trail;
 		const std::vector<rs::CRef> reasons_before = Reason;
 		const std::vector<rs::Lit> phase_before = phase;
+		const auto* original = Reason.data();
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
+		const auto* scratch = bicp_reasons_.data();
 		if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return trail == trail_before && Reason == reasons_before &&
+		return original == Reason.data() && scratch == bicp_reasons_.data() && scratch != original &&
+				std::all_of(bicp_reasons_.begin(), bicp_reasons_.end(),
+						[](rs::CRef ref) { return ref == rs::CRef_Undef; }) &&
+				trail == trail_before && Reason == reasons_before &&
 				phase == phase_before && simp_stats.bicp_probes > 0 &&
 				validGroup(groups_.front(), rows_);
 	}

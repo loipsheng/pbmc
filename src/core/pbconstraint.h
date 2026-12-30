@@ -32,7 +32,7 @@ struct PBconstraint {
 	// defining a get opb string representation method
 	// std::string getOpbString();
 
-	std::string getOpbString() {
+	std::string getOpbString() const {
 		assert(lits.size() == coeffs.size());
 		std::stringstream ss;
 		Int cur_lit, cur_coeff;

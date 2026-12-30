@@ -132,6 +132,9 @@ target_link_libraries(pbmc PUBLIC roundingsat flowcutter gmpxx gmp ${PBMC_GLPK_L
 add_executable(PBCSim src/core/Main.cc)
 target_link_libraries(PBCSim pbmc $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
 
+add_executable(PBSim pbsim/main.cc pbsim/pbsim.cc)
+target_link_libraries(PBSim pbmc $<$<BOOL:${PBMC_STATIC_BUILD}>:-static>)
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(PBCSim-stats src/core/Main.cc)
@@ -284,6 +287,9 @@ if(BUILD_TESTING)
 
   find_package(PythonInterp 3 QUIET)
   if(PYTHONINTERP_FOUND)
+    add_test(NAME external_preprocessor
+      COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_preprocessor.py
+        $<TARGET_FILE:PBSim> $<TARGET_FILE:PBCSim> $<TARGET_FILE:PBCSim-stats>)
     set(PBCSIM_DEFAULT_HEURISTIC vcis)
     set(PBMC_HEURISTIC_TEST_ARGS)
     if(PBMC_USE_PATOH)

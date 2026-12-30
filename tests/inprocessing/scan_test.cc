@@ -13,8 +13,7 @@ public:
 		std::istringstream input(formula);
 		load(input);
 		pbins.prepareRows();
-		pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();
@@ -86,10 +85,12 @@ std::string star(int rows) {
 int main() {
 	GPMC::Component first(0, 0), second(0, 0);
 	GPMC::SimpNode node;
-	if (!node.begin(&first, {1}) || node.begin(&first, {1}) ||
-			!node.begin(&second, {1}) || !node.begin(&second, {-1})) return 1;
+	// Compare the exact decision prefix, ignoring intervening implications.
+	if (!node.begin(&first, {1, 2, -3}, {0, 2}) || node.begin(&first, {1, -3}, {0, 1}) ||
+			!node.begin(&second, {1, -3}, {0, 1}) || !node.begin(&second, {-1, -3}, {0, 1}))
+		return 1;
 	node.clear();
-	if (!node.begin(&second, {-1})) return 2;
+	if (!node.begin(&second, {-1, -3}, {0, 1})) return 2;
 	for (auto rule : {GPMC::SimpRule::SC, GPMC::SimpRule::RSR}) {
 		GPMC::Configuration options;
 		options.cm.cacheMaxCells = 0;

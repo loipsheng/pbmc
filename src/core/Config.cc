@@ -19,6 +19,7 @@ static IntOption opt_vs(omain, "vs", "Score selection rule: 1 compares extra sco
 static StringOption opt_heuristic(omain, "heuristic", "Branch heuristic: legacy, td, vcis, dyvcis, dyvcis-tight, dyvcis-p, dyvcis-tight-p, wdeg, wdeg-p, bc, bc-p, dhp, dhp-p, shp", patohAvailable() ? "dhp-p" : "vcis");
 static IntOption opt_heuristic_seed(omain, "heuristic-seed", "PaToH seed for dhp, dhp-p, shp (0..2147483646, 0 disables partition reuse)", 1, IntRange(0, INT32_MAX));
 static BoolOption		opt_bj			(omain, "bj", "Backjumping", true);
+static BoolOption opt_simp_learn(omain, "simp-learn", "Learn from independently explained simplification conflicts", true);
 static DoubleOption	opt_bj_thd		(omain, "bjthd", "Backjumping threshold", 0.5, DoubleRange(0, false, 1, false));
 static StringOption opt_ablation (omain, "ablation", "Disabled IDs separated by ':' (1=BICP, 2=SB-LP, 3=CS+GCD, 4=Cardinality, 5=SC, 6=SC-LP, 7=RPR, 8=RSR, 9=RUP, 10=RIR-LP)", "");
 static IntOption opt_cache_max_cells(omain, "cache-max-cells", "Cache admission: maximum component N*M (0=cache off)", defaultCacheMaxCells, IntRange(0, INT32_MAX));
@@ -72,6 +73,7 @@ static std::unordered_set<SimpRule> parseAblation(const char* value) {
 
 Configuration::Configuration() {
 	cntr.backjump = opt_bj;
+	cntr.simplify_learning = opt_simp_learn;
 	cntr.bj_threshold = opt_bj_thd;
 	cntr.ablation = parseAblation(opt_ablation);
 	cntr.td_outfile = opt_tdout;

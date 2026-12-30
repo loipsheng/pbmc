@@ -21,8 +21,7 @@ public:
 		// Exercise the LP rule even on small fixtures. The CLI routing test checks K.
 		root_k.k = 0;
 		pbins.prepareRows();
-		pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();
@@ -48,6 +47,20 @@ public:
 				rs::isTrue(Level, 1) && rs::isTrue(Level, -4) &&
 				simp_stats.sblp_calls == 1 && simp_stats.sblp_targets == 6 &&
 				simp_stats.sblp_implied == 2;
+	}
+
+	bool summedBounds(int n) {
+		std::ostringstream input;
+		input << "* #variable= " << n + 1 << " #constraint= 2\n";
+		for (auto sign : {"", "~"}) {
+			for (int i = 1; i <= n; ++i) input << "+1 " << (i % 2 ? "x" : "~x") << i << ' ';
+			input << "+1 " << sign << 'x' << n + 1 << " >= " << n << " ;\n";
+		}
+		if (!prepare(input.str()) || !simplifyNode().solved) return false;
+		for (int i = 1; i <= n; ++i)
+			if (!rs::isTrue(Level, i % 2 ? i : -i)) return false;
+		return Pos[n + 1] == rs::INF && !numeric_reasons_ && simp_stats.sblp_implied == n &&
+				simp_stats.sblp_sum_fixed == n - 1 && simp_stats.sblp_mip_calls == 3;
 	}
 
 	bool guardedReasonRollback() {
@@ -89,6 +102,7 @@ public:
 		if (feasible) return result.status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sblp_conflicts == 0 && simp_stats.sblp_implied == 0;
 		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict == GPMC::ConflictKind::SbModel &&
 				result.conflict_rows.size() == 2 && simp_stats.sblp_conflicts == 1 &&
 				simp_stats.sblp_implied == 0 && simp_rows_.size() == 0;
 	}
@@ -180,23 +194,25 @@ constexpr const char* kLargeExact =
 		"+1 x5 >= 1 ;\n";
 
 constexpr const char* kInexact =
-		"* #variable= 3 #constraint= 1\n"
+		"* #variable= 3 #constraint= 2\n"
 		"+9007199254740993 x1 +9007199254740992 x2 +1 x3 "
-		">= 9007199254740993 ;\n";
+		">= 9007199254740993 ;\n"
+		"+1 x1 +1 x2 +1 x3 >= 1 ;\n";
 
 constexpr const char* kNoProof =
-		"* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n";
+		"* #variable= 2 #constraint= 2\n"
+		"+1 x1 +1 x2 >= 1 ;\n"
+		"+1 ~x1 +1 ~x2 >= 1 ;\n";
 constexpr const char* kNoProofLarge =
 		"* #variable= 5 #constraint= 2\n+1 x1 +1 x2 >= 1 ;\n"
 		"+1000000000001 x3 +1000000000000 x4 +3 x5 >= 1000000000001 ;\n";
 
 std::string scanFormula() {
-	std::ostringstream formula;
-	formula << "* #variable= 17 #constraint= 1\n";
+	std::ostringstream row;
 	for (int variable = 1; variable <= 17; ++variable)
-		formula << "+1 x" << variable << ' ';
-	formula << ">= 1 ;\n";
-	return formula.str();
+		row << "+1 x" << variable << ' ';
+	row << ">= 1 ;\n";
+	return "* #variable= 17 #constraint= 2\n" + row.str() + row.str();
 }
 
 static int memoryRegression() {
@@ -249,6 +265,13 @@ static int memoryRegression() {
 
 int main(int argc, char** argv) {
 	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
+	for (bool learning : {true, false}) for (int n : {2, 32}) {
+		auto options = config();
+		options.cntr.simplify_learning = learning;
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.summedBounds(n)) return 31;
+	}
 	{
 		auto options = config();
 		SblpCounter counter(options);
@@ -297,8 +320,7 @@ int main(int argc, char** argv) {
 		GPMC::Configuration options = config();
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare("* #variable= 2 #constraint= 1\n"
-				"+1 x1 +1 x2 >= 1 ;\n") || !counter.equivalentOverlay())
+		if (!counter.prepare(kNoProof) || !counter.equivalentOverlay())
 			return 4;
 	}
 	{
@@ -337,8 +359,7 @@ int main(int argc, char** argv) {
 		auto options = config();
 		SblpCounter counter(options);
 		counter.init();
-		if (!counter.prepare(numeric ? kInexact :
-				"* #variable= 2 #constraint= 1\n+1 x1 +1 x2 >= 1 ;\n") ||
+		if (!counter.prepare(numeric ? kInexact : kNoProof) ||
 				!(numeric ? counter.rejectsInexactDouble() : counter.equivalentOverlay()))
 			return 10;
 	}

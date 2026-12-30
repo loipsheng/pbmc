@@ -1,0 +1,10 @@
+case,profile,round,seconds,count,simplification learned,simplification jumps,simplification pruned,BICP proof probes,BICP shortened proofs,BICP decisions removed,Select_variable count,MIP conflict learned,MIP conflict local,proof peak slots,proof budget skips,BICP probes,BICP conflicts
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,on,1,4.0394,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,off,1,4.0793,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,previous,1,4.157,194583,0,0,0,,,,15689,,,,,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,off,2,4.016,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,previous,2,4.1289,194583,0,0,0,,,,15689,,,,,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,on,2,4.0078,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,previous,3,4.1492,194583,0,0,0,,,,15689,,,,,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,on,3,4.0547,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060
+benchmarks/opb/knapsack/k-dim-knapsack-bench-708-49-10.opb,off,3,4.066,194583,0,0,0,0,0,0,15689,0,0,0,0,820235,62060

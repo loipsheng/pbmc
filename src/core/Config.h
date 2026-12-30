@@ -30,10 +30,13 @@ enum class SimpRule : std::uint8_t {
 struct ConfigCounter {
 	double coef_tdscore = heuristicScoreScale;
 	bool backjump;
+	bool simplify_learning = true;
+	bool adaptive_k = true;
 	double bj_threshold;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
 	bool needsRootK() const {
+		if (!adaptive_k) return false;
 		return !disabled(SimpRule::SBLP) || !disabled(SimpRule::RIRLP) ||
 				(!disabled(SimpRule::SC) && !disabled(SimpRule::SCLP));
 	}

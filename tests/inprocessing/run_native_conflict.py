@@ -38,6 +38,11 @@ def check(solver, path, *extra):
         actual = count(result, label)
         if actual != expected:
             raise AssertionError(f"{label}: count={actual}, oracle={expected}\n{path.read_text()}")
+        if path.stem == "backjump_without_lit" and options == (*native, "-no-bj"):
+            if stat(result.stdout, "backjumps", label) != 0:
+                raise AssertionError("nonchronological jump despite -no-bj")
+            if not stat(result.stdout, "chronological attached", label):
+                raise AssertionError("no learned constraint attached under -no-bj")
         if path.stem == "rpr_opposite_root" and options == native:
             if stat(result.stdout, "analysis fallbacks", label) == 0:
                 raise AssertionError("root UNSAT did not exercise failed-analysis fallback")

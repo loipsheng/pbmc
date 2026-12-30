@@ -13,8 +13,7 @@ public:
 		std::istringstream input(formula);
 		load(input);
 		pbins.prepareRows();
-		pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();
@@ -43,6 +42,8 @@ public:
 			if (runPropagationWithoutLearnt(true)) return false;
 			const auto result = simplifyNode();
 			if (result.status != GPMC::SimpStatus::CONFLICT ||
+					result.conflict != GPMC::ConflictKind::BrsRow ||
+					explainSimplification(result) != std::vector<rs::Lit>{-2} ||
 					result.conflict_rows != std::vector<RowVersionID>({rows_[0].version}) ||
 					simp_stats.brs_conflicts != 1) return false;
 			backjumpTo(0);
@@ -133,9 +134,9 @@ public:
 				simp_stats.sclp_commits == 0 && Reason == reasons;
 	}
 
-	bool targetIsExcluded() {
+	bool skipsSingleRow() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sclp_calls == 1 && simp_stats.sclp_mip_calls == 0 &&
+				simp_stats.sclp_calls == 0 && simp_stats.sclp_mip_calls == 0 &&
 				simp_stats.sclp_candidates == 0 && simp_rows_.size() == 0;
 	}
 
@@ -153,8 +154,29 @@ public:
 	bool infeasibleHelpers() {
 		const auto result = simplifyNode();
 		return result.status == GPMC::SimpStatus::CONFLICT &&
-				result.conflict_rows.size() == 2 &&
+				result.conflict == GPMC::ConflictKind::ScHelpers &&
+				result.conflict_rows == std::vector<RowVersionID>({rows_[1].version, rows_[2].version}) &&
 				simp_stats.sclp_mip_calls == 1 && simp_stats.sclp_conflicts == 1;
+	}
+
+	bool reuseAfterRewrite() {
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
+		const auto* row = simp_rows_.find(rows_.front().version);
+		// The helpers force ~x2. After shrinking x1, the same solution
+		// witnesses that ~x2 needs no second solve, even when x1 is true.
+		return row && coefficient(*row, 1) == 1 && coefficient(*row, -2) == 2 &&
+				simp_stats.sclp_mip_calls == 3 && simp_stats.sclp_coefficients == 1 &&
+				simp_stats.brs_calls == 1 && trail.empty();
+	}
+
+	bool consecutiveReductions() {
+		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
+		const auto* row = simp_rows_.find(rows_.front().version);
+		// The first witness cannot rule out reducing x2. The next one
+		// rules out reducing x3, which the helpers force to one.
+		return row && coefficient(*row, -1) == 2 && coefficient(*row, 2) == 2 &&
+				coefficient(*row, 3) == 2 && simp_stats.sclp_coefficients == 2 &&
+				simp_stats.sclp_mip_calls == 4 && simp_stats.sclp_commits == 1;
 	}
 
 	bool rollback() {
@@ -242,6 +264,22 @@ std::string scanFormula(int variables = 10) {
 }
 
 int main() {
+	{
+		auto options = config();
+		SclpCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
+				"+3 x1 +2 ~x2 +1 x3 +1 x4 >= 3 ;\n"
+				"+1 ~x2 +1 x5 >= 1 ;\n"
+				"+1 ~x2 +1 ~x5 >= 1 ;\n") || !counter.reuseAfterRewrite()) return 35;
+	}
+	{
+		auto options = config();
+		SclpCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
+				"+4 ~x1 +3 x2 +2 x3 +1 x4 >= 4 ;\n"
+				"+1 x3 +1 x5 >= 1 ;\n"
+				"+1 x3 +1 ~x5 >= 1 ;\n") || !counter.consecutiveReductions()) return 36;
+	}
 	{
 		auto options = config();
 		options.cntr.ablation.erase(GPMC::SimpRule::RUP);
@@ -336,7 +374,7 @@ int main() {
 		counter.init();
 		if (!counter.prepare(
 				"* #variable= 3 #constraint= 1\n"
-				"+3 x1 +1 x2 +1 x3 >= 2 ;\n") || !counter.targetIsExcluded())
+				"+3 x1 +1 x2 +1 x3 >= 2 ;\n") || !counter.skipsSingleRow())
 			return 5;
 	}
 	{

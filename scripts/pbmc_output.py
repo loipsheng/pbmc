@@ -2,7 +2,7 @@
 
 import re
 
-COUNT = re.compile(r"^(?:Number of solutions:\s*|c s exact arb int )([0-9]+)\s*$", re.M)
+COUNT = re.compile(r"^(?:Number of solutions:[ \t]*|c s exact arb int )([0-9]+)(?: \(solved by PBSim\))?[ \t\r]*$", re.M)
 
 
 def parse_count(output):

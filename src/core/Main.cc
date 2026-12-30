@@ -132,14 +132,15 @@ static double peakRSSMegabytes() {
 #endif
 }
 
-static void printResult(bool sat, const mpz_class& result) {
+static void printResult(bool sat, const mpz_class& result, bool solved_by_pbsim) {
 	const char* status = sat ? "SATISFIABLE" : "UNSATISFIABLE";
 	const mpz_class count = sat ? result : mpz_class(0);
 	if (detailedOutput()) {
 		cout << "s " << status << "\nc s type mc\nc s exact arb int " << count << '\n';
 	} else {
 		cout << "Status: " << status << '\n';
-		cout << "Number of solutions: " << count << '\n';
+		cout << "Number of solutions: " << count
+		     << (solved_by_pbsim ? " (solved by PBSim)" : "") << '\n';
 	}
 }
 
@@ -150,6 +151,7 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
 {
 	// Loading input
 	bool solved_at_root = false;
+	bool solved_by_pbsim = false;
 	if (filename.empty()) {
 		fprintf(stderr, "Error: no input filename. Use '-help' for help.\n");
 		exit((1));
@@ -157,19 +159,20 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
 	else {
 		if(detailedOutput()) cout << "c o Reading from the file " << filename << " ..." << endl;
 		std::ifstream inStream(filename);
-		if (inStream) {
-			S.load(inStream);
-			inStream.close();
-		}
-		else {
+		if (!inStream) {
 			std::cerr << "Cannot open file:" << filename << std::endl;
 			exit(1);
 		}
-		S.pbins.prepareRows();
-		S.pbins.preprocessRows();
-		S.pbins.computeVarCoeffScore(S.config.coef_tdscore, S.alternativeCoeffScore);
-
-		solved_at_root = S.pbins.unsat || S.pbins.inferredUnsat;
+		if (auto known = readKnownCount(inStream)) {
+			S.npmodels = *known;
+			S.sat = *known != 0;
+			solved_by_pbsim = solved_at_root = true;
+		} else {
+			S.load(inStream);
+			S.pbins.prepareRows();
+			S.pbins.computeVarCoeffScore(S.config.coef_tdscore, S.alternativeCoeffScore);
+			solved_at_root = S.pbins.unsat;
+		}
 		if (!solved_at_root) {
 			if (S.pbins.vars == 0) {
 				S.sat = true;
@@ -182,9 +185,12 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
 			}
 		}
 	}
-    S.progress = PREPROCESSED;
+    S.progress = READY_TO_COUNT;
     const bool pool_enabled = isPersistentHeuristic(options.cm.heuristic);
-    if(detailedOutput()) {
+    if (solved_by_pbsim) {
+        if (detailedOutput()) cout << "c o Solved by PBSim (known_count)\n";
+        else cerr << "[INFO] Solver: PBCSim\n[INFO] Using known_count from input\n";
+    } else if(detailedOutput()) {
         printf("c o Branch heuristic      = %s\n", branchHeuristicName(options.cm.heuristic));
         printf("c o Heuristic policy      = %d\n", options.cm.varSelectionHueristics);
         printf("c o Heuristic seed        = %u\n", options.cm.heuristicSeed);
@@ -193,7 +199,7 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
         printf("c o Heuristic VCIS        = %s\n", S.config.dynamicVCIS != DynamicVCISMode::Off
             ? dynamicVCISName(S.config.dynamicVCIS) : (S.config.useVCIS ? "static" : "off"));
         printf("c o Coefficient phase     = %s\n", S.config.useCoeffPhase ? "on" : "off");
-        printf("c o Reading and preprocessing finished.\n");
+        printf("c o Input processing finished.\n");
     } else {
         cerr << "[INFO] Solver: PBCSim\n";
         cerr << "[INFO] Branch heuristic: " << branchHeuristicName(options.cm.heuristic) << '\n';
@@ -206,7 +212,7 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
     }
     bool success = true;
     if(solved_at_root) {
-        if(detailedOutput()) printf("c o Solved by simplification.\n");
+        if(detailedOutput() && !solved_by_pbsim) printf("c o Solved by simplification.\n");
     } else {
         if(detailedOutput()) printf("c o Preparing extra variable scores ...\n");
         S.setExtraVarScore();
@@ -221,17 +227,19 @@ void runPBCSim(PBcounter& S, const string& filename, const Configuration& option
     const double wall_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start).count();
     if(detailedOutput()) {
-        printf("c o Tree decomposition    = %s\n", S.td_status.c_str());
-        S.printStats();
+        if (!solved_by_pbsim) {
+            printf("c o Tree decomposition    = %s\n", S.td_status.c_str());
+            S.printStats();
+        }
         printf("c o [Result]\n");
     } else {
         printf("*************************************\n");
         cout << "Input constraints: " << filename << '\n';
     }
-    if(success) printResult(S.sat, S.getMC());
+    if(success) printResult(S.sat, S.getMC(), solved_by_pbsim);
     else printf(detailedOutput() ? "s UNKNOWN\n" : "Status: UNKNOWN\n");
     if(!detailedOutput()) {
-        S.printSummaryStats(wall_seconds);
+        S.printSummaryStats(wall_seconds, solved_by_pbsim);
         printf("Run time (s): %.6f\n", wall_seconds);
         const double rss = peakRSSMegabytes();
         if(rss < 0) printf("Peak RSS (MB): N/A\n");

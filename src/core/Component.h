@@ -13,6 +13,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include "core/pbconstraint.h"
 
 #include <gmpxx.h>
+#include <algorithm>
 #include <vector>
 #include <deque>
 #include <memory>
@@ -164,7 +165,7 @@ public:
 	int trailPos() {
 		return trail_pos_;
 	}
-	unsigned baseComp() {
+	unsigned baseComp() const {
 		return basecomp_;
 	}
 
@@ -229,7 +230,69 @@ public:
 
 };
 
+// All live scopes share a soft memory budget in literal-sized slots.
+struct ProofBudget {
+	size_t limit = 0, used = 0, peak = 0, skipped = 0;
+};
+
+// Keys are missing signed decisions. Zero requests a check at the next
+// real node even if the changed decision is absent from this proof.
+class DecisionNogoods {
+	using Proof = std::vector<rs::Lit>;
+	std::unordered_multimap<rs::Lit, Proof> watches_;
+	ProofBudget& budget_;
+	size_t held_ = 0;
+	static size_t cost(const Proof& proof) {
+		return proof.capacity() + sizeof(decltype(watches_)::value_type) / sizeof(rs::Lit);
+	}
+
+public:
+	explicit DecisionNogoods(ProofBudget& budget) : budget_(budget) {}
+	DecisionNogoods(const DecisionNogoods&) = delete;
+	DecisionNogoods& operator=(const DecisionNogoods&) = delete;
+	~DecisionNogoods() { budget_.used -= held_; }
+
+	size_t size() const { return watches_.size(); }
+	bool watching(rs::Lit lit) const { return watches_.find(lit) != watches_.end(); }
+	void watch(rs::Lit lit, Proof proof) {
+		const auto slots = cost(proof);
+		if (slots > budget_.limit - budget_.used) {
+			++budget_.skipped;
+			return; // Optional pruning only. Active solver reasons never enter this table.
+		}
+		watches_.emplace(lit, std::move(proof));
+		held_ += slots;
+		budget_.used += slots;
+		budget_.peak = std::max(budget_.peak, budget_.used);
+	}
+	// Moving a watch keeps its node and its original budget charge.
+	using Entry = decltype(watches_)::node_type;
+	Entry take(rs::Lit lit) { return watches_.extract(lit); }
+	void rewatch(Entry entry, rs::Lit lit) {
+		entry.key() = lit;
+		watches_.insert(std::move(entry));
+	}
+	void release(Entry entry) {
+		const auto slots = cost(entry.mapped());
+		held_ -= slots;
+		budget_.used -= slots;
+	}
+	void wakeOnUndo(rs::Lit decision) {
+		auto [it, end] = watches_.equal_range(-decision);
+		while (it != end) {
+			auto current = it++;
+			if (current->second.size() > 1) rewatch(watches_.extract(current), 0);
+		}
+	}
+};
+
 class Component {
+	// Scope is inherited down a single residual chain. A genuine split starts
+	// independent scopes, irrespective of cache admission or slot recycling.
+	friend class ComponentManager;
+	uint64_t scope_ = 0;
+	unsigned scope_root_ = 0;
+	std::unique_ptr<DecisionNogoods> nogoods_;
 	CacheEntryID id_ = 0;
 	int nvars_;		// The number of variables in this component
 	int ncls_;		// The number of long clauses (of size > 2) in this component
@@ -274,6 +337,10 @@ public:
 	}
 	int nlongCls() const {
 		return ncls_;
+	}
+	uint64_t scope() const { return scope_; }
+	bool containsVariable(rs::Var variable) const {
+		return variable > 0 && std::binary_search(varsBegin(), varsEnd(), variable - 1);
 	}
 	const Var* varsBegin() const { return &data_[0]; }
 	const Var* varsEnd() const { return varsBegin() + nvars_; }
@@ -549,6 +616,8 @@ class ComponentManager {
 	uint64_t components;
 	uint64_t num_try_split;
 	uint64_t decompose_count_ = 0;
+	uint64_t next_scope_ = 1;
+	ProofBudget proof_budget_;
 
 	vector<Decision> dl_;
 	vector<Component*> comp_stack_;
@@ -563,7 +632,7 @@ class ComponentManager {
 	// One-based RowVersionID -> local ClID, shared with simplification.
 	vector<ClID> row_binds_;
 	vector<ComponentBind> clid_binds_;
-	// Inferred units may have no RowInfo in the counter's catalog.
+	// Solver rows added outside addRows() have no catalog entry.
 	deque<RowInfo> extra_rows_;
 	const SimpRows* simp_rows_ = nullptr;
 
@@ -592,7 +661,7 @@ public:
 
 	void setConfig(ConfigComponentManager cfg) {
 		this->config = cfg;
-		// Root preprocessing may finish before ComponentManager::init(). Keep
+		// Input loading may detect a conflict before ComponentManager::init(). Keep
 		// cache settings and statistics correct in that case as well.
 		cache_.init(cfg.cacheMaxCells, cfg.cacheMaxAgeInserts);
 		heuristic_.configure(cfg.heuristic, cfg.heuristicSeed);
@@ -640,6 +709,18 @@ public:
 	// Decision Stack
 	Decision& topDecision() {
 		return dl_.back();
+	}
+	const Component& decisionComponent(int level) const {
+		return *comp_stack_.at(dl_.at(level).baseComp());
+	}
+	DecisionNogoods* scopeNogoods() {
+		return proof_budget_.used ? comp_stack_[topComponent().scope_root_]->nogoods_.get() : nullptr;
+	}
+	const ProofBudget& proofBudget() const { return proof_budget_; }
+	DecisionNogoods& ensureScopeNogoods() {
+		auto& db = comp_stack_[topComponent().scope_root_]->nogoods_;
+		if (!db) db = std::make_unique<DecisionNogoods>(proof_budget_);
+		return *db;
 	}
 	Decision& prevDecision() {
 		return *(dl_.end() - 2);

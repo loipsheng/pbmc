@@ -36,6 +36,7 @@ extern "C" int __wrap_glp_simplex(glp_prob* lp, const glp_smcp* options) {
 }
 
 extern "C" int __wrap_glp_intopt(glp_prob* lp, const glp_iocp* options) {
+	if (boundFault == 4 && glp_get_obj_dir(lp) == GLP_MAX) return GLP_ENOPFS;
 	if (boundFault == 3) glp_set_col_bnds(lp, 1, GLP_DB, 1, 1);
 	inInteger = true;
 	const int result = __real_glp_intopt(lp, options);
@@ -49,14 +50,13 @@ class RirlpCounter final : public GPMC::PBcounter {
 public:
 	explicit RirlpCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
-	bool prepare(const std::string& formula, bool preprocess = true) {
+	bool prepare(const std::string& formula) {
 		std::istringstream input(formula);
 		load(input);
 		// Exercise the LP rule even on small fixtures. The CLI routing test checks K.
 		root_k.k = 0;
 		pbins.prepareRows();
-		if (preprocess) pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();
@@ -178,6 +178,7 @@ public:
 	bool infeasibleRemainder() {
 		const GPMC::SimpResult result = simplifyNode();
 		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict == GPMC::ConflictKind::RirHelpers &&
 				result.conflict_rows.size() == rows_.size() - 1 &&
 				std::find(result.conflict_rows.begin(), result.conflict_rows.end(),
 						rows_.front().version) == result.conflict_rows.end() &&
@@ -191,6 +192,7 @@ public:
 		if (feasible) return result.status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.rirlp_conflicts == 0;
 		return result.status == GPMC::SimpStatus::CONFLICT &&
+				result.conflict == GPMC::ConflictKind::RirUpper &&
 				result.conflict_rows.size() == 2 && simp_stats.rirlp_mip_calls == 2 &&
 				simp_stats.rirlp_conflicts == 1 && simp_stats.rirlp_commits == 0;
 	}
@@ -454,8 +456,7 @@ int main() {
 		auto options = config();
 		RirlpCounter counter(options);
 		counter.init();
-		// Bypass root preprocessing so the native trail contains the fixed variable.
-		if (!counter.prepare(formula, false) || !counter.initiallyFixed(value ? 5 : -5))
+		if (!counter.prepare(formula) || !counter.initiallyFixed(value ? 5 : -5))
 			return 15;
 	}
 	for (bool sat : {false, true}) {
@@ -466,11 +467,22 @@ int main() {
 				"* #variable= 2 #constraint= 3\n"
 				"+1 x1 >= 1 ;\n+1 ~x2 >= 1 ;\n+1 x1 +1 x2 >= " +
 				std::string(sat ? "1" : "2") + " ;\n";
-		const bool ready = counter.prepare(formula, false);
+		const bool ready = counter.prepare(formula);
 		if (ready != sat || !counter.noLp() || (ready && !counter.allFixed())) return 18;
 	}
 #ifdef PBMC_TEST_GLPK_BOUNDS
 	if (boundError != 0) return 16;
+	{
+		auto options = config();
+		RirlpCounter counter(options);
+		counter.init();
+		boundFault = 4;
+		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
+				"+1 x1 +1 x2 +1 x3 >= 1 ;\n+1 ~x1 +1 ~x2 +1 ~x3 >= 1 ;\n") ||
+				!counter.impossibleTarget(true) || !counter.simp_stats.rirlp_numeric_rejected)
+			return 31;
+		boundFault = 0;
+	}
 	for (int fault : {1, 2, 3}) {
 		auto options = config();
 		RirlpCounter counter(options);

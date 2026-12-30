@@ -17,6 +17,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include <fstream>
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 using namespace Glucose;
@@ -69,11 +70,7 @@ void PBcounter::load(std::istream& in)
 // Preprocessing
 SimpResult PBcounter::simplifyNode(rs::CeSuper& native_conflict)
 {
-
-	std::vector<int> prefix;
-	prefix.reserve(trail_lim.size());
-	for (int position : trail_lim) prefix.push_back(trail.at(position));
-	if (simp_node_.begin(&cmpmgr.topComponent(), prefix))
+	if (simp_node_.begin(&cmpmgr.topComponent(), trail, trail_lim))
 		simp_stats.nodes++;
 	struct Running {
 		bool& active;
@@ -89,7 +86,7 @@ SimpResult PBcounter::simplifyNode(rs::CeSuper& native_conflict)
 	simp_rows_.validate(decisionLevel());
 #endif
 	const size_t assigned_before = trail.size();
-	const SimpResult result = Simplifier::run(*this, native_conflict);
+	SimpResult result = Simplifier::run(*this, native_conflict);
 #ifndef NDEBUG
 	simp_rows_.validate(decisionLevel());
 #endif
@@ -107,10 +104,24 @@ SimpResult PBcounter::simplifyNode(rs::CeSuper& native_conflict)
 		simp_stats.changed++;
 		break;
 	case SimpStatus::CONFLICT:
-		if (!native_conflict) ++simp_stats.conflicts;
+		if (!native_conflict) {
+			++simp_stats.conflicts;
+			result.visit = simp_stats.calls;
+			conflict_visit_ = {result.visit, cmpmgr.topComponent().scope(), simp_rows_.changes(),
+					simp_rows_.undos(), trail.size(), rs::stats.NTRAILPOPS};
+		}
 		break;
 	}
 	return result;
+}
+
+std::vector<PBconstraint> PBcounter::residualRows() {
+	std::vector<PBconstraint> rows;
+	for (const auto& info : rows_) {
+		auto row = Simplifier::current(*this, info);
+		if (row.open) rows.push_back(std::move(row.content));
+	}
+	return rows;
 }
 
 rs::CeArb PBcounter::makeCe(const PBconstraint& row) {
@@ -246,15 +257,6 @@ bool PBcounter::addRows() {
 		}
 	}
 
-	vector<std::pair<rs::Var, bool>> inferred(
-			pbins.inferredAssignment.begin(), pbins.inferredAssignment.end());
-	std::sort(inferred.begin(), inferred.end(),
-			[](const auto& left, const auto& right) { return left.first < right.first; });
-	for (const auto& assignment : inferred) {
-		const rs::Lit lit = assignment.second ? assignment.first : -assignment.first;
-		if (this->addUnitConstraint(lit, rs::Origin::FORMULA).second == rs::ID_Unsat)
-			return false;
-	}
 	validateRows(false);
 	return true;
 }
@@ -360,8 +362,8 @@ void PBcounter::checkpointVector(std::vector<V_data> &source, std::vector<V_data
 //=================================================================================================
 // RS solver modified methods:
 
-// from rs solver, just removed the processLearntStack call, to call processLearntStack in conflict analysis routine instead
-rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation, bool probing){
+// RoundingSat's processLearnedStack can jump without restoring the counting stack.
+rs::CRef PBcounter::propagateWatched(bool probing) {
 	while (qhead < (int)trail.size()) {
 		rs::Lit p = trail[qhead++];
 		std::vector<rs::Watch>& ws = adj[-p];
@@ -401,12 +403,16 @@ rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation, boo
 				// BICP calls this routine under temporary assumptions. Only real
 				// search failures contribute to persistent heuristic history.
 				if (!probing) cmpmgr.bumpHeuristicConflict(C.id);
-				return C.toExpanded(cePools);
+				return cr;
 			}
 		}
 	}
-	if (onlyUnitPropagation) return rs::CeNull();
-	return rs::CeNull();
+	return rs::CRef_Undef;
+}
+
+rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool /*onlyUnitPropagation*/) {
+	const auto conflict = propagateWatched(false);
+	return conflict == rs::CRef_Undef ? rs::CeNull() : ca[conflict].toExpanded(cePools);
 }
 
 //=================================================================================================
@@ -414,8 +420,8 @@ rs::CeSuper PBcounter::runPropagationWithoutLearnt(bool onlyUnitPropagation, boo
 bool PBcounter::countModels()
 {
 
-	if (progress != PREPROCESSED) {
-		printf("c o The instance is not preprocessed, or model counting is already done.\n");
+	if (progress != READY_TO_COUNT) {
+		printf("c o The instance is not ready for counting or was already counted.\n");
 		return false;
 	}
 
@@ -435,6 +441,9 @@ void PBcounter::count_main()
 
 	btStateT bstate = RESOLVED;
 	limlevel = 0;
+	pending_learned_.clear();
+	numeric_overlay_level_ = rs::INF;
+	numeric_reasons_ = false;
 	simp_rows_.clear();
 	simp_node_.clear();
 	simp_dirty_.clear();
@@ -449,13 +458,16 @@ void PBcounter::count_main()
 
 		rs::CeSuper confl = runPropagationWithoutLearnt(true);
 
+		const bool excluded = !confl && excludedByLearned(confl);
 		SimpResult simplified;
-		if (!confl) simplified = simplifyNode(confl);
+		if (!confl && !excluded) simplified = simplifyNode(confl);
 
-		if(confl){
-			// CONFLICT
-
-			conflicts++;
+		if (excluded) {
+			// The saved proof already excludes this sibling. Do not analyze it again.
+			bstate = closeBranch();
+		} else if (confl) {
+			++conflicts;
+			++rs::stats.NCONFL; // drives RoundingSat's learned database cleanup
 
 			if(decisionLevel() == 0) break;
 
@@ -466,9 +478,7 @@ void PBcounter::count_main()
 				nanalysis_fallbacks++;
 				// Native conflict proves this branch impossible, but analysis did
 				// not produce an attachable constraint. Do not restart it unchanged.
-				cmpmgr.topDecision().increaseModels((mpz_class)0, false);
-				cmpmgr.removeCachePollutions();
-				bstate = backtrack();
+				bstate = finishZero();
 			} else {
 				assert(out_constraint_vec.size() == 1);
 				rs::CeSuper learned = out_constraint_vec.back();
@@ -479,9 +489,7 @@ void PBcounter::count_main()
 				cDecayActivity();
 			}
 		} else if(simplified.status == SimpStatus::CONFLICT) {
-			cmpmgr.bumpHeuristicRows(simplified.conflict_rows);
-			// No native conflict object: do not invent a Reason or jump over counts.
-			bstate = closeBranch();
+			bstate = resolveSimplification(simplified);
 		} else {
 			// NO CONFLICT
 			assert(!cmpmgr.topDecision().hasUnprocessedSplitComp());
@@ -604,61 +612,402 @@ bool PBcounter::analyzePBMC2(rs::CeSuper conflict, vector<rs::CeSuper>& out_lear
 
 
 void PBcounter::bjResolve(int level) {
+	if (auto* db = cmpmgr.scopeNogoods())
+		for (int i = decisionLevel(); i > level; --i)
+			db->wakeOnUndo(trail[trail_lim[i - 1]]);
 	backjumpTo(level); // this is roundingsat backtrack function
 	cmpmgr.backjumpTo(level); // backjumpto is the component manager's backtrack function
 	cmpmgr.removeCachePollutions();
 	cmpmgr.topDecision().increaseModels((mpz_class)0, false);	// reset
 }
 
-// this version of resolve does not have asserting lit but instead flags the situation so that propagation next round can handle the lit
-btStateT PBcounter::ResolveWithoutLit(int bk_level, rs::CeSuper& constraint) {
-	int level = std::max(bk_level, limlevel);
-	// limlevel protects counted branches. A higher, conflicting level cannot
-	// substitute for the learned constraint's assertion level.
-	bool canjump = on_bj && bk_level >= limlevel && level+1 < decisionLevel() &&
-			(double)level/decisionLevel() < config.bj_threshold;
-	if(canjump) {
-		nbackjumps++;
-		bjResolve(level);
-		if(constraint->hasNegativeSlack(Level))
-			throw std::logic_error("learned PB constraint conflicts at the actual backjump level");
-		// Normalize against the restored real state, as RoundingSat does.
-		constraint->heuristicWeakening(Level, Pos, rs::stats);
-		constraint->postProcess(Level, Pos, false, rs::stats);
-		if(constraint->isTautology()) return RESOLVED;
-		rs::CRef cr = attachConstraint(constraint, false);
-		rs::Constr& C = ca[cr];
-		if (bk_level < rs::INF) {
-			recomputeLBD(C);
-		} else {
-			C.setLBD(C.size());
-		}
-		cBumpActivity(ca[cr]);
+bool PBcounter::attachLearned(rs::CeSuper constraint, int assertion_level) {
+	if (constraint->hasNegativeSlack(Level))
+		throw std::logic_error("learned PB constraint conflicts at the actual attachment level");
+	constraint->heuristicWeakening(Level, Pos, rs::stats);
+	constraint->postProcess(Level, Pos, false, rs::stats);
+	if (constraint->isTautology()) return false;
+	rs::Constr& row = ca[attachConstraint(constraint, false)];
+	if (assertion_level < rs::INF) recomputeLBD(row);
+	else row.setLBD(row.size());
+	cBumpActivity(row);
+	return true;
+}
 
-		if(nbackjumps > nVars()) {
-			on_bj = false;
+// Only the counting loop may consume deferred learning, never a BICP probe.
+bool PBcounter::excludedByLearned(rs::CeSuper& conflict) {
+	const int depth = decisionLevel();
+	while (!pending_learned_.empty() && pending_learned_.begin()->first >= depth) {
+		auto saved = pending_learned_.extract(pending_learned_.begin());
+		if (saved.mapped().scope != cmpmgr.topComponent().scope()) continue;
+		auto row = saved.mapped().row->toExpanded(cePools);
+		row->removeUnitsAndZeroes(Level, Pos);
+		if (row->isTautology()) continue;
+		if (std::any_of(row->vars.begin(), row->vars.end(), [&](rs::Var v) {
+			return Pos[v] == rs::INF && !cmpmgr.topComponent().containsVariable(v);
+		})) continue;
+		if (row->hasNegativeSlack(Level)) {
+			// A protected ancestor can still falsify the proof after a flip.
+			if (depth > 0) {
+				saved.key() = depth - 1;
+				pending_learned_.insert(std::move(saved));
+			}
+			++nchrono_pruned;
+			return true;
 		}
+		row->sortInDecreasingCoefOrder();
+		const int level = row->getAssertionLevel(Level, Pos);
+		if (level < depth) {
+			// Attaching above the assertion level could lose an implication on undo.
+			saved.key() = level;
+			pending_learned_.insert(std::move(saved));
+			continue;
+		}
+		if (!attachLearned(row, level)) continue;
+		++nchrono_attached;
+		conflict = runPropagationWithoutLearnt(true);
+		if (conflict) return false;
+	}
+	// Decision watches see assignments made by the depth-triggered PB rows.
+	return excludedBySimplification(conflict);
+}
+
+const PBconstraint* PBcounter::conflictPremise(RowVersionID id, int& prefix) const {
+	const auto& binding = cmpmgr.rowBind(id);
+	if (!simp_dirty_.rows.at(binding.clid).in_scope)
+		throw std::logic_error("conflict premise outside current component");
+	const auto* overlay = simp_rows_.find(id);
+	if (!overlay) return &rowInfo(id).content;
+	if (!overlay->active || overlay->level > decisionLevel())
+		throw std::logic_error("inactive simplification premise");
+	if (numeric_reasons_ || numeric_overlay_level_ != rs::INF) return nullptr;
+	prefix = std::max(prefix, overlay->level);
+	return &overlay->content;
+}
+
+// Sum the premises once for a conflict or an entire batch of SB-LP bounds.
+// Each residual row can be divided by its GCD and rounded up before summing.
+// Flatten negative literals into constants so each Boolean has one weight.
+bool PBcounter::collectRowSumFacts(const std::vector<RowVersionID>& rows, int& prefix,
+		std::vector<rs::Lit>& facts, bool opposite, std::unordered_map<rs::Var, rs::Lit>* forced) const {
+	if (opposite && rows.size() != 2) return false;
+	std::unordered_map<rs::Var, rs::BigVal> weights;
+	rs::BigVal demand = 0;
+	for (const auto id : rows) {
+		const auto* row = conflictPremise(id, prefix);
+		if (!row) return false;
+		rs::BigVal gap = row->rhs;
+		Int divisor = 0;
+		for (size_t i = 0; i < row->lits.size(); ++i) {
+			const rs::Lit l = row->lits[i];
+			if (rs::isTrue(Level, l)) gap -= row->coeffs[i];
+			else if (divisor != 1 && Pos[rs::toVar(l)] == rs::INF) divisor = std::gcd(divisor, row->coeffs[i]);
+		}
+		if (gap <= 0 || !divisor) return false;
+		demand += (gap - 1) / divisor + 1;
+		for (size_t i = 0; i < row->lits.size(); ++i) {
+			const rs::Lit l = row->lits[i];
+			const auto v = rs::toVar(l);
+			// Integral substitutions commute with rounding, so opposite
+			// terms may cancel even when the variable has been assigned.
+			if (row->coeffs[i] % divisor) {
+				if (rs::isFalse(Level, l)) facts.push_back(-l);
+				continue;
+			}
+			const Int weight = row->coeffs[i] / divisor;
+			if (rs::isTrue(Level, l)) demand += weight;
+			if (l < 0) demand -= weight;
+			// RPR already compared the complete primitive directions. Opposite
+			// open terms cancel, leaving just the constant accounted for above.
+			if (!opposite || Pos[v] != rs::INF) weights[v] += l > 0 ? weight : -weight;
+		}
+	}
+	const auto fixed = facts.size();
+	for (const auto& [v, weight] : weights) {
+		if (weight == 0) continue;
+		if (weight > 0) demand -= weight;
+		const rs::Lit maximizing = weight > 0 ? v : -v;
+		if (rs::isFalse(Level, maximizing)) {
+			facts.push_back(-maximizing);
+			demand += weight > 0 ? weight : -weight;
+		}
+	}
+	if (!forced) {
+		// An assignment can be released if restoring its whole contribution
+		// still leaves a strict deficit. Keep non-divisible terms above intact.
+		if (demand > 1) {
+			auto keep = facts.begin() + fixed;
+			for (auto it = keep; it != facts.end(); ++it) {
+				const auto& weight = weights.at(rs::toVar(*it));
+				const rs::BigVal gain = weight > 0 ? weight : -weight;
+				if (gain < demand) demand -= gain;
+				else *keep++ = *it;
+			}
+			facts.erase(keep, facts.end());
+		}
+		return demand > 0;
+	}
+	if (demand > 0) return false;
+	// demand = D - U. Losing more than U - D forces the maximizing sign.
+	for (const auto& [v, weight] : weights)
+		if (Pos[v] == rs::INF && (weight > -demand || weight < demand))
+			forced->emplace(v, weight > 0 ? v : -v);
+	return !forced->empty();
+}
+
+bool PBcounter::decisionSupport(std::vector<rs::Lit> facts, int prefix,
+		std::vector<rs::Lit>& decisions) {
+	decisions.reserve(prefix);
+	for (int i = 0; i < prefix; ++i) decisions.push_back(trail[trail_lim[i]]);
+	return facts.empty() || appendDecisionFacts(std::move(facts), decisions, prefix);
+}
+
+// Build a clause as its forbidden conjunction of true, signed global decisions.
+// The simplifier still owns the live row versions here. Only literal values
+// survive rollback. No ClID, local MIP column or solver offset is retained.
+std::vector<rs::Lit> PBcounter::explainSimplification(const SimpResult& result) {
+	const auto kind = result.conflict;
+	if (!config.simplify_learning || !decisionLevel()) return {};
+	if (kind == ConflictKind::None) return {};
+
+	std::vector<rs::Lit> facts;
+	int prefix = 0;
+	if (kind == ConflictKind::BicpOpposite) {
+		// A traced proof has already discharged both assumptions and checked
+		// each reason. Only the untraced fallback needs a clean whole prefix.
+		for (auto literal : {result.pivot, result.first_probe, result.second_probe}) {
+			if (!literal || !cmpmgr.topComponent().containsVariable(rs::toVar(literal)) ||
+					Pos[rs::toVar(literal)] != rs::INF) return {};
+		}
+		if (!result.probe_decisions.empty()) {
+			for (const auto literal : result.probe_decisions) {
+				const int level = Level[literal];
+				if (level <= 0 || level > decisionLevel() || trail[trail_lim[level - 1]] != literal)
+					throw std::logic_error("temporary BICP assumption in learned decisions");
+			}
+			return result.probe_decisions;
+		}
+		if (numeric_reasons_ || numeric_overlay_level_ != rs::INF) return {};
+		prefix = decisionLevel();
+	} else if (kind == ConflictKind::RprBounds || result.mipConflict()) {
+		if (!collectRowSumFacts(result.conflict_rows, prefix, facts, kind == ConflictKind::RprBounds))
+			return {};
+	} else {
+		const bool pair = kind == ConflictKind::BrsOpposite;
+		if (result.conflict_rows.size() != (pair ? 2u : 1u) || pair != (result.pivot != 0)) return {};
+		if (pair && Pos[rs::toVar(result.pivot)] != rs::INF) return {};
+		rs::Lit pivot = result.pivot;
+		for (auto id : result.conflict_rows) {
+			const auto* row = conflictPremise(id, prefix);
+			if (!row) return {};
+			rs::BigVal slack = -rs::BigVal(row->rhs);
+			for (size_t j = 0; j < row->lits.size(); ++j)
+				if (row->lits[j] != pivot) slack += row->coeffs[j];
+			for (size_t j = 0; slack >= 0 && j < row->lits.size(); ++j)
+				if (rs::isFalse(Level, row->lits[j])) {
+					facts.push_back(-row->lits[j]);
+					slack -= row->coeffs[j];
+				}
+			if (slack >= 0) return {};
+			pivot = -pivot;
+		}
+	}
+
+	std::vector<rs::Lit> decisions;
+	if (!decisionSupport(std::move(facts), prefix, decisions)) return {};
+	std::sort(decisions.begin() + prefix, decisions.end(),
+			[&](rs::Lit a, rs::Lit b) { return Level[a] < Level[b]; });
+	return decisions;
+}
+
+bool PBcounter::appendReasonFacts(const rs::Constr& row, rs::Lit pivot, int before,
+		std::vector<rs::Lit>& facts) const {
+	return reasonForces(row, pivot, [&](rs::Lit l) {
+		if (!rs::isFalse(Level, l) || Pos[rs::toVar(l)] >= before) return false;
+		facts.push_back(-l);
+		return true;
+	});
+}
+
+// Reuse RoundingSat's scratch set between propagation calls. Trail positions
+// are unique within a traversal, even for a component with sparse global IDs.
+bool PBcounter::appendDecisionFacts(std::vector<rs::Lit> facts, std::vector<rs::Lit>& decisions,
+		int prefix, rs::Lit assumption) {
+	assert(tmpSet.isEmpty());
+	struct ClearSeen {
+		rs::IntSet& set;
+		~ClearSeen() { set.clear(); }
+	} clear{tmpSet};
+	bool discharged = !assumption;
+	while (!facts.empty()) {
+		const auto p = facts.back();
+		facts.pop_back();
+		const int level = Level[p];
+		if (level == rs::INF || (level == 0 && numeric_reasons_)) return false;
+		if (level <= prefix) continue;
+		const auto v = rs::toVar(p);
+		const int pos = Pos[v];
+		if (tmpSet.has(pos)) continue;
+		tmpSet.add(pos);
+		if (pos == trail_lim[level - 1]) {
+			if (p == assumption) discharged = true;
+			else decisions.push_back(p);
+			continue;
+		}
+		// ProbeScope swaps out the real reasons while the temporary level is live.
+		const auto ref = assumption && pos < trail_lim.back() ? bicp_reasons_[v] : Reason[v];
+		if (ref == rs::CRef_Undef || !appendReasonFacts(ca[ref], p, pos, facts)) return false;
+	}
+	return discharged;
+}
+
+// Both chronological promotion and a protected jump use the same proven
+// clause. Its decisions are distinct, with unit coefficients and no root facts.
+void PBcounter::attachDecisionProof(const std::vector<rs::Lit>& proof, bool asserting) {
+	auto clause = cePools.take32();
+	for (auto d : proof) clause->addLhs(1, -d);
+	clause->addRhs(1);
+	clause->orig = rs::Origin::LEARNED;
+	if (!attachLearned(clause, asserting ? decisionLevel() : rs::INF))
+		throw std::logic_error("tautological decision proof");
+	++rs::stats.NCONFL;
+}
+
+// A saved proof forbids the conjunction of its signed decisions. Attach its
+// negation only with two open watches, or at the exact unit assertion level.
+bool PBcounter::excludedBySimplification(rs::CeSuper& conflict) {
+	auto* db = cmpmgr.scopeNogoods();
+	const int depth = decisionLevel();
+	if (!db || !depth) return false;
+	const auto& component = cmpmgr.topComponent();
+	for (rs::Lit trigger : {0, trail[trail_lim.back()]}) {
+		while (auto entry = db->take(trigger)) {
+			const auto& proof = entry.mapped();
+			rs::Lit missing = 0;
+			int open = 0;
+			bool at_depth = false;
+			for (auto i = proof.rbegin(); i != proof.rend(); ++i) {
+				const int level = Level[*i];
+				if (level > 0 && level != rs::INF && trail[trail_lim[level - 1]] == *i) {
+					at_depth |= level == depth;
+					continue;
+				}
+				missing = *i;
+				const auto v = rs::toVar(missing);
+				if (Pos[v] != rs::INF || !component.containsVariable(v)) {
+					open = 0;
+					break;
+				}
+				++open;
+			}
+			if (!missing) {
+				db->rewatch(std::move(entry), 0);
+				++simp_stats.learned_pruned;
+				return true;
+			}
+			if (!open || (open == 1 && !at_depth)) {
+				db->rewatch(std::move(entry), missing);
+				continue;
+			}
+
+			attachDecisionProof(proof, open == 1);
+			db->release(std::move(entry));
+			++simp_stats.learned_attached;
+			if (open == 1) {
+				conflict = runPropagationWithoutLearnt(true);
+				if (conflict) return false;
+			}
+		}
+	}
+	return false;
+}
+
+btStateT PBcounter::resolveSimplification(const SimpResult& result) {
+	const auto& visit = conflict_visit_;
+	if (simp_active_ || qhead != static_cast<int>(trail.size()) ||
+			cmpmgr.topDecision().hasUnprocessedSplitComp() || result.status != SimpStatus::CONFLICT ||
+			!result.visit || result.visit != visit.serial || result.visit != simp_stats.calls ||
+			visit.scope != cmpmgr.topComponent().scope() || visit.trail_size != trail.size() ||
+			visit.trail_pops != rs::stats.NTRAILPOPS || visit.changes != simp_rows_.changes() ||
+			visit.undos != simp_rows_.undos())
+		throw std::logic_error("simplification conflict outside a real search node");
+	conflict_visit_.serial = 0;
+	cmpmgr.bumpHeuristicRows(result.conflict_rows);
+	auto proof = explainSimplification(result);
+	if (result.mipConflict()) {
+		if (proof.empty()) ++simp_stats.mip_local;
+		else ++simp_stats.mip_learned;
+	}
+	if (proof.empty()) {
+		++simp_stats.local_conflicts;
+		return closeBranch();
+	}
+	++conflicts;
+	++simp_stats.learned;
+	simp_stats.learned_literals += proof.size();
+	const auto scope = cmpmgr.topComponent().scope();
+	// A decision clause has one literal per level. Its second-highest
+	// level is the exact assertion level (zero for a unit).
+	const int level = proof.size() == 1 ? 0 : Level[proof[proof.size() - 2]];
+	const rs::Lit forced = -proof.back();
+	if (canJump(level) && cmpmgr.decisionComponent(level).scope() == scope &&
+			cmpmgr.decisionComponent(level).containsVariable(rs::toVar(forced))) {
+		jumpAndRestore(level);
+		attachDecisionProof(proof, true);
+		assert(rs::isTrue(Level, forced));
+		++simp_stats.learned_jumps;
 		return RESOLVED;
 	}
-	else {
-		cmpmgr.topDecision().increaseModels((mpz_class)0, false);	// set 0 (no model found at the current branch)
-		cmpmgr.removeCachePollutions();
-		return backtrack();
+	const auto state = finishZero();
+	if (state == RESOLVED && cmpmgr.topComponent().scope() == scope) {
+		auto& db = cmpmgr.ensureScopeNogoods();
+		db.watch(0, std::move(proof));
+		simp_stats.peak_scope_proofs = std::max<uint64_t>(simp_stats.peak_scope_proofs, db.size());
 	}
+	return state;
+}
+
+bool PBcounter::canJump(int level) const {
+	return on_bj && level >= limlevel && level < decisionLevel() - 1 &&
+			static_cast<double>(level) / decisionLevel() < config.bj_threshold;
+}
+
+void PBcounter::jumpAndRestore(int level) {
+	++nbackjumps;
+	bjResolve(level);
+	if (nbackjumps > nVars()) on_bj = false;
+}
+
+btStateT PBcounter::finishZero() {
+	cmpmgr.topDecision().increaseModels((mpz_class)0, false);
+	cmpmgr.removeCachePollutions();
+	return backtrack();
+}
+
+btStateT PBcounter::ResolveWithoutLit(int bk_level, rs::CeSuper& constraint) {
+	if (canJump(bk_level)) {
+		jumpAndRestore(bk_level);
+		attachLearned(constraint, bk_level);
+		return RESOLVED;
+	}
+
+	const auto scope = cmpmgr.topComponent().scope();
+	const auto state = finishZero();
+	if (state == RESOLVED && cmpmgr.topComponent().scope() == scope)
+		pending_learned_.emplace(decisionLevel(), PendingLearned{scope, constraint->toSimple()});
+	return state;
 }
 
 btStateT PBcounter::closeBranch() {
 	if(simp_active_ ||
 			qhead != static_cast<int>(trail.size()) ||
 			cmpmgr.topDecision().hasUnprocessedSplitComp())
-		throw std::logic_error("simplification conflict requires a real MC node at fixpoint");
+		throw std::logic_error("branch closure requires a real MC node at fixpoint");
 
 	// Proof premises must belong to this component under the real trail.
 	// A probe or a conflict depending on another component is not sufficient.
-	conflicts++;
-	cmpmgr.topDecision().increaseModels((mpz_class)0, false);
-	cmpmgr.removeCachePollutions();
-	return backtrack();
+	++conflicts;
+	return finishZero();
 }
 
 btStateT PBcounter::backtrack() {
@@ -685,6 +1034,7 @@ btStateT PBcounter::backtrack() {
 			cmpmgr.cacheModelCountOf(cmpmgr.topComponent().id(), cmpmgr.topDecision().totalModels());
 			cmpmgr.eraseComponentStackID();
 
+			if (auto* db = cmpmgr.scopeNogoods()) db->wakeOnUndo(trail[trail_lim.back()]);
 			cancelCurDL();
 			cmpmgr.popDecision();
 			cmpmgr.popComponent();
@@ -736,11 +1086,26 @@ void PBcounter::printStats() const
 				printf("c o simplification calls    = %-11"PRIu64"\n", simp_stats.calls);
 				printf("c o simplification changed  = %-11"PRIu64"\n", simp_stats.changed);
 				printf("c o simplification conflict = %-11"PRIu64"\n", simp_stats.conflicts);
+				printf("c o simplification learned  = %" PRIu64 "\n", simp_stats.learned);
+				printf("c o learned decision terms  = %" PRIu64 "\n", simp_stats.learned_literals);
+				printf("c o simplification jumps    = %" PRIu64 "\n", simp_stats.learned_jumps);
+				printf("c o simplification attached = %" PRIu64 "\n", simp_stats.learned_attached);
+				printf("c o simplification pruned   = %" PRIu64 "\n", simp_stats.learned_pruned);
+				printf("c o simplification local    = %" PRIu64 "\n", simp_stats.local_conflicts);
+				printf("c o MIP conflict learned    = %" PRIu64 "\n", simp_stats.mip_learned);
+				printf("c o MIP conflict local      = %" PRIu64 "\n", simp_stats.mip_local);
+				printf("c o peak scope proofs       = %" PRIu64 "\n", simp_stats.peak_scope_proofs);
+				printf("c o proof budget slots      = %zu\n", cmpmgr.proofBudget().limit);
+				printf("c o proof peak slots        = %zu\n", cmpmgr.proofBudget().peak);
+				printf("c o proof budget skips      = %zu\n", cmpmgr.proofBudget().skipped);
 				printf("c o simplification nodes    = %-11"PRIu64"\n", simp_stats.nodes);
 				printf("c o Normalize row wakes     = %-11"PRIu64"\n", simp_stats.norm_wakes);
 				printf("c o Normalize occurrences   = %-11"PRIu64"\n", simp_stats.norm_occurrences);
 				printf("c o simplification time     = %.6f s\n", simp_stats.seconds);
 				printf("c o LP backend              = GLPK\n");
+				printf("c o fixed reason terms      = %" PRIu64 "\n", simp_stats.reason_terms);
+				printf("c o fixed reasons shortened = %" PRIu64 "\n", simp_stats.reason_shortened);
+				printf("c o fixed terms removed     = %" PRIu64 "\n", simp_stats.reason_removed);
 				printf("c o BRS calls             = %-11"PRIu64"\n", simp_stats.brs_calls);
 				printf("c o BRS implied           = %-11"PRIu64"\n", simp_stats.brs_implied);
 				printf("c o BRS conflicts         = %-11"PRIu64"\n", simp_stats.brs_conflicts);
@@ -765,11 +1130,15 @@ void PBcounter::printStats() const
 				printf("c o BICP unsat              = %-11"PRIu64"\n", simp_stats.bicp_unsat);
 				printf("c o BICP implied            = %-11"PRIu64"\n", simp_stats.bicp_implied);
 				printf("c o BICP work               = %-11"PRIu64"\n", simp_stats.bicp_work);
+				printf("c o BICP reused proofs      = %" PRIu64 "\n", simp_stats.bicp_reused);
+				printf("c o BICP shortened proofs   = %" PRIu64 "\n", simp_stats.bicp_shortened);
+				printf("c o BICP decisions removed  = %" PRIu64 "\n", simp_stats.bicp_removed);
 				printf("c o SB-LP calls             = %-11"PRIu64"\n", simp_stats.sblp_calls);
 				printf("c o SB-LP rows              = %-11"PRIu64"\n", simp_stats.sblp_rows);
 				printf("c o SB-LP variables         = %-11"PRIu64"\n", simp_stats.sblp_variables);
 				printf("c o SB-LP targets           = %-11"PRIu64"\n", simp_stats.sblp_targets);
 				printf("c o SB-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sblp_mip_calls);
+				printf("c o SB-LP sum fixed         = %" PRIu64 "\n", simp_stats.sblp_sum_fixed);
 				printf("c o SB-LP candidates        = %-11"PRIu64"\n", simp_stats.sblp_candidates);
 				printf("c o SB-LP numeric rejected  = %-11"PRIu64"\n", simp_stats.sblp_numeric_rejected);
 				printf("c o SB-LP unknown           = %-11"PRIu64"\n", simp_stats.sblp_unknown);
@@ -836,7 +1205,6 @@ void PBcounter::printStats() const
 				printf("c o SC coefficients         = %-11"PRIu64"\n", simp_stats.sc_coefficients);
 				printf("c o SC revalidations        = %-11"PRIu64"\n", simp_stats.sc_revalidations);
 				printf("c o SC changed rows         = %-11"PRIu64"\n", simp_stats.sc_changed_rows);
-				printf("c o SC conflicts            = %-11"PRIu64"\n", simp_stats.sc_conflicts);
 				printf("c o SC commits              = %-11"PRIu64"\n", simp_stats.sc_commits);
 				printf("c o SC work                 = %-11"PRIu64"\n", simp_stats.sc_work);
 				printf("c o RPR calls               = %-11"PRIu64"\n", simp_stats.rpr_calls);
@@ -883,6 +1251,8 @@ void PBcounter::printStats() const
 			printf("c o backjumps             = %" PRIu64 "\n", nbackjumps);
 			printf("c o chronological backs   = %"PRIu64"\n",
 					nchronological_backtracks);
+			printf("c o chronological attached = %" PRIu64 "\n", nchrono_attached);
+			printf("c o chronological pruned   = %" PRIu64 "\n", nchrono_pruned);
 			printf("c o analysis fallbacks     = %-11"PRIu64"\n", nanalysis_fallbacks);
 			printf("c o\n");
 		}
@@ -891,12 +1261,14 @@ void PBcounter::printStats() const
 	}
 }
 
-void PBcounter::printSummaryStats(double wall_seconds) const {
-    const uint64_t decompositions = cmpmgr.decomposeCount();
-    printf("Decompose count: %" PRIu64 "\n", decompositions);
-    printf("Select_variable count: %" PRIu64 "\n", decisions);
-    printf("Total actions: %" PRIu64 "\n", decompositions + decisions);
-    printf("Conflicts: %" PRIu64 "\n", conflicts);
+void PBcounter::printSummaryStats(double wall_seconds, bool solved_by_pbsim) const {
+    if (!solved_by_pbsim) {
+        const uint64_t decompositions = cmpmgr.decomposeCount();
+        printf("Decompose count: %" PRIu64 "\n", decompositions);
+        printf("Select_variable count: %" PRIu64 "\n", decisions);
+        printf("Total actions: %" PRIu64 "\n", decompositions + decisions);
+        printf("Conflicts: %" PRIu64 "\n", conflicts);
+    }
     cmpmgr.printCacheSummaryStats();
     printf("Simplification time (s): %.6f\n", simp_stats.wall_seconds);
     if(wall_seconds > 0)

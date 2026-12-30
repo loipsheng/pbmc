@@ -62,7 +62,8 @@ def main() -> int:
                 for jump in ('-no-bj', '-bjthd=0.99')]
     profiles += [('-cache-max-cells=20', f'-ablation={OFF}', f'-heuristic={heuristic}')
                  for heuristic in ('legacy', 'wdeg', 'wdeg-p')]
-    profiles += [('-cache-max-cells=20', '-no-bj'),
+    profiles += [('-cache-max-cells=20', '-no-simp-learn', '-bjthd=0.99'),
+                 ('-cache-max-cells=20', '-no-bj'),
                  ('-cache-max-cells=20', '-bjthd=0.99'),
                  ('-cache-max-cells=0', '-bjthd=0.99')]
     checked = references = jumps = fallbacks = 0

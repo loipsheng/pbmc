@@ -14,8 +14,7 @@ public:
 		std::istringstream input(formula);
 		load(input);
 		pbins.prepareRows();
-		pbins.preprocessRows();
-		if (pbins.inferredUnsat) return false;
+		if (pbins.unsat) return false;
 		pbins.computeVarCoeffScore(config.coef_tdscore, false);
 		setNbVars(pbins.vars, true);
 		copyPBInsPhase();

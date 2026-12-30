@@ -81,10 +81,10 @@ def check(solver, path, large=False):
 
 def check_routing(solver, path):
     cases = (
-        # n_t=2, K=3 after root preprocessing fixes x3 and x4.
+        # n_t=2, K=3 after native propagation fixes x3 and x4.
         ("below", 4, 3, ["+1 x1 +1 x2 +1 x3 +1 x4 >= 3",
                          "+1 x3 >= 1", "+1 x4 >= 1"], (True, False)),
-        # n_t=K=2 after root preprocessing fixes x3.
+        # n_t=K=2 after native propagation fixes x3.
         ("at", 3, 2, ["+1 x1 +1 x2 +1 x3 >= 2",
                       "+1 x1 +1 x2 -1 x3 >= 0", "+1 x3 >= 1"], (True, False)),
         # n_t=3, K=2 before branching. One branch assignment fixes the rest.
@@ -93,18 +93,19 @@ def check_routing(solver, path):
         # SC-LP at the root and SC in the smaller components after branching.
         ("cross", 3, 2, ["+1 x1 +1 x2 +1 x3 >= 1",
                          "-1 x1 -1 x2 -1 x3 >= -2"], (True, True)),
-        # x2 is free after fixing x1. It remains in the root variable list.
+        # x2 stays in the root variable list after fixing x1, but only one row remains.
         ("free in component", 4, 2, ["+1 x1 +1 x2 +1 x3 +1 x4 >= 1"] * 3 +
-         ["+1 x3 +1 x4 >= 1", "+1 x1 >= 1"], (False, True)),
+         ["+1 x3 +1 x4 >= 1", "+1 x1 >= 1"], (False, False)),
     )
     for name, n, k, rows, expected_calls in cases:
         path.write_text(f"* #variable= {n} #constraint= {len(rows)}\n" +
                         "".join(f"{row} ;\n" for row in rows))
         models = count_models(path)
+        sclp_only = (False, name not in ("below", "free in component"))
         profiles = [
             ("1:2:3:4:7:8:9:10", expected_calls, (False, False), True),
             ("1:2:3:4:6:7:8:9:10", (True, False), (False, False), False),
-            ("1:2:3:4:5:7:8:9:10", (False, True), (False, False), False),
+            ("1:2:3:4:5:7:8:9:10", sclp_only, (False, False), False),
             (OFF, (False, False), (False, False), False),
         ]
         if name in ("below", "at", "above"):
@@ -114,7 +115,7 @@ def check_routing(solver, path):
                 ("1:2:3:4:7:8:9", expected_calls, (False, allow_lp), True),
                 ("1:3:4:7:8:9:10", expected_calls, (allow_lp, False), True),
                 ("1:3:4:6:7:8:9", (True, False), (allow_lp, allow_lp), True),
-                ("1:3:4:5:7:8:9", (False, True), (allow_lp, allow_lp), True),
+                ("1:3:4:5:7:8:9", sclp_only, (allow_lp, allow_lp), True),
                 ("1:3:4:5:6:7:8:9", (False, False), (allow_lp, allow_lp), True),
             ))
         for ablation, calls, lp_calls, uses_k in profiles:
@@ -163,6 +164,29 @@ def check_gate_after_bicp(solver, path):
             raise AssertionError(f"{label}: did not use the variable count after BICP")
 
 
+def check_lp_row_gate(solver, path):
+    # The original support overlap gives K=2 in both cases. The tautological
+    # second row disappears before the first LP stage, while n_t stays at 4.
+    for second_row, expect_lp in ((">= 0", False), ("<= 2", True)):
+        path.write_text("* #variable= 4 #constraint= 2\n"
+                        "+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
+                        f"+1 x1 +1 x2 +1 x3 +1 x4 {second_row} ;\n")
+        models = count_models(path)
+        for ablation in ("", "5"):
+            label = f"LP row gate/{second_row}/ablation={ablation}"
+            result = subprocess.run(
+                [str(solver), "-heuristic=legacy", "-cache-max-cells=0",
+                 f"-ablation={ablation}", str(path)], text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, check=False, timeout=30,
+            )
+            if count(result, label) != models or stat(result.stdout, "Root K value", label) != 2:
+                raise AssertionError(f"{label}: unexpected count or root threshold")
+            for rule in ("SB-LP", "SC-LP", "RIR-LP"):
+                for metric in ("calls", "MIP calls"):
+                    if (stat(result.stdout, f"{rule} {metric}", label) > 0) != expect_lp:
+                        raise AssertionError(f"{label}: unexpected {rule} {metric}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--solver", required=True, type=Path)
@@ -200,6 +224,7 @@ def main():
         check(solver, path, large=True)
         check_routing(solver, path)
         check_gate_after_bicp(solver, path)
+        check_lp_row_gate(solver, path)
     print("Independent pooled root K, exact-MC oracles, and adaptive routing passed")
     return 0
 

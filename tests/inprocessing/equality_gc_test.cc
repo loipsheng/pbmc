@@ -29,8 +29,7 @@ public:
 		std::swap(constraints.front(), constraints.back());
 		for (const auto& old : before)
 			if (solverRef(old.first) != old.second) return false;
-		// Bind in reversed solver order. Add a root unit with no RowInfo,
-		// just like the inferred assignments imported after the formula.
+		// Bind in reversed solver order and test an extra unit outside the catalog.
 		if (addUnitConstraint(-3, rs::Origin::FORMULA).second == rs::ID_Unsat) return false;
 		import();
 		cmpmgr.init(nVars(), constraints, ca, rows_, &simp_rows_);
@@ -64,8 +63,7 @@ int main() {
 			"+1 x1 +1 x2 +1 x3 = 1 ;\n");
 	counter.load(input);
 	counter.pbins.prepareRows();
-	counter.pbins.preprocessRows();
-	if (counter.pbins.inferredUnsat) return 1;
+	if (counter.pbins.unsat) return 1;
 	counter.pbins.computeVarCoeffScore(counter.config.coef_tdscore, false);
 	counter.setNbVars(counter.pbins.vars, true);
 

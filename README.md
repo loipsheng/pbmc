@@ -13,11 +13,40 @@ sudo apt install build-essential cmake python3 xz-utils libgmp-dev libboost-dev
 make JOBS=4
 ```
 
-`JOBS=4` 允许最多四个构建任务并行。构建会准备随附的 GLPK，并在根目录生成 `./PBCSim`。可用 `make reviewer JOBS=4` 使用随附源码构建的 GMP。 [依赖与复现说明](utils/README.md)
+`JOBS=4` 允许最多四个构建任务并行。构建会准备随附的 GLPK，并在根目录生成计数器 `./PBCSim` 和外置预处理器 `./PBSim`。仅构建预处理器可用 `make pbsim JOBS=4`。可用 `make reviewer JOBS=4` 使用随附源码构建的 GMP。 [依赖与复现说明](utils/README.md)
 
 默认的 DHP-P 使用 PaToH。构建会查找本地 EDPLLSim 参考目录中的 PaToH，也支持 `make PBMC_PATOH_ROOT=/path/to/patoh`。在没有 PaToH 的环境中，`make PBMC_USE_PATOH=OFF` 构建以 VCIS 为默认启发式的版本。
 
-`make check` 运行回归，`make clean` 清理 `build/` 和 `./PBCSim`，保留本地依赖和数据集。
+`make check` 运行回归，`make clean` 清理 `build/`、`./PBCSim` 和 `./PBSim`，保留本地依赖和数据集。
+
+## 外置预处理器 PBSim
+
+```bash
+./PBSim -output /tmp/negated.pre.opb tests/examples/negated.opb
+./PBCSim /tmp/negated.pre.opb
+./PBSim -output /tmp/preprocessed tests/examples
+```
+
+`PBSim [-output PATH] INPUT` 接受单个 OPB 文件，或递归处理目录中的 `.opb` 文件并保留相对路径。默认输出路径为 `INPUT.preprocessed`，也支持 `-output=PATH`。输出不可覆盖原测例或位于输入目录内。批量处理时，标准错误流汇总四类结果、失败文件数和耗时。若有失败，退出码非零。
+
+[PBSim](pbsim/pbsim.cc) 对整个系统只调用一次根节点简化，不分解、不分支、不计算自适应 K。执行顺序为 BRS → BICP → SB-LP → CS+GCD → Cardinality → SC-LP → RPR → RSR → RUP → RIR-LP。系数强化只用 SC-LP。三个 LP 仍各自要求至少两条活动残余行，并沿用框架的数值检查。
+
+| 结果 | 输出内容 |
+|---|---|
+| 根层冲突 | `# known_count 0` |
+| 所有约束均已消去 | `# known_count N`，其中 N 为 2 的未固定变量数次方，零个未固定变量时为 1 |
+| 系统未变 | 逐字节复制原文件，保留约束顺序、项顺序、比较符和注释 |
+| 系统简化 | 新 OPB。消去固定变量，其余变量按原编号顺序从 1 连续编号。未出现在残余行中的自由变量仍计入文件头 |
+
+等式由 `addRows()` 调用 `addEq()` 展开。输出时，同一来源的两个方向若仍严格互补，就合并为等式。否则按原行顺序分别写出存活的方向。根层探测中只有一个假设冲突时，固定相反的文字并代入。输出不包含临时探测、学习理由或分支条件。
+
+`# known_count N` 是与 EDPLLSim 一致的终止标记，必须单独占一行，文件中不能再包含其他非空内容。PBCSim 读取后跳过预处理、K 计算和搜索，例如输出 `Number of solutions: 4 (solved by PBSim)`，省略搜索次数。普通 OPB 中以 `*` 开头的注释不会触发直接计数。接入其他 OPB 计数器时，应先识别标记并直接使用该计数。普通残余 OPB 不需要额外乘数，计数器应按文件头声明的变量总数计数。
+
+### 哪些步骤会循环
+
+- PBSim 和 PBCSim 共享 OPB 规范化、等式展开和 RoundingSat 原生传播。PBCSim 直接导入约束并在计数节点调用简化框架。读取 PBSim 的输出无需额外参数。
+- [finishAssignments()](src/core/simplify.cc) 在 BRS、BICP 或 SB-LP 产生新赋值时反复执行原生 UP 和 BRS，直至没有新赋值或发生冲突。SB-LP 建模时按代入后的右端饱和正系数，避免把过大的权重带入数值求解。该处理只作用于模型副本。
+- 每次调用框架时，BICP 和 SB-LP 各至多扫描一轮。后续缩系数和删行不会重新启动整套流程。例如 SC-LP 可以使先前无法基数化的约束满足基数化条件，下一次处理该行时才会应用这条规则。
 
 ## 数据集
 
@@ -40,7 +69,7 @@ make JOBS=4
 
 搜索统计依次显示 `Decompose count`、`Select_variable count`、`Total actions` 和 `Conflicts`。`Total actions` 是分解次数与变量选择次数之和。
 
-`Run time (s)` 从主程序入口开始计时，包含读取、预处理和搜索。
+`Run time (s)` 从主程序入口开始计时，包含读取、约束导入、简化和搜索。外置 PBSim 的耗时由其单独报告。
 
 ### 真实测例
 
@@ -75,7 +104,8 @@ make JOBS=4
 |---|---|---|
 | `-heuristic-seed=N` | 1 | PaToH 的分区种子 |
 | `-vs=0` 或 `-vs=1` | 1 | GPMC 评分选择规则。1 依次比较额外评分、出现频率和活动度，0 使用出现频率与额外评分的组合规则。动态 VCIS 要求 1 |
-| `-bj` / `-no-bj` | 开启 | 控制受限非顺序回跳 |
+| `-bj` / `-no-bj` | 开启 | 控制受限非顺序回跳。关闭后仍可学习和顺序回溯 |
+| `-simp-learn` / `-no-simp-learn` | 开启 | 控制 [BRS、BICP、RPR 及可由整数行解释的 LP 冲突学习](docs/inprocessing/simplification_conflict_learning_CN.md)。关闭后仍检测冲突并保留原生学习 |
 | `-bjthd=R` | 0.5 | 回跳目标层数与当前层数的比值阈值，取值 0 < R < 1 |
 | `-cpu-lim=N` | 无程序设置的上限 | 进程 CPU 时间限制，单位秒 |
 | `-mem-lim=N` | 无程序设置的上限 | 进程虚拟地址空间限制，单位 MiB |
@@ -119,12 +149,13 @@ make JOBS=4
 
 BRS 包含原生传播和基础 RIR，固定执行。其余技术可按下表编号消融。
 
-每个计数节点先执行 BRS，再按顺序执行一轮可选简化。BICP 和 SB-LP 在各自阶段内批量固定变量，并完成传播、代入和已满足行清理。SC 和 SC-LP 负责缩系数并检查改写行是否冲突。约束阶段和分解直接读取改写后的行。报告冲突时关闭该分支，其余未传播的约束随分量交给后续计数节点。只有无约束的单变量分量计为两个取值。
+每个计数节点先执行 BRS，再按顺序执行一轮可选简化。BICP 和 SB-LP 在各自阶段内批量固定变量，并完成传播、代入和已满足行清理。SC 和 SC-LP 负责缩系数并检查改写行是否冲突。约束阶段和分解直接读取改写后的行。发生冲突时，有可靠解释且满足保护层和分量条件的分支可回跳，其余按顺序回溯。未传播的约束随分量交给后续计数节点。只有无约束的单变量分量计为两个取值。
 
 SC 和 SC-LP 都启用，或 SB-LP、RIR-LP 中至少有一项启用时，从原始约束计算一次版本 A 的自适应阈值 `K`。原始等式计一行，根统计无需枚举行对。各规则在自己的入口读取当前分量列表里的未赋值变量数 `N`。
 
 - **系数阶段**在 SC 和 SC-LP 都启用时，`N <= K` 选 SC，`N > K` 选 SC-LP。只启用一种时直接运行该技术，两种都消融时跳过系数阶段。
 - **SB-LP 和 RIR-LP** 只在对应规则启用且 `N > K` 时追加。两项分别在 BICP 的赋值传播后和 RUP 的行清理后检查门槛。BICP、RUP 继续由各自的消融开关控制。 [公式与验证口径](docs/K/PBCSim_AdaptiveK_A_Codex.md)
+- **三个 LP 的共同条件**是当前分量至少有两条活动残余行。不足两条时跳过所选 LP，包括只启用 SC-LP 的消融配置。等式展开后的两个活动方向各计一行。
 
 | 编号 | 技术 | 编号 | 技术 |
 |---:|---|---:|---|
@@ -169,7 +200,8 @@ done < "benchmarks/${dataset}_order.txt"
 | 文件 | 内容 |
 |---|---|
 | `src/core/Main.cc` | 命令行和结果输出 |
-| `src/core/Instance.cc` | OPB 读取和根部预处理 |
+| `src/core/Instance.cc` | OPB 读取、规范化和系数评分 |
+| `pbsim/pbsim.cc` | 外置单轮简化和残余系统导出 |
 | `src/core/Counter.cc` | 搜索、传播和冲突处理 |
 | `src/core/ComponentManager.cc` | 分量分解 |
 | `src/core/ComponentCache.cc` | 分量缓存 |

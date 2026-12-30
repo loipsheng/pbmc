@@ -9,7 +9,8 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include "utils/Output.h"
 
 #include <iostream>
-#include <fstream>
+#include <unordered_map>
+#include <sstream>
 #include <vector>
 #include <algorithm>
 #include <limits>
@@ -36,10 +37,6 @@ static Int checkedNeg(Int value, const char* operation) {
 
 static Int checkedAdd(Int left, Int right, const char* operation) {
 	return checkedLong(mpz_class(left) + mpz_class(right), operation);
-}
-
-static Int checkedSub(Int left, Int right, const char* operation) {
-	return checkedLong(mpz_class(left) - mpz_class(right), operation);
 }
 
 void RootStats::print() const {
@@ -143,6 +140,19 @@ struct RootCollector {
 };
 
 } // namespace
+
+std::optional<mpz_class> GPMC::readKnownCount(std::istream& in) {
+	in >> std::ws;
+	if (in.peek() != '#') return std::nullopt;
+	std::string line, marker, name, value, extra;
+	std::getline(in, line);
+	std::istringstream comment(line);
+	if (!(comment >> marker >> name >> value) || marker != "#" || name != "known_count" ||
+			value.find_first_not_of("0123456789") != std::string::npos || (comment >> extra) ||
+			(in >> extra) || !in.eof())
+		throw std::invalid_argument("expected a standalone # known_count <nonnegative integer>");
+	return mpz_class(value, 10);
+}
 
 void PBInstance::load(istream& in, bool collect_features) {
 	*this = PBInstance{};
@@ -321,266 +331,4 @@ PBconstraint PBInstance::normalizeCoefficients(const PBconstraint& origConstrain
 	assert(allPositiveConstraint.coeffs.size() == origConstraint.coeffs.size());
 	allPositiveConstraint.sortDescendingCoeff(); // sorting according to descending coeff in place
 	return allPositiveConstraint;
-}
-
-void PBInstance::preprocessRows() {
-	std::unordered_map<rs::Var, bool> currentInferredAssignment = this->inferredAssignment;
-	std::vector<PBconstraint> updatedConstraintVector;
-	std::unordered_set<Int> removalSet; // indexes of constraints that needs to be modified (i.e. variable removed)
-	bool hasNextIter = true;
-	bool hasInfer = true;
-	bool hasAssign = true;
-	bool hasProbe = true;
-	// bool failedLitPerformed = false;
-
-	while(hasNextIter) {
-		hasInfer = false;
-		hasAssign = false;
-		hasProbe = false;
-		updatedConstraintVector.clear();
-		removalSet.clear();
-		
-		// loop through each variable
-		// set it to positive
-		// set it to negative
-		// compare inferred literal set
-		// if overlap then apply and remain change unchanged to false
-		for (Int i = 0; i < this->preparedRows.size(); i++) {
-			if (this->preparedRows.at(i).lits.size() == 1) {
-				inferAssignment(this->preparedRows.at(i), currentInferredAssignment);
-				removalSet.insert(i);
-			} else if (this->preparedRows.at(i).lits.size() == 0) {
-				// fully inferred
-				if (this->preparedRows.at(i).equals && this->preparedRows.at(i).rhs != 0) {
-					this->inferredUnsat = true;
-				}
-				if (!this->preparedRows.at(i).equals && this->preparedRows.at(i).rhs > 0) {
-					this->inferredUnsat = true;
-				}
-				removalSet.insert(i);
-			} else {
-				// more than 1 lits
-				// check if always sat (only for >= case)
-				if (!this->preparedRows.at(i).equals) {
-					bool clauseAlwaysTrue = checkAlwaysTrue(this->preparedRows.at(i));
-					if (clauseAlwaysTrue) { removalSet.insert(i); }
-				}
-			}
-		}
-		if (!removalSet.empty()) {hasInfer = true;}
-		// done inferring for current iteration, now apply to each clause
-		for (Int i=0; i < this->preparedRows.size(); i++) {
-			if (removalSet.find(i) != removalSet.end()) {
-				continue; // going to remove, so ignore for now
-			} else {
-				PBconstraint updatedConstraint;
-				updatedConstraint.constraintId = this->preparedRows.at(i).constraintId;
-				updatedConstraint.equals = this->preparedRows.at(i).equals;
-				Int updatedRhs = this->preparedRows.at(i).rhs;
-				for (Int j=0; j < this->preparedRows.at(i).lits.size(); j++) {
-					if ( currentInferredAssignment.find(std::abs(this->preparedRows.at(i).lits.at(j))) == currentInferredAssignment.end() ) {
-						Int updatedCoeff = this->preparedRows.at(i).coeffs.at(j);
-						Int updatedLit = this->preparedRows.at(i).lits.at(j);
-						updatedConstraint.coeffs.push_back(updatedCoeff);
-						updatedConstraint.lits.push_back(updatedLit);
-					} else {
-						Int currentVar = std::abs(this->preparedRows.at(i).lits.at(j));
-						Int appliedValue = this->preparedRows.at(i).coeffs.at(j);
-						if (currentInferredAssignment.at(currentVar) && (this->preparedRows.at(i).lits.at(j) < 0)) {
-							appliedValue = 0;
-						}
-						if (!currentInferredAssignment.at(currentVar) && (this->preparedRows.at(i).lits.at(j) > 0)) {
-							appliedValue = 0;
-						}
-						updatedRhs = checkedSub(
-								updatedRhs, appliedValue,
-								"applying inferred PB assignment");
-						hasAssign = true;
-					}
-					updatedConstraint.rhs = updatedRhs;
-				}
-				updatedConstraintVector.push_back(updatedConstraint);
-			}
-		}
-		this->preparedRows = updatedConstraintVector;
-
-		// adding probing infer here since that does not involve immediately modifying clauses, we just add to inferred assignments and propagate next iteration
-		std::unordered_set<Int> probeInferredAssignments = probeInferAssign(currentInferredAssignment, this->preparedRows);
-		if (!probeInferredAssignments.empty()) {
-			hasProbe = true;
-			for (Int inferredLit : probeInferredAssignments) {
-				addCheckInferredAssign(inferredLit, currentInferredAssignment);
-			}
-		}
-		//
-		// could potentially do failed literal test, but requires call to solver, at this stage solver is not initialized
-		//
-		if (!hasAssign && !hasInfer && !hasProbe) {
-			hasNextIter = false;
-		}
-	}
-	this->inferredAssignment = currentInferredAssignment;
-	return;
-}
-
-void PBInstance::inferAssignment(PBconstraint &constraint, std::unordered_map<rs::Var, bool> &inferredAssignmentMap) {
-	// This is called after positive-coefficient normalization.
-	const Int coeff = constraint.coeffs.at(0);
-	const Int rhs = constraint.rhs;
-	const Int lit = constraint.lits.at(0);
-	assert(coeff > 0);
-	if (constraint.equals) {
-		if (rhs == coeff) {
-			addCheckInferredAssign(lit, inferredAssignmentMap);
-		} else if (rhs == 0) {
-			addCheckInferredAssign(-lit, inferredAssignmentMap);
-		} else {
-			this->inferredUnsat = true;
-		}
-	} else {
-		if (rhs > coeff) {
-			this->inferredUnsat = true;
-		} else if (rhs > 0) {
-			addCheckInferredAssign(lit, inferredAssignmentMap);
-		}
-	}
-	return;
-}
-
-void PBInstance::addCheckInferredAssign(Int inferredLit, std::unordered_map<rs::Var, bool>&currentInferredAssignment) {
-	if (currentInferredAssignment.find(std::abs(inferredLit)) != currentInferredAssignment.end()) {
-		if (currentInferredAssignment[std::abs(inferredLit)] != (inferredLit > 0)) {
-			this->inferredUnsat = true;
-		}
-	} else {
-		currentInferredAssignment[std::abs(inferredLit)] = inferredLit > 0;
-	}
-	return;
-}
-
-bool PBInstance::checkAlwaysTrue(PBconstraint &constraint) {
-	// use only on >= clauses
-	assert(!constraint.equals);
-	bool alwaysTrue = false;
-	Int slack = constraint.rhs;
-	for (int i=0; i < constraint.coeffs.size(); i++) {
-		// loop through coefficients, change all to positive
-		if (constraint.coeffs.at(i) < 0) {
-			slack -= constraint.coeffs.at(i);
-		}
-	}
-	if (slack <= 0) {
-		alwaysTrue = true;
-	}
-	return alwaysTrue;
-}
-
-PBconstraint PBInstance::applyProbe(const PBconstraint &constraint, Int decLit) {
-	PBconstraint probeConstraint;
-	probeConstraint.equals = constraint.equals;
-	std::vector<Int> probeLits;
-	std::vector<Int> probeCoeffs;
-	Int probeRhs = constraint.rhs;
-	for (int i=0; i < constraint.lits.size(); i++) {
-		if (std::abs(constraint.lits.at(i)) != std::abs(decLit)) {
-			probeLits.push_back(constraint.lits.at(i));
-			probeCoeffs.push_back(constraint.coeffs.at(i));
-		} else {
-			if (constraint.lits.at(i) == decLit) {
-				probeRhs = checkedSub(
-						probeRhs, constraint.coeffs.at(i),
-						"applying PB probe assignment");
-			}
-		}
-	}
-	probeConstraint.rhs = probeRhs;
-	probeConstraint.lits = probeLits;
-	probeConstraint.coeffs = probeCoeffs;
-	return probeConstraint;
-}
-
-std::pair<Int, bool> PBInstance::inferProbe(PBconstraint &constraint) {
-	// should be unit clause here
-	bool isSat = true;
-	Int inferredLit = 0;
-	if (constraint.lits.empty()) {
-		isSat = constraint.equals ? constraint.rhs == 0 : constraint.rhs <= 0;
-		return std::make_pair(inferredLit, isSat);
-	}
-
-	const Int coeff = constraint.coeffs.at(0);
-	const Int rhs = constraint.rhs;
-	const Int lit = constraint.lits.at(0);
-	assert(coeff > 0);
-	if (constraint.equals) {
-		if (rhs == coeff) {
-			inferredLit = lit;
-		} else if (rhs == 0) {
-			inferredLit = -lit;
-		} else {
-			isSat = false;
-		}
-	} else {
-		if (rhs > coeff) {
-			isSat = false;
-		} else if (rhs > 0) {
-			inferredLit = lit;
-		}
-	}
-	return std::make_pair(inferredLit, isSat);
-}
-
-std::unordered_set<Int> PBInstance::probeInferAssign(std::unordered_map<rs::Var, bool> &inferredAssignmentMap, std::vector<PBconstraint> &constraintVector) {
-	std::unordered_set<Int> probeInferredAssignment;
-	for (Int var = 1; var <= this->vars; var++) {
-		if (inferredAssignmentMap.find(var) == inferredAssignmentMap.end()) {
-			for (const PBconstraint &constraint : constraintVector) {
-				// only need to look at clauses with exactly 2 literals (set 1 and infer the other)
-				if (constraint.lits.size() == 2) {
-					// check if worth probing
-					if (std::abs(constraint.lits.at(0)) == var || std::abs(constraint.lits.at(1)) == var) {
-						// probe pos literal
-						PBconstraint posProbeConstraint = applyProbe(constraint, var);
-						std::pair<Int, bool> posProbeResult = inferProbe(posProbeConstraint);
-						Int posProbeLit = posProbeResult.first;
-						bool posSat = posProbeResult.second;
-						// probe neg literal
-						PBconstraint negProbeConstraint = applyProbe(constraint, -var);
-						std::pair<Int, bool> negProbeResult = inferProbe(negProbeConstraint);
-						Int negProbeLit = negProbeResult.first;
-						bool negSat = negProbeResult.second;
-						// infer from probe results
-						if (!posSat && !negSat) {
-							this->inferredUnsat = true;
-						} else if (!posSat) {
-							if (this->inferredAssignment.find(var) == this->inferredAssignment.end()) {
-								this->inferredAssignment[var] = false;
-							} else {
-								if (this->inferredAssignment[var] == true) {
-									this->inferredUnsat = true;
-								}
-							}
-						} else if (!negSat) {
-							if (this->inferredAssignment.find(var) == this->inferredAssignment.end()) {
-								this->inferredAssignment[var] = true;
-							} else {
-								if (this->inferredAssignment[var] == false) {
-									this->inferredUnsat = true;
-								}
-							}
-						} else {
-							// both probes sat so can infer
-							if (posProbeLit != 0 && negProbeLit != 0) {
-								// using 0 to mean undecidable
-								if (posProbeLit == negProbeLit) {
-									probeInferredAssignment.insert(posProbeLit);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return probeInferredAssignment;
 }

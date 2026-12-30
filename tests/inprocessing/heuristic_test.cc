@@ -59,7 +59,6 @@ public:
             "+1 x1 +1 x2 >= 1 ;\n+1 x2 +1 x3 >= 1 ;\n");
         load(input);
         pbins.prepareRows();
-        pbins.preprocessRows();
         pbins.computeVarCoeffScore(config.coef_tdscore, false);
         setNbVars(pbins.vars, true);
         copyPBInsPhase();

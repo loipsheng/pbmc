@@ -52,7 +52,7 @@ void ComponentManager::init(int nvars,
 			if (row_binds_[version] != clid_Undef) throw logic_error("duplicate component row");
 			row_binds_[version] = id;
 		} else {
-			// Extra solver rows (e.g. inferred units) have no simplifier version.
+			// Extra solver rows have no simplifier version.
 			auto& extra = extra_rows_.emplace_back();
 			extra.state = RowState::ATTACHED;
 			extra.solver_id = constraint.id;
@@ -286,11 +286,14 @@ ReferenceKey ComponentManager::referenceKey(
 }
 
 void ComponentManager::initComponentStack(int nvars, int nlongcls) {
+	for (auto* component : comp_stack_) delete component;
 	comp_stack_.clear();
+	proof_budget_ = {std::max<size_t>(1024, 8 * static_cast<size_t>(nvars))};
 	comp_stack_.reserve(nvars + 1);
 	comp_stack_.push_back(new Component(nvars, nlongcls));
 
 	Component & orig = *(comp_stack_[0]);
+	orig.scope_ = next_scope_++;
 	for(Var  v = 0; v < nvars; v++)    orig.pushVar(v);
 	orig.closeVar();
 	for(ClID c = 0; c < nlongcls; c++) orig.pushClID(c);
@@ -402,6 +405,12 @@ int ComponentManager::splitComponent(const vec<lbool>& assigns){
 			if (comp_stack_[i]->nVars()< comp_stack_[j]->nVars())
 				std::swap(comp_stack_[i], comp_stack_[j]);
 
+	// Assign stack ownership after ordering. Cache IDs and addresses may be reused.
+	for (size_t i = oldtop; i < comp_stack_.size(); ++i) {
+		auto& child = *comp_stack_[i];
+		child.scope_ = nontrivial_components > 1 ? next_scope_++ : targetcomp.scope();
+		child.scope_root_ = nontrivial_components > 1 ? i : targetcomp.scope_root_;
+	}
 	components += comp_stack_.size() - oldtop;
 	if(comp_stack_.size() != oldtop) num_try_split++;
 	return comp_stack_.size() - oldtop;

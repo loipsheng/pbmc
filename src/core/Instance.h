@@ -8,8 +8,7 @@ Use of this source code is governed by an MIT-style license that can be found in
 #define Instance_h
 
 #include <vector>
-#include <unordered_map>
-#include <unordered_set>
+#include <optional>
 #include "core/SolverTypes.h"
 
 #include <gmpxx.h>
@@ -18,6 +17,9 @@ Use of this source code is governed by an MIT-style license that can be found in
 #include "pbconstraint.h" // for constraint representation in pbinstance
 
 namespace GPMC {
+
+// EDPLLSim's terminal file format. Ordinary OPB input remains unread.
+std::optional<mpz_class> readKnownCount(std::istream& in);
 
 struct RootStats {
 	int declared_vars = 0;
@@ -42,11 +44,10 @@ struct RootStats {
 
 class PBInstance {
 public:
-	RootStats root; // parsed before normalization, inference and equality expansion
+	RootStats root; // parsed before normalization and equality expansion
 
 	void load(std::istream& in, bool collect_features = true);
 	void prepareRows();
-	void preprocessRows();
 	void computeVarCoeffScore(double maxCoeffScore, bool alternating = false);
 
 	int vars = 0;
@@ -54,18 +55,10 @@ public:
 	std::vector<PBconstraint> preparedRows;
 	std::vector<double> varCoeffScores; // indexed by zero-based variable ID
 	std::vector<int> phase; // zero-based variable ID
-	std::unordered_map<rs::Var, bool> inferredAssignment;
 	bool unsat = false;
-	bool inferredUnsat = false;
 
 private:
 	PBconstraint normalizeCoefficients(const PBconstraint& origConstraint);
-	void inferAssignment(PBconstraint &constraint, std::unordered_map<rs::Var, bool> &inferredAssignmentMap);
-	void addCheckInferredAssign(Int inferredLit, std::unordered_map<rs::Var, bool>&currentInferredAssignment);
-	bool checkAlwaysTrue(PBconstraint& constraint);
-	std::unordered_set<Int> probeInferAssign(std::unordered_map<rs::Var, bool> &inferredAssignmentMap, std::vector<PBconstraint> &constraintVector);
-	PBconstraint applyProbe(const PBconstraint &constraint, Int decLit);
-	std::pair<Int, bool> inferProbe(PBconstraint &constraint);
 };
 
 

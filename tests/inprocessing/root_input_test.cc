@@ -32,10 +32,9 @@ int main() {
 					input.clauses[0].lits[1] == -1 && input.clauses[2].coeffs[0] == -2,
 					"feature collection changed original parser output");
 			input.prepareRows();
-			input.preprocessRows();
 			require(input.root.rows == 3 && input.root.nnz == 2 &&
 					input.root.equalities == 1 && input.root.seconds == original.seconds,
-					"preprocessing rewrote the root snapshot");
+					"normalization rewrote the root snapshot");
 		}
 		{
 			GPMC::PBInstance input;
@@ -75,12 +74,11 @@ int main() {
 					"x1 >= 1 ;\nx1 x2 >= 2 ;\n>= 1 ;\n");
 			input.load(first);
 			input.prepareRows();
-			input.preprocessRows();
 			require(input.unsat && input.root.incidence_wedges == 1, "bad reload fixture");
 			std::istringstream second("* #variable= 3 #constraint= 1\n"
 					"0 x2 +2 x1 0 x2 -3 ~x3 >= 0;\n");
 			input.load(second, false);
-			require(!input.unsat && !input.inferredUnsat && input.inferredAssignment.empty() &&
+			require(!input.unsat &&
 					input.preparedRows.empty() && input.clauses.size() == 1 &&
 					input.clauses[0].lits == std::vector<Int>{1, -3} &&
 					input.clauses[0].coeffs == std::vector<Int>{2, -3} &&

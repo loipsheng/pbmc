@@ -13,7 +13,7 @@ namespace GPMC {
 using namespace Glucose;
 
 
-// Optional stages in execution order. BRS is a fixed prerequisite.
+// Stable ablation IDs. BRS is a fixed prerequisite.
 enum class SimpRule : std::uint8_t {
 	BICP = 1,
 	SBLP = 2,
@@ -32,12 +32,14 @@ struct ConfigCounter {
 	bool backjump;
 	bool simplify_learning = true;
 	bool adaptive_k = true;
+	// Both root preprocessing and recursive components use the same fast paths.
+	bool indexed_redundancy = true;
 	double bj_threshold;
 	std::unordered_set<SimpRule> ablation;
 	bool disabled(SimpRule rule) const { return ablation.count(rule) != 0; }
 	bool needsRootK() const {
 		if (!adaptive_k) return false;
-		return !disabled(SimpRule::SBLP) || !disabled(SimpRule::RIRLP) ||
+		return !disabled(SimpRule::SBLP) ||
 				(!disabled(SimpRule::SC) && !disabled(SimpRule::SCLP));
 	}
 	std::string td_outfile;

@@ -94,6 +94,8 @@ int main() {
 	for (auto rule : {GPMC::SimpRule::SC, GPMC::SimpRule::RSR}) {
 		GPMC::Configuration options;
 		options.cm.cacheMaxCells = 0;
+		// The reference RSR scan must still cover every pair without the bitset.
+		if (rule == GPMC::SimpRule::RSR) options.cntr.indexed_redundancy = false;
 		for (int id = 1; id <= 10; ++id)
 			if (id != static_cast<int>(rule))
 				options.cntr.ablation.insert(static_cast<GPMC::SimpRule>(id));

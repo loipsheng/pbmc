@@ -32,6 +32,13 @@ public:
 		return !runPropagationWithoutLearnt(true);
 	}
 
+	bool fractionalBackbone() {
+		// x1=0, x2=x3=1/2 witnesses the LP endpoint but no Boolean model.
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				trail.empty() && simp_stats.sblp_calls == 1 &&
+				simp_stats.sblp_lp_calls == 0;
+	}
+
 	bool rootBackbone() {
 		const GPMC::SimpResult result = simplifyNode();
 		return result.status == GPMC::SimpStatus::ROW_REMOVED &&
@@ -60,7 +67,7 @@ public:
 		for (int i = 1; i <= n; ++i)
 			if (!rs::isTrue(Level, i % 2 ? i : -i)) return false;
 		return Pos[n + 1] == rs::INF && !numeric_reasons_ && simp_stats.sblp_implied == n &&
-				simp_stats.sblp_sum_fixed == n - 1 && simp_stats.sblp_mip_calls == 3;
+				simp_stats.sblp_sum_fixed == n - 1 && simp_stats.sblp_lp_calls == 3;
 	}
 
 	bool guardedReasonRollback() {
@@ -94,7 +101,7 @@ public:
 		const auto before = trail;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				trail == before && simp_stats.sblp_candidates == 0 &&
-				simp_stats.sblp_implied == 0 && simp_stats.sblp_mip_calls > 0;
+				simp_stats.sblp_implied == 0 && simp_stats.sblp_lp_calls > 0;
 	}
 
 	bool infeasibleModel(bool feasible) {
@@ -111,32 +118,32 @@ public:
 		const std::vector<rs::Lit> trail_before = trail;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				trail == trail_before && simp_stats.sblp_numeric_rejected == 1 &&
-				simp_stats.sblp_mip_calls == 0 && simp_stats.sblp_glpk_seconds == 0;
+				simp_stats.sblp_lp_calls == 0 && simp_stats.sblp_glpk_seconds == 0;
 	}
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sblp_targets == 17 && simp_stats.sblp_mip_calls > 0 &&
-				simp_stats.sblp_mip_calls <= 18 &&
+				simp_stats.sblp_targets == 17 && simp_stats.sblp_lp_calls > 0 &&
+				simp_stats.sblp_lp_calls <= 34 &&
 				simp_stats.sblp_implied == 0;
 	}
 
 	bool repeatScan() {
 		if (!scanAll()) return false;
-		const auto calls = simp_stats.sblp_mip_calls;
+		const auto calls = simp_stats.sblp_lp_calls;
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sblp_targets == 34 && simp_stats.sblp_mip_calls == 2 * calls;
+				simp_stats.sblp_targets == 34 && simp_stats.sblp_lp_calls == 2 * calls;
 	}
 
 	bool wideProof() { return rootBackbone(); }
 
 	bool repeatModels(unsigned iterations) {
-		const auto before = simp_stats.sblp_mip_calls;
+		const auto before = simp_stats.sblp_lp_calls;
 		const auto saved_trail = trail;
 		const auto saved_reasons = Reason;
 		for (unsigned i = 0; i < iterations; ++i)
 			if (simplifyNode().status != GPMC::SimpStatus::UNCHANGED) return false;
-		return simp_stats.sblp_mip_calls >= before + 2 * iterations &&
+		return simp_stats.sblp_lp_calls >= before + 2 * iterations &&
 				trail == saved_trail && Reason == saved_reasons && simp_stats.sblp_implied == 0;
 	}
 
@@ -162,34 +169,42 @@ GPMC::Configuration config(bool disabled = false) {
 	return result;
 }
 
-constexpr const char* kBackbone =
+constexpr const char* kFractional =
 		"* #variable= 3 #constraint= 4\n"
 		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
 		"+1 x1 +1 x2 +1 ~x3 >= 1 ;\n"
 		"+1 x1 +1 ~x2 +1 x3 >= 1 ;\n"
 		"+1 x1 +1 ~x2 +1 ~x3 >= 1 ;\n";
 
+// Each complementary pair implies a lower bound of 1/2 on the shared literal.
+constexpr const char* kBackbone =
+		"* #variable= 3 #constraint= 4\n"
+		"+1 x1 +1 x2 >= 1 ;\n"
+		"+1 x1 +1 ~x2 >= 1 ;\n"
+		"+1 x1 +1 x3 >= 1 ;\n"
+		"+1 x1 +1 ~x3 >= 1 ;\n";
+
 constexpr const char* kGuarded =
 		"* #variable= 4 #constraint= 4\n"
-		"+1 ~x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n"
-		"+1 ~x1 +1 x2 +1 x3 +1 ~x4 >= 1 ;\n"
-		"+1 ~x1 +1 x2 +1 ~x3 +1 x4 >= 1 ;\n"
-		"+1 ~x1 +1 x2 +1 ~x3 +1 ~x4 >= 1 ;\n";
+		"+1 ~x1 +1 x2 +1 x3 >= 1 ;\n"
+		"+1 ~x1 +1 x2 +1 ~x3 >= 1 ;\n"
+		"+1 ~x1 +1 x2 +1 x4 >= 1 ;\n"
+		"+1 ~x1 +1 x2 +1 ~x4 >= 1 ;\n";
 
 constexpr const char* kEquality =
 		"* #variable= 4 #constraint= 5\n"
 		"+1 x1 +1 x2 = 1 ;\n"
-		"+1 ~x2 +1 x3 +1 x4 >= 1 ;\n"
-		"+1 ~x2 +1 x3 +1 ~x4 >= 1 ;\n"
-		"+1 ~x2 +1 ~x3 +1 x4 >= 1 ;\n"
-		"+1 ~x2 +1 ~x3 +1 ~x4 >= 1 ;\n";
+		"+1 ~x2 +1 x3 >= 1 ;\n"
+		"+1 ~x2 +1 ~x3 >= 1 ;\n"
+		"+1 ~x2 +1 x4 >= 1 ;\n"
+		"+1 ~x2 +1 ~x4 >= 1 ;\n";
 
 constexpr const char* kLargeExact =
 		"* #variable= 6 #constraint= 6\n"
-		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
-		"+1 x1 +1 x2 +1 ~x3 >= 1 ;\n"
-		"+1 x1 +1 ~x2 +1 x3 >= 1 ;\n"
-		"+1 x1 +1 ~x2 +1 ~x3 >= 1 ;\n"
+		"+1 x1 +1 x2 >= 1 ;\n"
+		"+1 x1 +1 ~x2 >= 1 ;\n"
+		"+1 x1 +1 x3 >= 1 ;\n"
+		"+1 x1 +1 ~x3 >= 1 ;\n"
 		"+3000000000 x4 +2999999999 x5 +1 x6 >= 3000000000 ;\n"
 		"+1 x5 >= 1 ;\n";
 
@@ -197,7 +212,7 @@ constexpr const char* kInexact =
 		"* #variable= 3 #constraint= 2\n"
 		"+9007199254740993 x1 +9007199254740992 x2 +1 x3 "
 		">= 9007199254740993 ;\n"
-		"+1 x1 +1 x2 +1 x3 >= 1 ;\n";
+		"+1 x1 +1 x2 >= 1 ;\n";
 
 constexpr const char* kNoProof =
 		"* #variable= 2 #constraint= 2\n"
@@ -211,7 +226,7 @@ std::string scanFormula() {
 	std::ostringstream row;
 	for (int variable = 1; variable <= 17; ++variable)
 		row << "+1 x" << variable << ' ';
-	row << ">= 1 ;\n";
+	row << ">= 9 ;\n";
 	return "* #variable= 17 #constraint= 2\n" + row.str() + row.str();
 }
 
@@ -265,6 +280,12 @@ static int memoryRegression() {
 
 int main(int argc, char** argv) {
 	if (argc == 2 && std::string(argv[1]) == "--memory") return memoryRegression();
+	{
+		auto options = config();
+		SblpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(kFractional) || !counter.fractionalBackbone()) return 32;
+	}
 	for (bool learning : {true, false}) for (int n : {2, 32}) {
 		auto options = config();
 		options.cntr.simplify_learning = learning;
@@ -278,14 +299,14 @@ int main(int argc, char** argv) {
 		counter.init();
 		const std::string formula =
 				"* #variable= 6 #constraint= 8\n"
-				"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
-				"+1 x1 +1 x2 +1 ~x3 >= 1 ;\n"
-				"+1 x1 +1 ~x2 +1 x3 >= 1 ;\n"
-				"+1 x1 +1 ~x2 +1 ~x3 >= 1 ;\n"
-				"+1 ~x4 +1 x5 +1 x6 >= 1 ;\n"
-				"+1 ~x4 +1 x5 +1 ~x6 >= 1 ;\n"
-				"+1 ~x4 +1 ~x5 +1 x6 >= 1 ;\n"
-				"+1 ~x4 +1 ~x5 +1 ~x6 >= 1 ;\n";
+				"+1 x1 +1 x2 >= 1 ;\n"
+				"+1 x1 +1 ~x2 >= 1 ;\n"
+				"+1 x1 +1 x3 >= 1 ;\n"
+				"+1 x1 +1 ~x3 >= 1 ;\n"
+				"+1 ~x4 +1 x5 >= 1 ;\n"
+				"+1 ~x4 +1 ~x5 >= 1 ;\n"
+				"+1 ~x4 +1 x6 >= 1 ;\n"
+				"+1 ~x4 +1 ~x6 >= 1 ;\n";
 		if (!counter.prepare(formula) || !counter.batchBackbones()) return 15;
 	}
 

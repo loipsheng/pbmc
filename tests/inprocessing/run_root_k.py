@@ -39,7 +39,7 @@ def expected(path):
     score = shrink * pooled
     raw = n * (1 - score)
     k = (2 * raw.numerator + raw.denominator) // (2 * raw.denominator)
-    return {"Root K state": "complete", "Root K policy": "SC/SC-LP + SB-LP/RIR-LP",
+    return {"Root K state": "complete", "Root K policy": "SC/SC-LP + SB-LP",
             "Root K formula": "pooled-shrink", "Root K n0": str(n),
             "Root K m0": str(len(rows)), "Root K s0": str(sum(map(len, supports))),
             "Root K W": str(intersection), "Root K D": str(union),
@@ -110,13 +110,17 @@ def check_routing(solver, path):
         ]
         if name in ("below", "at", "above"):
             allow_lp = name == "above"
+            # At N=Kv two inequalities remain. Only the "below" case
+            # has fewer than two rows. RIR-LP no longer consults Kv.
+            allow_rir = name != "below"
             profiles.extend((
-                ("1:3:4:7:8:9", expected_calls, (allow_lp, allow_lp), True),
-                ("1:2:3:4:7:8:9", expected_calls, (False, allow_lp), True),
+                ("1:3:4:7:8:9", expected_calls, (allow_lp, allow_rir), True),
+                ("1:2:3:4:7:8:9", expected_calls, (False, allow_rir), True),
                 ("1:3:4:7:8:9:10", expected_calls, (allow_lp, False), True),
-                ("1:3:4:6:7:8:9", (True, False), (allow_lp, allow_lp), True),
-                ("1:3:4:5:7:8:9", sclp_only, (allow_lp, allow_lp), True),
-                ("1:3:4:5:6:7:8:9", (False, False), (allow_lp, allow_lp), True),
+                ("1:3:4:6:7:8:9", (True, False), (allow_lp, allow_rir), True),
+                ("1:3:4:5:7:8:9", sclp_only, (allow_lp, allow_rir), True),
+                ("1:3:4:5:6:7:8:9", (False, False), (allow_lp, allow_rir), True),
+                ("1:2:3:4:5:6:7:8:9", (False, False), (False, allow_rir), False),
             ))
         for ablation, calls, lp_calls, uses_k in profiles:
             label = f"{name}/ablation={ablation}"
@@ -140,6 +144,27 @@ def check_routing(solver, path):
                               for rule in ("SB-LP", "RIR-LP"))
             if actual_lp != lp_calls:
                 raise AssertionError(f"{label}: SB-LP/RIR-LP called={actual_lp}, expected {lp_calls}")
+
+
+def check_constraint_gate(solver, path):
+    # x4 is unmentioned and x5 cancels. All net widths and Kc are 3. All rows disappear on either root decision once
+    # propagated, so the above-limit case cannot call RIR in a child.
+    for m in (2, 3, 4):
+        path.write_text(f"* #variable= 5 #constraint= {m}\n" +
+                        "2 x1 -1 x2 -1 x3 +1 x5 -1 x5 >= 0 ;\n" * (m-1) +
+                        "-2 x1 +1 x2 +1 x3 >= 0 ;\n")
+        for rup in (False, True):
+            disabled = "1:2:3:4:5:6:7:8" + ("" if rup else ":9")
+            result = subprocess.run([str(solver), "-heuristic=legacy", "-vs=0",
+                                     f"-ablation={disabled}", str(path)], text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+            label = f"M={m}, RUP={rup}"
+            assert count(result, label) == count_models(path)
+            assert stat(result.stdout, "RIR-LP Kc", label) == 3
+            assert "Root K state" not in result.stdout
+            # With RUP disabled all duplicate directions stay in the model.
+            # With RUP enabled it reduces the four-row case below the cap.
+            assert (stat(result.stdout, "RIR-LP calls", label) > 0) == (rup or m <= 3), label
 
 
 def check_gate_after_bicp(solver, path):
@@ -182,8 +207,10 @@ def check_lp_row_gate(solver, path):
             if count(result, label) != models or stat(result.stdout, "Root K value", label) != 2:
                 raise AssertionError(f"{label}: unexpected count or root threshold")
             for rule in ("SB-LP", "SC-LP", "RIR-LP"):
-                for metric in ("calls", "MIP calls"):
-                    if (stat(result.stdout, f"{rule} {metric}", label) > 0) != expect_lp:
+                # Unit coefficients enter SC-LP but need no optimization.
+                for metric, expected in (("calls", expect_lp),
+                                         ("LP calls", expect_lp and rule != "SC-LP")):
+                    if (stat(result.stdout, f"{rule} {metric}", label) > 0) != expected:
                         raise AssertionError(f"{label}: unexpected {rule} {metric}")
 
 
@@ -223,6 +250,7 @@ def main():
         path.write_text("* #variable= 2 #constraint= 700\n" + "+1 x1 +1 x2 >= 1 ;\n" * 700)
         check(solver, path, large=True)
         check_routing(solver, path)
+        check_constraint_gate(solver, path)
         check_gate_after_bicp(solver, path)
         check_lp_row_gate(solver, path)
     print("Independent pooled root K, exact-MC oracles, and adaptive routing passed")

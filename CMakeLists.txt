@@ -275,7 +275,7 @@ if(BUILD_TESTING)
     target_include_directories(rirlp-test PRIVATE ${PBMC_GLPK_INCLUDE_DIR})
     target_compile_definitions(rirlp-test PRIVATE PBMC_TEST_GLPK_BOUNDS=1)
     set_property(TARGET rirlp-test APPEND_STRING PROPERTY LINK_FLAGS
-      " -Wl,--wrap=glp_simplex -Wl,--wrap=glp_intopt")
+      " -Wl,--wrap=glp_simplex")
   endif()
   add_test(NAME gate_5_lp3_rirlp_unit COMMAND rirlp-test)
 

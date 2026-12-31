@@ -108,8 +108,9 @@ Result preprocess(std::istream& input) {
 	GPMC::Configuration options;
 	options.cm.cacheMaxCells = 0;
 	options.cm.heuristic = GPMC::BranchHeuristic::Legacy;
-	options.cntr.adaptive_k = false;
-	options.cntr.ablation = {GPMC::SimpRule::SC};
+	// Kv controls SB-LP and SC versus SC-LP. RIR-LP uses Kc independently.
+	options.cntr.adaptive_k = true;
+	options.cntr.ablation.clear();
 	return RootPass(options).run(input);
 }
 

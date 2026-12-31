@@ -119,9 +119,10 @@ public:
 	bool scWakesNormalization() {
 		config.ablation.erase(GPMC::SimpRule::SC);
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED ||
-				simp_stats.sc_commits != 1 || scans() != 0) return false;
-		return stable() && simp_stats.card_commits > 0 && simp_stats.card_rows > 0 &&
-				simp_stats.norm_wakes >= 2;
+				simp_stats.sc_commits != 1 || simp_stats.card_commits != 1 ||
+				simp_stats.card_rows == 0) return false;
+		// Cardinality must consume the rewrite before this pass returns.
+		return stable() && simp_stats.card_commits == 1 && simp_stats.norm_wakes >= 2;
 	}
 
 	bool equalityAndGC() {

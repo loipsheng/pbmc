@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 
 from mc_oracle import count_models
 from run_gate_4b import count, stat
-from run_gate_5_lp1 import backbone_formula
+from run_gate_5_lp1 import lp_backbone_formula
 from run_gate_5_lp2 import joint_formula
 from run_gate_5_lp3 import redundant_formula
 from run_rpr_opposite import OFF, run
@@ -45,10 +45,12 @@ def check(solver, path, rule, cache, disabled=False):
             raise AssertionError(f"{label}: invalid GLPK/other timer split")
         if f"{name} exact checks" in result.stdout or f"{name} exact time" in result.stdout:
             raise AssertionError(f"{label}: removed secondary PB verification still exposed")
+        if f"{name} MIP calls" in result.stdout:
+            raise AssertionError(f"{label}: unexpected integer optimization")
         if disabled or not compiled or identifier != rule:
             if any((total, glpk, other)):
                 raise AssertionError(f"{label}: disabled rule accrued time")
-        elif stat(result.stdout, f"{name} MIP calls", label) == 0:
+        elif stat(result.stdout, f"{name} LP calls", label) == 0:
             raise AssertionError(f"{label}: GLPK was not exercised")
 
 
@@ -57,7 +59,7 @@ def main():
     parser.add_argument("--solver", required=True, type=Path)
     solver = parser.parse_args().solver.resolve()
     formulas = {
-        2: backbone_formula(False, False, 0),
+        2: lp_backbone_formula(),
         6: joint_formula((False, False, False, False)),
         10: redundant_formula((False, False, False, False)),
     }

@@ -46,7 +46,7 @@ struct SimpResult {
 	// A failed assumption, or the positive variable probed in both polarities.
 	rs::Lit first_probe = 0, second_probe = 0;
 	std::vector<rs::Lit> probe_decisions{}; // empty selects the real decision prefix
-	bool mipConflict() const {
+	bool lpConflict() const {
 		return conflict == ConflictKind::SbModel || conflict == ConflictKind::ScHelpers ||
 				conflict == ConflictKind::RirHelpers || conflict == ConflictKind::RirUpper;
 	}
@@ -124,7 +124,7 @@ struct SimpStats {
 	std::uint64_t nodes = 0;
 	std::uint64_t learned = 0, learned_literals = 0, learned_jumps = 0;
 	std::uint64_t learned_pruned = 0, learned_attached = 0, local_conflicts = 0, peak_scope_proofs = 0;
-	std::uint64_t mip_learned = 0, mip_local = 0;
+	std::uint64_t lp_learned = 0, lp_local = 0;
 	std::uint64_t norm_wakes = 0;
 	std::uint64_t norm_occurrences = 0;
 	std::uint64_t reason_terms = 0, reason_shortened = 0, reason_removed = 0;
@@ -156,7 +156,7 @@ struct SimpStats {
 	std::uint64_t sblp_rows = 0;
 	std::uint64_t sblp_variables = 0;
 	std::uint64_t sblp_targets = 0;
-	std::uint64_t sblp_mip_calls = 0, sblp_sum_fixed = 0;
+	std::uint64_t sblp_lp_calls = 0, sblp_sum_fixed = 0;
 	std::uint64_t sblp_candidates = 0;
 	std::uint64_t sblp_numeric_rejected = 0;
 	std::uint64_t sblp_unknown = 0;
@@ -170,7 +170,7 @@ struct SimpStats {
 	std::uint64_t sclp_rows = 0;
 	std::uint64_t sclp_terms = 0;
 	std::uint64_t sclp_targets = 0;
-	std::uint64_t sclp_mip_calls = 0;
+	std::uint64_t sclp_lp_calls = 0;
 	std::uint64_t sclp_candidates = 0;
 	std::uint64_t sclp_numeric_rejected = 0;
 	std::uint64_t sclp_unknown = 0;
@@ -183,7 +183,7 @@ struct SimpStats {
 	std::uint64_t rirlp_rows = 0;
 	std::uint64_t rirlp_equality_rows = 0;
 	std::uint64_t rirlp_targets = 0;
-	std::uint64_t rirlp_mip_calls = 0;
+	std::uint64_t rirlp_lp_calls = 0;
 	std::uint64_t rirlp_candidates = 0;
 	std::uint64_t rirlp_numeric_rejected = 0;
 	std::uint64_t rirlp_unknown = 0;
@@ -317,7 +317,7 @@ class PBcounter;
 
 class Simplifier {
 	friend class PBcounter;
-	struct MipSystem;
+	struct LpSystem;
 	struct ProbeBatch;
 	struct CurrentRow {
 		PBconstraint content;
@@ -359,8 +359,9 @@ private:
 	static SimpResult sclp(PBcounter& counter);
 	static SimpResult rpr(PBcounter& counter);
 	static SimpResult rsr(PBcounter& counter);
-	static SimpResult rup(PBcounter& counter);
-	static SimpResult rirlp(PBcounter& counter);
+	struct RirInput;
+	static SimpResult rup(PBcounter& counter, RirInput& input);
+	static SimpResult rirlp(PBcounter& counter, RirInput& input);
 };
 
 } // namespace GPMC

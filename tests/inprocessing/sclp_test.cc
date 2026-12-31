@@ -36,7 +36,7 @@ public:
 			// decision, exercises BRS conflict and rollback independently.
 			PBconstraint changed = rows_[0].content;
 			for (size_t i = 0; i < changed.lits.size(); ++i)
-				if (changed.lits[i] == 1) changed.coeffs[i] = 1;
+				if (changed.lits[i] == 1) changed.coeffs[i] = 3;
 			if (!simp_rows_.set(rows_[0], changed, true, decisionLevel())) return false;
 			decide(-2);
 			if (runPropagationWithoutLearnt(true)) return false;
@@ -134,9 +134,15 @@ public:
 				simp_stats.sclp_commits == 0 && Reason == reasons;
 	}
 
+	bool skipsUnitRows() {
+		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
+				simp_stats.sclp_calls == 1 && !simp_stats.sclp_rows &&
+				!simp_stats.sclp_lp_calls;
+	}
+
 	bool skipsSingleRow() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sclp_calls == 0 && simp_stats.sclp_mip_calls == 0 &&
+				simp_stats.sclp_calls == 0 && simp_stats.sclp_lp_calls == 0 &&
 				simp_stats.sclp_candidates == 0 && simp_rows_.size() == 0;
 	}
 
@@ -148,7 +154,7 @@ public:
 	bool scansWithoutFullModelProbe() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_targets == 2 && simp_stats.sclp_terms == 6 &&
-				simp_stats.sclp_mip_calls == 2 && simp_stats.sclp_conflicts == 0;
+				simp_stats.sclp_lp_calls == 2 && simp_stats.sclp_conflicts == 0;
 	}
 
 	bool infeasibleHelpers() {
@@ -156,27 +162,25 @@ public:
 		return result.status == GPMC::SimpStatus::CONFLICT &&
 				result.conflict == GPMC::ConflictKind::ScHelpers &&
 				result.conflict_rows == std::vector<RowVersionID>({rows_[1].version, rows_[2].version}) &&
-				simp_stats.sclp_mip_calls == 1 && simp_stats.sclp_conflicts == 1;
+				simp_stats.sclp_lp_calls == 1 && simp_stats.sclp_conflicts == 1;
 	}
 
-	bool reuseAfterRewrite() {
+	bool fractionalHelperBound() {
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
 		const auto* row = simp_rows_.find(rows_.front().version);
-		// The helpers force ~x2. After shrinking x1, the same solution
-		// witnesses that ~x2 needs no second solve, even when x1 is true.
-		return row && coefficient(*row, 1) == 1 && coefficient(*row, -2) == 2 &&
-				simp_stats.sclp_mip_calls == 3 && simp_stats.sclp_coefficients == 1 &&
+		// The helpers imply ~x2 >= 1/2. The first coefficient can drop to 2.
+		return row && coefficient(*row, 1) == 2 && coefficient(*row, -2) == 2 &&
+				simp_stats.sclp_lp_calls == 2 && simp_stats.sclp_coefficients == 1 &&
 				simp_stats.brs_calls == 1 && trail.empty();
 	}
 
 	bool consecutiveReductions() {
 		if (simplifyNode().status != GPMC::SimpStatus::ROW_CHANGED) return false;
 		const auto* row = simp_rows_.find(rows_.front().version);
-		// The first witness cannot rule out reducing x2. The next one
-		// rules out reducing x3, which the helpers force to one.
+		// x3 >= 1/2 gives a rounded contribution of 2 for its weight of 3.
 		return row && coefficient(*row, -1) == 2 && coefficient(*row, 2) == 2 &&
-				coefficient(*row, 3) == 2 && simp_stats.sclp_coefficients == 2 &&
-				simp_stats.sclp_mip_calls == 4 && simp_stats.sclp_commits == 1;
+				coefficient(*row, 3) == 3 && simp_stats.sclp_coefficients == 2 &&
+				simp_stats.sclp_lp_calls == 3 && simp_stats.sclp_commits == 1;
 	}
 
 	bool rollback() {
@@ -193,21 +197,21 @@ public:
 	bool rejectsInexactDouble() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_numeric_rejected == 1 &&
-				simp_stats.sclp_mip_calls == 0 && simp_rows_.size() == 0 &&
+				simp_stats.sclp_lp_calls == 0 && simp_rows_.size() == 0 &&
 				simp_stats.sclp_glpk_seconds == 0;
 	}
 
 	bool wideScan() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
-				simp_stats.sclp_targets == 65 && simp_stats.sclp_terms == 130 &&
-				simp_stats.sclp_mip_calls == 65 &&
+				simp_stats.sclp_targets == 65 && simp_stats.sclp_terms == 195 &&
+				simp_stats.sclp_lp_calls == 65 &&
 				simp_rows_.size() == 0 && trail.empty();
 	}
 
 	bool scanAll() {
 		return simplifyNode().status == GPMC::SimpStatus::UNCHANGED &&
 				simp_stats.sclp_commits == 0 && simp_stats.sclp_targets == 9 &&
-				simp_stats.sclp_terms == 18 && simp_stats.sclp_mip_calls == 9;
+				simp_stats.sclp_terms == 27 && simp_stats.sclp_lp_calls == 9;
 	}
 
 
@@ -255,28 +259,37 @@ constexpr const char* kFalseOverlay =
 		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
 		"+1 x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n";
 
-std::string scanFormula(int variables = 10) {
+std::string scanFormula(int variables = 10, bool units = false) {
 	std::ostringstream out;
-	out << "* #variable= " << variables << " #constraint= " << variables - 1 << '\n';
-	for (int variable = 1; variable < variables; ++variable)
-		out << "+1 x" << variable << " +1 x" << variables << " >= 1 ;\n";
+	out << "* #variable= " << variables + !units << " #constraint= " << variables - 1 << '\n';
+	for (int variable = 1; variable < variables; ++variable) {
+		out << (units ? "+1 x" : "+2 x") << variable << " +1 x" << variables;
+		if (units) out << " >= 1 ;\n";
+		else out << " +1 x" << variables + 1 << " >= 2 ;\n";
+	}
 	return out.str();
 }
 
 int main() {
 	{
 		auto options = config();
-		SclpCounter counter(options); counter.init();
-		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
-				"+3 x1 +2 ~x2 +1 x3 +1 x4 >= 3 ;\n"
-				"+1 ~x2 +1 x5 >= 1 ;\n"
-				"+1 ~x2 +1 ~x5 >= 1 ;\n") || !counter.reuseAfterRewrite()) return 35;
+		SclpCounter counter(options);
+		counter.init();
+		if (!counter.prepare(scanFormula(66, true)) || !counter.skipsUnitRows()) return 37;
 	}
 	{
 		auto options = config();
 		SclpCounter counter(options); counter.init();
 		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
-				"+4 ~x1 +3 x2 +2 x3 +1 x4 >= 4 ;\n"
+				"+3 x1 +2 ~x2 +1 x3 +1 x4 >= 3 ;\n"
+				"+1 ~x2 +1 x5 >= 1 ;\n"
+				"+1 ~x2 +1 ~x5 >= 1 ;\n") || !counter.fractionalHelperBound()) return 35;
+	}
+	{
+		auto options = config();
+		SclpCounter counter(options); counter.init();
+		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
+				"+4 ~x1 +3 x2 +3 x3 +1 x4 >= 4 ;\n"
 				"+1 x3 +1 x5 >= 1 ;\n"
 				"+1 x3 +1 ~x5 >= 1 ;\n") || !counter.consecutiveReductions()) return 36;
 	}
@@ -286,14 +299,12 @@ int main() {
 		SclpCounter counter(options);
 		counter.init();
 		std::ostringstream formula;
-		formula << "* #variable= 10 #constraint= 10\n";
+		formula << "* #variable= 10 #constraint= 6\n";
 		for (int base : {0, 5}) {
-			formula << "+3 x" << base + 1 << " +2 x" << base + 2
+			formula << "+3 x" << base + 1 << " +3 x" << base + 2
 					<< " +1 x" << base + 3 << " >= 3 ;\n";
-			for (const char* left : {"", "~"})
-				for (const char* right : {"", "~"})
-					formula << "+1 x" << base + 2 << " +1 " << left << 'x' << base + 4
-							<< " +1 " << right << 'x' << base + 5 << " >= 1 ;\n";
+			for (const char* sign : {"", "~"})
+				formula << "+1 x" << base + 2 << " +1 " << sign << 'x' << base + 4 << " >= 1 ;\n";
 		}
 		if (!counter.prepare(formula.str()) || !counter.splitsWithoutClosingOverlays()) return 31;
 	}
@@ -303,16 +314,16 @@ int main() {
 		SclpCounter counter(options);
 		counter.init();
 		if (!counter.prepare("* #variable= 3 #constraint= 2\n"
-				"+1 x1 +1 x2 +1 x3 >= 2 ;\n"
-				"+1 ~x1 +1 ~x2 +1 ~x3 >= 2 ;\n") ||
+				"+2 x1 +1 x2 +1 x3 >= 2 ;\n"
+				"+2 ~x1 +1 ~x2 +1 ~x3 >= 2 ;\n") ||
 				!counter.scansWithoutFullModelProbe()) return 32;
 	}
 	{
 		auto options = config();
 		SclpCounter counter(options);
 		counter.init();
-		if (!counter.prepare("* #variable= 5 #constraint= 3\n"
-				"+1 x4 +1 x5 >= 1 ;\n"
+		if (!counter.prepare("* #variable= 6 #constraint= 3\n"
+				"+2 x4 +1 x5 +1 x6 >= 2 ;\n"
 				"+1 x1 +1 x2 +1 x3 >= 2 ;\n"
 				"+1 ~x1 +1 ~x2 +1 ~x3 >= 2 ;\n") ||
 				!counter.infeasibleHelpers()) return 33;
@@ -328,12 +339,11 @@ int main() {
 
 	for (bool conflict : {false, true}) {
 		auto options = config(); SclpCounter counter(options); counter.init();
-		if (!counter.prepare("* #variable= 5 #constraint= 5\n"
-				"+3 x1 +2 x2 +1 x3 >= 3 ;\n"
-				"+1 x2 +1 x4 +1 x5 >= 1 ;\n"
-				"+1 x2 +1 x4 +1 ~x5 >= 1 ;\n"
-				"+1 x2 +1 ~x4 +1 x5 >= 1 ;\n"
-				"+1 x2 +1 ~x4 +1 ~x5 >= 1 ;\n") ||
+		// The two helpers imply x2 >= 1/4, without a native UP conflict at x2=0.
+		if (!counter.prepare("* #variable= 6 #constraint= 3\n"
+				"+5 x1 +5 x2 +1 x3 >= 5 ;\n"
+				"+2 x2 +1 x4 +1 x5 +1 x6 >= 2 ;\n"
+				"+2 x2 +1 ~x4 +1 ~x5 +1 ~x6 >= 2 ;\n") ||
 				!counter.overlayClosure(conflict)) return 30;
 	}
 

@@ -60,7 +60,7 @@ void PBcounter::load(std::istream& in)
 {
 	root_k = {};
 	const bool needs_k = config.needsRootK();
-	pbins.load(in, needs_k || detailedOutput());
+	pbins.load(in, needs_k || !config.disabled(SimpRule::RIRLP) || detailedOutput());
 	if (needs_k)
 		root_k.compute(pbins.root);
 
@@ -764,7 +764,7 @@ bool PBcounter::decisionSupport(std::vector<rs::Lit> facts, int prefix,
 
 // Build a clause as its forbidden conjunction of true, signed global decisions.
 // The simplifier still owns the live row versions here. Only literal values
-// survive rollback. No ClID, local MIP column or solver offset is retained.
+// survive rollback. No ClID, local LP column or solver offset is retained.
 std::vector<rs::Lit> PBcounter::explainSimplification(const SimpResult& result) {
 	const auto kind = result.conflict;
 	if (!config.simplify_learning || !decisionLevel()) return {};
@@ -789,7 +789,7 @@ std::vector<rs::Lit> PBcounter::explainSimplification(const SimpResult& result) 
 		}
 		if (numeric_reasons_ || numeric_overlay_level_ != rs::INF) return {};
 		prefix = decisionLevel();
-	} else if (kind == ConflictKind::RprBounds || result.mipConflict()) {
+	} else if (kind == ConflictKind::RprBounds || result.lpConflict()) {
 		if (!collectRowSumFacts(result.conflict_rows, prefix, facts, kind == ConflictKind::RprBounds))
 			return {};
 	} else {
@@ -934,9 +934,9 @@ btStateT PBcounter::resolveSimplification(const SimpResult& result) {
 	conflict_visit_.serial = 0;
 	cmpmgr.bumpHeuristicRows(result.conflict_rows);
 	auto proof = explainSimplification(result);
-	if (result.mipConflict()) {
-		if (proof.empty()) ++simp_stats.mip_local;
-		else ++simp_stats.mip_learned;
+	if (result.lpConflict()) {
+		if (proof.empty()) ++simp_stats.lp_local;
+		else ++simp_stats.lp_learned;
 	}
 	if (proof.empty()) {
 		++simp_stats.local_conflicts;
@@ -1068,6 +1068,8 @@ void PBcounter::printStats() const
 		if(progress != INIT) {
 			pbins.root.print();
 			root_k.print(pbins.root);
+			if (!config.disabled(SimpRule::RIRLP))
+				printf("c o RIR-LP Kc               = %" PRIu64 "\n", pbins.root.kc);
 		}
 		if(progress == COMPLETED || progress == FAILED) {
 			printf("c o [Statistics]\n");
@@ -1092,8 +1094,8 @@ void PBcounter::printStats() const
 				printf("c o simplification attached = %" PRIu64 "\n", simp_stats.learned_attached);
 				printf("c o simplification pruned   = %" PRIu64 "\n", simp_stats.learned_pruned);
 				printf("c o simplification local    = %" PRIu64 "\n", simp_stats.local_conflicts);
-				printf("c o MIP conflict learned    = %" PRIu64 "\n", simp_stats.mip_learned);
-				printf("c o MIP conflict local      = %" PRIu64 "\n", simp_stats.mip_local);
+				printf("c o LP conflict  learned    = %" PRIu64 "\n", simp_stats.lp_learned);
+				printf("c o LP conflict  local      = %" PRIu64 "\n", simp_stats.lp_local);
 				printf("c o peak scope proofs       = %" PRIu64 "\n", simp_stats.peak_scope_proofs);
 				printf("c o proof budget slots      = %zu\n", cmpmgr.proofBudget().limit);
 				printf("c o proof peak slots        = %zu\n", cmpmgr.proofBudget().peak);
@@ -1137,7 +1139,7 @@ void PBcounter::printStats() const
 				printf("c o SB-LP rows              = %-11"PRIu64"\n", simp_stats.sblp_rows);
 				printf("c o SB-LP variables         = %-11"PRIu64"\n", simp_stats.sblp_variables);
 				printf("c o SB-LP targets           = %-11"PRIu64"\n", simp_stats.sblp_targets);
-				printf("c o SB-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sblp_mip_calls);
+				printf("c o SB-LP LP calls          = %-11"PRIu64"\n", simp_stats.sblp_lp_calls);
 				printf("c o SB-LP sum fixed         = %" PRIu64 "\n", simp_stats.sblp_sum_fixed);
 				printf("c o SB-LP candidates        = %-11"PRIu64"\n", simp_stats.sblp_candidates);
 				printf("c o SB-LP numeric rejected  = %-11"PRIu64"\n", simp_stats.sblp_numeric_rejected);
@@ -1152,7 +1154,7 @@ void PBcounter::printStats() const
 				printf("c o SC-LP rows              = %-11"PRIu64"\n", simp_stats.sclp_rows);
 				printf("c o SC-LP target terms      = %-11"PRIu64"\n", simp_stats.sclp_terms);
 				printf("c o SC-LP targets           = %-11"PRIu64"\n", simp_stats.sclp_targets);
-				printf("c o SC-LP MIP calls         = %-11"PRIu64"\n", simp_stats.sclp_mip_calls);
+				printf("c o SC-LP LP calls          = %-11"PRIu64"\n", simp_stats.sclp_lp_calls);
 				printf("c o SC-LP candidates        = %-11"PRIu64"\n", simp_stats.sclp_candidates);
 				printf("c o SC-LP numeric rejected  = %-11"PRIu64"\n", simp_stats.sclp_numeric_rejected);
 				printf("c o SC-LP unknown           = %-11"PRIu64"\n", simp_stats.sclp_unknown);
@@ -1165,7 +1167,7 @@ void PBcounter::printStats() const
 				printf("c o RIR-LP rows             = %-11"PRIu64"\n", simp_stats.rirlp_rows);
 				printf("c o RIR-LP equality rows    = %-11"PRIu64"\n", simp_stats.rirlp_equality_rows);
 				printf("c o RIR-LP targets          = %-11"PRIu64"\n", simp_stats.rirlp_targets);
-				printf("c o RIR-LP MIP calls        = %-11"PRIu64"\n", simp_stats.rirlp_mip_calls);
+				printf("c o RIR-LP LP calls         = %-11"PRIu64"\n", simp_stats.rirlp_lp_calls);
 				printf("c o RIR-LP candidates       = %-11"PRIu64"\n", simp_stats.rirlp_candidates);
 				printf("c o RIR-LP numeric rejected = %-11"PRIu64"\n", simp_stats.rirlp_numeric_rejected);
 				printf("c o RIR-LP unknown          = %-11"PRIu64"\n", simp_stats.rirlp_unknown);

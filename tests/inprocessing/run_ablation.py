@@ -15,7 +15,7 @@ from compare_lp import check_counts, run
 from pbmc_output import parse_count, parse_stats
 from mc_oracle import count_models
 from run_gate_4b import stat
-from run_gate_5_lp1 import backbone_formula
+from run_gate_5_lp1 import lp_backbone_formula
 from run_gate_5_lp2 import joint_formula
 from run_gate_5_lp3 import redundant_formula
 
@@ -42,7 +42,7 @@ def main():
             assert failed["status"] == "error" and "count" not in failed
     with tempfile.TemporaryDirectory(prefix="pbmc-ablation-") as directory:
         path = Path(directory) / "input.opb"
-        for rule, formula in (("sblp", backbone_formula(False, False, 0)),
+        for rule, formula in (("sblp", lp_backbone_formula()),
                               ("sclp", joint_formula((False,) * 4)),
                               ("rirlp", redundant_formula((False,) * 4))):
             path.write_text(formula)
@@ -53,7 +53,8 @@ def main():
                 name = {"sblp": "SB-LP", "sclp": "SC-LP", "rirlp": "RIR-LP"}[rule]
                 compiled = result["stats"]["LP backend"] == "GLPK"
                 if compiled:
-                    assert stat(result["output"], f"{name} MIP calls", rule) > 0
+                    assert stat(result["output"], f"{name} LP calls", rule) > 0
+                    assert f"{name} MIP calls" not in result["output"]
                 else:
                     assert stat(result["output"], f"{name} calls", rule) == 0
                 off = run(solver, path, "off", 30, cache)
@@ -63,7 +64,7 @@ def main():
                 for label in ("SB-LP", "SC-LP", "RIR-LP"):
                     assert stat(off["output"], f"{label} calls", "off") == 0
                 check_counts([result, off])
-        path.write_text(backbone_formula(False, False, 0))
+        path.write_text(lp_backbone_formula())
 
         def cli(*flags):
             return subprocess.run([str(solver), "-heuristic=legacy", "-vs=0", *flags, str(path)],

@@ -68,7 +68,18 @@ public:
 				qhead == static_cast<int>(trail.size()) &&
 				rs::isTrue(Level, 2) && rs::isTrue(Level, 4) &&
 				simp_stats.bicp_common >= 2 && simp_stats.bicp_implied == 2 &&
-				simp_stats.bicp_calls == 1;
+				simp_stats.bicp_calls == 2;
+	}
+
+	bool probeFixpoint() {
+		const auto result = simplifyNode();
+		// Each pair exposes the next one. The last open row requires a
+		// final, unproductive scan which must preserve the earlier removals.
+		return result.status == GPMC::SimpStatus::ROW_REMOVED && !result.solved &&
+				qhead == static_cast<int>(trail.size()) && trail.size() == 3 &&
+				rs::isTrue(Level, 2) && rs::isTrue(Level, 4) && rs::isTrue(Level, 6) &&
+				simp_stats.bicp_calls == 4 && simp_stats.bicp_implied == 3 &&
+				simp_stats.brs_removed_rows == 6;
 	}
 
 	bool reportsNativeConflict() {
@@ -160,6 +171,18 @@ int main() {
 				"+1 ~x1 +1 x2 +1 x3 >= 2 ;\n"
 				"+1 ~x2 +1 x4 >= 1 ;\n";
 		if (!counter.prepare(formula) || !counter.commonImplication()) return 2;
+	}
+	{
+		GPMC::Configuration config = bicpConfig();
+		TestCounter counter(config);
+		counter.init();
+		const std::string formula =
+				"* #variable= 7 #constraint= 7\n"
+				"x1 x2 >= 1 ;\n~x1 x2 >= 1 ;\n"
+				"~x2 x3 x4 >= 1 ;\n~x2 ~x3 x4 >= 1 ;\n"
+				"~x4 x5 x6 >= 1 ;\n~x4 ~x5 x6 >= 1 ;\n"
+				"x1 x7 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.probeFixpoint()) return 6;
 	}
 	{
 		GPMC::Configuration config = bicpConfig();

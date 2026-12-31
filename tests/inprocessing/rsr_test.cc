@@ -7,6 +7,7 @@
 
 class RsrCounter final : public GPMC::PBcounter {
 public:
+	using PBcounter::simplifyNode;
 	explicit RsrCounter(GPMC::Configuration& config) : PBcounter(config) {}
 
 	bool prepare(const std::string& formula) {
@@ -187,6 +188,37 @@ GPMC::Configuration config(uint64_t cache, bool disable_rsr = false) {
 }
 
 int main() {
+	// Test RSR in isolation, before Cardinality can turn these rows into
+	// unit-weight clauses. Only the first signed subset may delete a row.
+	{
+		auto options = config(20);
+		RsrCounter counter(options);
+		counter.init();
+		const char* formula = "* #variable= 4 #constraint= 2\n"
+				"3 ~x1 5 x2 >= 2 ;\n"
+				"4 ~x1 6 x2 7 x3 >= 3 ;\n";
+		if (!counter.prepare(formula) || !counter.removesSecond() ||
+				counter.simp_stats.rsr_pairs != 0) return 12;
+	}
+	{
+		auto options = config(20);
+		RsrCounter counter(options);
+		counter.init();
+		std::string formula = "* #variable= 3 #constraint= 128\n";
+		for (int i = 0; i < 128; ++i) formula += "~x1 x2 x3 >= 1 ;\n";
+		if (!counter.prepare(formula) || !counter.batchDuplicates()) return 13;
+	}
+	// Non-clause helpers must still reach indexed targets via the PB pass.
+	for (bool reverse : {false, true}) {
+		auto options = config(20);
+		RsrCounter counter(options);
+		counter.init();
+		std::string a = "x1 x2 x3 >= 2 ;\n", b = "x1 x2 x4 >= 1 ;\n";
+		std::string formula = "* #variable= 6 #constraint= 3\n"
+				+ (reverse ? b + a : a + b) + "x5 x6 >= 1 ;\n";
+		if (!counter.prepare(formula) || counter.simplifyNode().status != GPMC::SimpStatus::ROW_REMOVED ||
+				counter.simp_stats.rsr_removed_rows != 1 || counter.simp_stats.rsr_checks != 2) return 14;
+	}
 	{
 		GPMC::Configuration options = config(20);
 		RsrCounter counter(options);

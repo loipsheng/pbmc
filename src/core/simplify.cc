@@ -1,4 +1,5 @@
 #include <gmpxx.h>
+#include <boost/dynamic_bitset.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -86,7 +87,7 @@ void RootK::print(const RootStats& root) const {
 	const mpq_class jreg = shrink * jpool;
 	printf("c o [Root K diagnostics]\n");
 	printf("c o Root K state           = complete\n");
-	printf("c o Root K policy          = SC/SC-LP + SB-LP/RIR-LP\n");
+	printf("c o Root K policy          = SC/SC-LP + SB-LP\n");
 	printf("c o Root K formula         = pooled-shrink\n");
 	printf("c o Root K n0              = %"PRIu64"\n", root.active_vars);
 	printf("c o Root K m0              = %"PRIu64"\n", root.rows);
@@ -140,10 +141,11 @@ struct GlpkOutput {
 	~GlpkOutput() { glp_term_out(previous); }
 };
 
-enum class MipState : std::uint8_t { OPTIMAL, INFEASIBLE, UNKNOWN };
+enum class LpState : std::uint8_t { BOUNDED, INFEASIBLE, UNKNOWN };
 
-struct MipResult {
-	MipState state = MipState::UNKNOWN;
+struct LpResult {
+	LpState state = LpState::UNKNOWN;
+	// Integer lower (MIN) / upper (MAX) bound from the LP.
 	double objective = 0.0;
 };
 
@@ -153,11 +155,11 @@ static bool exactDouble(rs::BigVal value) {
 	return value <= limit;
 }
 
-struct MipVariables {
+struct LpVariables {
 	std::vector<rs::Var> variables;
 	std::unordered_map<rs::Var, int> columns;
 
-	MipVariables(Component& component, const std::vector<int>& positions) {
+	LpVariables(Component& component, const std::vector<int>& positions) {
 		variables.reserve(component.nVars());
 		columns.reserve(component.nVars());
 		for (int i = 0; i < component.nVars(); ++i) {
@@ -169,14 +171,14 @@ struct MipVariables {
 	}
 };
 
-struct MipRow {
+struct LpRow {
 	std::map<int, rs::BigVal> terms;
 	rs::BigVal degree = 0;
 };
 
-static bool mipRow(const PBconstraint& row,
+static bool lpRow(const PBconstraint& row,
 		const std::unordered_map<rs::Var, int>& columns,
-		MipRow& result, const char* rule) {
+		LpRow& result, const char* rule) {
 	result.degree = row.rhs;
 	for (size_t i = 0; i < row.lits.size(); ++i) {
 		const rs::Lit literal = static_cast<rs::Lit>(row.lits[i]);
@@ -209,11 +211,11 @@ static bool mipRow(const PBconstraint& row,
 	return exactDouble(result.degree);
 }
 
-using MipPtr = std::unique_ptr<glp_prob, decltype(&glp_delete_prob)>;
+using LpPtr = std::unique_ptr<glp_prob, decltype(&glp_delete_prob)>;
 
-static MipPtr mipModel(
-		const std::vector<MipRow>& rows, size_t variables) {
-	MipPtr lp(nullptr, &glp_delete_prob);
+static LpPtr lpModel(
+		const std::vector<LpRow>& rows, size_t variables) {
+	LpPtr lp(nullptr, &glp_delete_prob);
 	const size_t row_count = rows.size();
 	// GLPK 4.65 API dimensions; full scans must not overflow or call xerror().
 	if (row_count == 0 || variables == 0 || row_count > 100000000 || variables > 100000000)
@@ -235,7 +237,7 @@ static MipPtr mipModel(
 	for (size_t column = 0; column < variables; ++column) {
 		// Assigned variables were substituted into the residual RHS.
 		glp_set_col_bnds(lp.get(), column + 1, GLP_DB, 0.0, 1.0);
-		glp_set_col_kind(lp.get(), column + 1, GLP_IV);
+		glp_set_col_kind(lp.get(), column + 1, GLP_CV);
 	}
 
 	std::vector<int> row_index(1, 0);
@@ -267,29 +269,65 @@ static bool integerObjective(double value, rs::BigVal& result) {
 	return true;
 }
 
-static void stopMip(glp_tree* tree, void*) {
-	if (stopped()) glp_ios_terminate(tree);
-}
-
-struct MipParameters {
+struct LpParameters {
 	glp_smcp simplex;
-	glp_iocp integer;
 
-	MipParameters() {
+	LpParameters() {
 		glp_init_smcp(&simplex);
 		simplex.msg_lev = GLP_MSG_OFF;
-		glp_init_iocp(&integer);
-		integer.msg_lev = GLP_MSG_OFF;
-		integer.cb_func = stopMip;
 	}
 };
 
-static MipResult optimize(
-		glp_prob* lp, MipParameters& parameters, int direction,
-		double& seconds) {
+// Certify a bound on min sign*c*x, with sign=-1 for maximization. GLPK's
+// prices are only suggestions. For any sign-compatible row weights y,
+//   sign*c*x >= y*b + min_{l <= z <= u} (sign*c - y*A)*z.
+// The box correction covers all dual residuals, even for an inaccurate basis.
+// All model data are exactly representable integers; GMP also represents the
+// chosen binary floating-point prices exactly. Round only the final bound.
+static LpResult relaxationBound(glp_prob* lp, int direction, double trivial) {
+	const int sign = direction == GLP_MIN ? 1 : -1;
+	// A floating-point estimate can only skip work and keep a known box bound.
+	if (sign * glp_get_obj_val(lp) <= sign * trivial)
+		return {LpState::BOUNDED, trivial};
+	const int n = glp_get_num_cols(lp);
+	std::vector<mpq_class> residual(n + 1);
+	for (int j = 1; j <= n; ++j)
+		residual[j] = sign * glp_get_obj_coef(lp, j);
+	mpq_class bound = sign * glp_get_obj_coef(lp, 0);
+	std::vector<int> columns(n + 1);
+	std::vector<double> values(n + 1);
+	for (int i = 1; i <= glp_get_num_rows(lp); ++i) {
+		const double price = sign * glp_get_row_dual(lp, i);
+		if (!std::isfinite(price)) return {};
+		const int type = glp_get_row_type(lp, i);
+		// In particular, never use a disabled target or a deleted row.
+		if (!((type == GLP_LO && price > 0) || (type == GLP_UP && price < 0))) continue;
+		const mpq_class y(price);
+		bound += y * mpq_class(price > 0 ? glp_get_row_lb(lp, i) : glp_get_row_ub(lp, i));
+		const int length = glp_get_mat_row(lp, i, columns.data(), values.data());
+		for (int k = 1; k <= length; ++k)
+			residual[columns[k]] -= y * mpq_class(values[k]);
+	}
+	for (int j = 1; j <= n; ++j) {
+		// Columns are either [0,1] or fixed by an earlier SB-LP proof.
+		const double endpoint = residual[j] < 0 ? glp_get_col_ub(lp, j) : glp_get_col_lb(lp, j);
+		if (endpoint == 1) bound += residual[j];
+		else if (endpoint != 0) return {};
+	}
+	mpz_class rounded;
+	mpz_cdiv_q(rounded.get_mpz_t(), bound.get_num_mpz_t(), bound.get_den_mpz_t());
+	if (mpz_sizeinbase(rounded.get_mpz_t(), 2) > 54) return {};
+	const double value = rounded.get_d();
+	if (std::fabs(value) > 9007199254740992.0 || mpz_class(value) != rounded) return {};
+	return {LpState::BOUNDED, sign * std::max(value, sign * trivial)};
+}
+
+static LpResult optimize(
+		glp_prob* lp, LpParameters& parameters, int direction,
+		double& seconds, double trivial) {
 	SimpClock clock(seconds);
 	checkStop();
-	MipResult result;
+	LpResult result;
 	glp_set_obj_dir(lp, direction);
 	const int simplex_result = glp_simplex(lp, &parameters.simplex);
 	if (simplex_result == GLP_EBOUND)
@@ -297,24 +335,14 @@ static MipResult optimize(
 	checkStop();
 	if (simplex_result == GLP_ENOPFS || simplex_result == GLP_ENOFEAS ||
 			(simplex_result == 0 && glp_get_status(lp) == GLP_NOFEAS)) {
-		result.state = MipState::INFEASIBLE;
+		// Only exact LP infeasibility may justify a conflict or a row deletion.
+		if (glp_exact(lp, &parameters.simplex) != 0 ||
+				glp_get_status(lp) != GLP_NOFEAS) return {};
+		result.state = LpState::INFEASIBLE;
 		return result;
 	}
 	if (simplex_result != 0 || glp_get_status(lp) != GLP_OPT) return result;
-
-	const int integer_result = glp_intopt(lp, &parameters.integer);
-	if (integer_result == GLP_EBOUND)
-		throw std::logic_error("GLPK glp_intopt: GLP_EBOUND (invalid model bounds)");
-	checkStop();
-	if (integer_result == GLP_ENOPFS || integer_result == GLP_ENOFEAS ||
-			(integer_result == 0 && glp_mip_status(lp) == GLP_NOFEAS)) {
-		result.state = MipState::INFEASIBLE;
-		return result;
-	}
-	if (integer_result != 0 || glp_mip_status(lp) != GLP_OPT) return result;
-	result.state = MipState::OPTIMAL;
-	result.objective = glp_mip_obj_val(lp);
-	return result;
+	return relaxationBound(lp, direction, trivial);
 }
 
 bool SimpRows::same(
@@ -876,7 +904,17 @@ SimpResult Simplifier::finishAssignments(PBcounter& counter, rs::CeSuper& native
 }
 
 SimpResult Simplifier::bicp(PBcounter& counter, rs::CeSuper& native_conflict) {
-	return finishAssignments(counter, native_conflict, probeVariables(counter));
+	bool removed = false;
+	for (;;) {
+		// Each batch probes the same base trail. Only committed assignments
+		// (including UP/BRS consequences) can enable another round.
+		const auto before = counter.trail.size();
+		auto result = finishAssignments(counter, native_conflict, probeVariables(counter));
+		if (result.solved || result.status == SimpStatus::CONFLICT) return result;
+		removed |= result.status == SimpStatus::ROW_REMOVED;
+		if (counter.trail.size() == before)
+			return {removed ? SimpStatus::ROW_REMOVED : SimpStatus::UNCHANGED};
+	}
 }
 
 SimpResult Simplifier::sblp(PBcounter& counter, rs::CeSuper& native_conflict) {
@@ -1135,15 +1173,15 @@ SimpResult Simplifier::probeVariables(PBcounter& counter) {
 }
 
 // Share the construction code only. Each stage reads the latest residual rows.
-struct Simplifier::MipSystem {
+struct Simplifier::LpSystem {
 	struct Row {
 		RowVersionID version;
 		PBconstraint residual;
 	};
-	MipVariables local;
+	LpVariables local;
 	std::vector<Row> rows;
-	std::vector<MipRow> model;
-	MipPtr lp{nullptr, &glp_delete_prob};
+	std::vector<LpRow> model;
+	LpPtr lp{nullptr, &glp_delete_prob};
 
 	std::vector<RowVersionID> premises(size_t exclude = SIZE_MAX,
 			const std::vector<bool>& removed = {}) const {
@@ -1155,20 +1193,22 @@ struct Simplifier::MipSystem {
 	}
 
 	// Read the current residual system once, before creating GLPK state.
-	static std::vector<Row> rowsForModel(PBcounter& counter) {
+	static std::vector<Row> rowsForModel(PBcounter& counter, std::uint64_t limit = UINT64_MAX) {
 		const auto& scope = counter.simp_dirty_.scope_rows;
 		if (scope.size() < 2) return {};
 		std::vector<Row> open_rows;
 		for (const RowInfo* info : scope) {
 			checkStop();
 			auto row = current(counter, *info);
-			if (row.open) open_rows.push_back({info->version, std::move(row.content)});
+			if (!row.open) continue;
+			if (open_rows.size() >= limit) return {};
+			open_rows.push_back({info->version, std::move(row.content)});
 		}
 		if (open_rows.size() < 2) return {};
 		return open_rows;
 	}
 
-	MipSystem(PBcounter& counter, const char* rule, std::vector<Row> open_rows,
+	LpSystem(PBcounter& counter, const char* rule, std::vector<Row> open_rows,
 			std::uint64_t& row_count, std::uint64_t& work, std::uint64_t& rejected,
 			std::uint64_t* equalities = nullptr)
 		: local(counter.cmpmgr.topComponent(), counter.Pos), rows(std::move(open_rows)) {
@@ -1182,12 +1222,12 @@ struct Simplifier::MipSystem {
 
 		model.resize(rows.size());
 		for (size_t i = 0; i < rows.size(); ++i) {
-			if (!mipRow(rows[i].residual, local.columns, model[i], rule)) {
+			if (!lpRow(rows[i].residual, local.columns, model[i], rule)) {
 				++rejected;
 				return;
 			}
 		}
-		lp = mipModel(model, local.variables.size());
+		lp = lpModel(model, local.variables.size());
 		if (!lp) ++rejected;
 	}
 };
@@ -1197,7 +1237,7 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 
 	auto& stats = counter.simp_stats;
 	SimpClock clock(stats.sblp_seconds);
-	auto open_rows = MipSystem::rowsForModel(counter);
+	auto open_rows = LpSystem::rowsForModel(counter);
 	if (open_rows.empty()) return {};
 	++stats.sblp_calls;
 	// Substitution can lower the degree after native saturation. For Boolean
@@ -1206,14 +1246,27 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 	for (auto& row : open_rows)
 		for (Int& weight : row.residual.coeffs)
 			weight = std::min(weight, row.residual.rhs);
+	{
+		// At x=1/2, moving any one variable to either endpoint loses at
+		// most half the largest weight per row. If all rows tolerate that,
+		// every column already has both LP witnesses.
+		const bool both_endpoints = std::all_of(open_rows.begin(), open_rows.end(), [](const auto& row) {
+			const auto& weights = row.residual.coeffs;
+			rs::BigVal sum = 0;
+			for (Int weight : weights) sum += weight;
+			return sum - *std::max_element(weights.begin(), weights.end()) >=
+					2 * rs::BigVal(row.residual.rhs);
+		});
+		if (both_endpoints) return {};
+	}
 	GlpkOutput glpk_output;
-	MipSystem system(counter, "SB-LP", std::move(open_rows), stats.sblp_rows,
+	LpSystem system(counter, "SB-LP", std::move(open_rows), stats.sblp_rows,
 			stats.sblp_work, stats.sblp_numeric_rejected);
 	auto& [local, rows, model, lp] = system;
 	const auto& variables = local.variables;
 	stats.sblp_variables += variables.size();
 	if (!lp) return {};
-	MipParameters parameters;
+	LpParameters parameters;
 
 	// Only build the integer certificate if an optimum fixes a column.
 	// Its other forced signs already hold in every feasible solution.
@@ -1227,15 +1280,17 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 				!prepareGuard(counter, counter.decisionLevel(), guard))) guard.clear();
 	};
 
-	// Each feasible incumbent can witness both bounds for other columns.
+	// Feasible solutions can witness endpoints for other columns.
 	constexpr unsigned char zero = 1, one = 2;
 	std::vector<unsigned char> witnessed(variables.size(), 0);
-	bool feasible = false;
 	std::vector<rs::Lit> implications;
 	auto fix = [&](int column, rs::Lit literal) {
 		implications.push_back(literal);
 		const double value = literal > 0 ? 1.0 : 0.0;
 		glp_set_col_bnds(lp.get(), column, GLP_FX, value, value);
+		// Rounding can fix a Boolean variable that was fractional in a prior
+		// LP solution, so its other endpoints may no longer be attainable.
+		std::fill(witnessed.begin() + column, witnessed.end(), 0);
 		++stats.sblp_candidates;
 	};
 	for (size_t index = 0; index < variables.size(); ++index) {
@@ -1244,10 +1299,6 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 		const auto variable = variables[index];
 		const int column = static_cast<int>(index) + 1;
 		if (const auto it = forced.find(variable); it != forced.end()) {
-			if (witnessed[index] & (it->second > 0 ? zero : one)) {
-				++stats.sblp_numeric_rejected;
-				return {};
-			}
 			fix(column, it->second);
 			++stats.sblp_sum_fixed;
 			continue;
@@ -1257,22 +1308,17 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 		for (int direction : {GLP_MIN, GLP_MAX}) {
 			const bool minimizing = direction == GLP_MIN;
 			if (witnessed[index] & (minimizing ? zero : one)) continue;
-			++stats.sblp_mip_calls;
-			const MipResult result = optimize(lp.get(), parameters, direction,
-					stats.sblp_glpk_seconds);
-			if (result.state == MipState::INFEASIBLE) {
-				if (feasible) {
-					++stats.sblp_numeric_rejected;
-					return {}; // all fixed bounds preserve the previous optimum
-				}
+			++stats.sblp_lp_calls;
+			const LpResult result = optimize(lp.get(), parameters, direction,
+					stats.sblp_glpk_seconds, minimizing ? 0.0 : 1.0);
+			if (result.state == LpState::INFEASIBLE) {
 				++stats.sblp_conflicts;
 				return SimpResult::failure(ConflictKind::SbModel, system.premises());
 			}
-			if (result.state == MipState::UNKNOWN) {
+			if (result.state == LpState::UNKNOWN) {
 				++stats.sblp_unknown;
 				break;
 			}
-			feasible = true;
 			rs::BigVal optimum;
 			if (!integerObjective(result.objective, optimum) || (optimum != 0 && optimum != 1))
 				continue;
@@ -1288,7 +1334,9 @@ SimpResult Simplifier::optimizeVariableBounds(PBcounter& counter) {
 			}
 			for (size_t other = index + 1; other < variables.size(); ++other) {
 				if (witnessed[other] == (zero | one)) continue;
-				const double value = glp_mip_col_val(lp.get(), static_cast<int>(other) + 1);
+				// A primal endpoint only skips a later query. It never fixes a variable.
+				const int j = static_cast<int>(other) + 1;
+				const double value = glp_get_col_prim(lp.get(), j);
 				if (std::fabs(value) <= 1e-7) witnessed[other] |= zero;
 				if (std::fabs(value - 1.0) <= 1e-7) witnessed[other] |= one;
 			}
@@ -1818,16 +1866,20 @@ SimpResult Simplifier::sc(PBcounter& counter) {
 SimpResult Simplifier::sclp(PBcounter& counter) {
 	auto& stats = counter.simp_stats;
 	SimpClock clock(stats.sclp_seconds);
-	auto open_rows = MipSystem::rowsForModel(counter);
+	auto open_rows = LpSystem::rowsForModel(counter);
 	if (open_rows.empty()) return {};
 	++stats.sclp_calls;
+	// Unit coefficients cannot be shortened. Keep these rows as helpers
+	// whenever another row has a non-unit coefficient.
+	if (std::all_of(open_rows.begin(), open_rows.end(),
+			[](const auto& row) { return row.residual.coeffs.front() == 1; })) return {};
 	GlpkOutput glpk_output;
-	MipSystem system(counter, "SC-LP", std::move(open_rows), stats.sclp_rows,
+	LpSystem system(counter, "SC-LP", std::move(open_rows), stats.sclp_rows,
 			stats.sclp_work, stats.sclp_numeric_rejected);
 	auto& [local, rows, model, lp] = system;
 	const auto& columns = local.columns;
 	if (!lp) return {};
-	MipParameters parameters;
+	LpParameters parameters;
 
 	SimpStatus status = SimpStatus::UNCHANGED;
 	std::vector<int> matrix_columns(1);
@@ -1848,22 +1900,13 @@ SimpResult Simplifier::sclp(PBcounter& counter) {
 
 		size_t shortened = 0;
 		bool helpers_feasible = false;
-		// The last MIP solution is feasible for every exclusion of this target.
-		// Its full LHS W rules out shrinking a*l if W - a*l <= gap - a.
-		const auto literalValue = [&](rs::Lit literal, int column) {
-			const double x = glp_mip_col_val(lp.get(), column);
-			return literal > 0 ? x : 1.0 - x;
-		};
-		rs::BigVal witness = gap + 1;
 		for (size_t excluded = 0; excluded < residual.lits.size(); ++excluded) {
 			if (helpers_feasible && full_total == gap) break;
 			++stats.sclp_terms;
-			if (helpers_feasible && (gap == 1 || residual.coeffs[excluded] == 1)) continue;
+			if (gap == 1 || residual.coeffs[excluded] == 1) continue;
 			const rs::Lit literal = residual.lits[excluded];
 			const Int coefficient = residual.coeffs[excluded];
 			const int column = columns.at(rs::toVar(literal));
-			if (witness <= gap && (witness + coefficient <= gap || literalValue(literal, column) == 1))
-				continue;
 			const rs::BigVal constant = literal > 0 ? offset : rs::BigVal(offset - coefficient);
 			const rs::BigVal total = full_total - coefficient;
 			if (!exactDouble(total + constant)) {
@@ -1872,12 +1915,11 @@ SimpResult Simplifier::sclp(PBcounter& counter) {
 			}
 			auto& objective_coefficient = objective.terms.at(column);
 			glp_set_obj_coef(lp.get(), column, 0.0);
-			witness = gap + 1;
-			++stats.sclp_mip_calls;
-			const MipResult minimum = optimize(lp.get(), parameters, GLP_MIN,
-					stats.sclp_glpk_seconds);
+			++stats.sclp_lp_calls;
+			const LpResult minimum = optimize(lp.get(), parameters, GLP_MIN,
+					stats.sclp_glpk_seconds, -constant.convert_to<double>());
 			glp_set_obj_coef(lp.get(), column, objective_coefficient.convert_to<double>());
-			if (minimum.state == MipState::INFEASIBLE) {
+			if (minimum.state == LpState::INFEASIBLE) {
 				if (helpers_feasible) {
 					++stats.sclp_numeric_rejected;
 					return {status}; // same feasible region, only the objective changed
@@ -1885,7 +1927,7 @@ SimpResult Simplifier::sclp(PBcounter& counter) {
 				++stats.sclp_conflicts;
 				return SimpResult::failure(ConflictKind::ScHelpers, system.premises(target));
 			}
-			if (minimum.state != MipState::OPTIMAL) {
+			if (minimum.state != LpState::BOUNDED) {
 				++stats.sclp_unknown;
 				continue;
 			}
@@ -1897,8 +1939,6 @@ SimpResult Simplifier::sclp(PBcounter& counter) {
 				continue;
 			}
 			const Int replacement = reducedCoefficient(coefficient, gap, lower);
-			witness = lower;
-			if (literalValue(literal, column) != 0) witness += replacement;
 			if (replacement == coefficient) continue;
 			++stats.sclp_candidates;
 
@@ -2083,6 +2123,13 @@ SimpResult Simplifier::rpr(PBcounter& counter) {
 	return {deletions.empty() ? SimpStatus::UNCHANGED : SimpStatus::ROW_REMOVED};
 }
 
+using RowBits = boost::dynamic_bitset<std::uint64_t>;
+
+// Keep dense literal postings within linear space on sparse inputs.
+static bool fitsPostings(size_t rows, size_t literals, size_t terms) {
+	return rows && literals <= terms / ((rows + 63) / 64);
+}
+
 SimpResult Simplifier::rsr(PBcounter& counter) {
 	if (counter.config.disabled(SimpRule::RSR)) return {};
 	counter.simp_stats.rsr_calls++;
@@ -2092,7 +2139,7 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 		EqualityGroupID group = NO_EQUALITY_GROUP;
 		std::vector<std::pair<Int, Int>> terms;
 		rs::BigVal degree = 0, slack = 0;
-		bool active = true, helper_safe = false;
+		bool active = true, helper_safe = false, indexed = false;
 	};
 	auto build = [&](const RowInfo& info, Row& result) {
 		const CurrentRow current_row = current(counter, info);
@@ -2121,22 +2168,85 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 		rows.emplace_back(std::move(row));
 	}
 
+	bool changed = false;
+	auto remove = [&](Row& target) {
+		deactivate(counter, counter.rowInfo(target.version));
+		target.active = false;
+		changed = true;
+		++counter.simp_stats.rsr_proposals;
+		++counter.simp_stats.rsr_revalidations;
+		++counter.simp_stats.rsr_removed_rows;
+		++counter.simp_stats.rsr_commits;
+	};
+	if (counter.config.indexed_redundancy) {
+		// A single true literal suffices iff every weight reaches the
+		// positive degree. Intersect signed postings to get all supersets.
+		// Keep original weights for mixed PB pairs and preserve output order.
+		std::vector<size_t> ids;
+		std::unordered_map<Int, RowBits> postings;
+		size_t terms = 0;
+		for (size_t i = 0; i < rows.size(); ++i) {
+			const auto& row = rows[i];
+			if (!row.helper_safe || row.group != NO_EQUALITY_GROUP ||
+					row.terms.empty() || row.degree <= 0) continue;
+			if (!std::all_of(row.terms.begin(), row.terms.end(),
+					[&](const auto& term) { return term.second >= row.degree; })) continue;
+			ids.push_back(i);
+			terms += row.terms.size();
+			for (const auto& term : row.terms) postings.try_emplace(term.first);
+		}
+		// Bound index storage to two 64-bit words per term. If the index
+		// would be larger, the general PB pass below handles these rows.
+		if (ids.size() > 1 && fitsPostings(ids.size(), postings.size(), 2 * terms)) {
+			std::sort(ids.begin(), ids.end(), [&](size_t i, size_t j) {
+				if (rows[i].terms.size() != rows[j].terms.size())
+					return rows[i].terms.size() < rows[j].terms.size();
+				return rows[i].version < rows[j].version;
+			});
+			for (auto& entry : postings) entry.second.resize(ids.size());
+			for (size_t i = 0; i < ids.size(); ++i) {
+				auto& row = rows[ids[i]];
+				row.indexed = true;
+				for (const auto& term : row.terms) postings.at(term.first).set(i);
+			}
+			RowBits pending(ids.size()), supersets;
+			pending.set();
+			for (size_t i = 0; i < ids.size(); ++i) {
+				checkStop();
+				if (!pending[i]) continue;
+				// Shorter clauses and the first copy of a duplicate win.
+				pending.reset(i);
+				const auto& clause = rows[ids[i]].terms;
+				supersets = postings.at(clause.front().first);
+				supersets &= pending;
+				for (size_t k = 1; k < clause.size() && supersets.any(); ++k)
+					supersets &= postings.at(clause[k].first);
+				pending -= supersets;
+				for (size_t j = supersets.find_first(); j != RowBits::npos; j = supersets.find_next(j))
+					remove(rows[ids[j]]);
+			}
+			if (ids.size() == rows.size())
+				return {changed ? SimpStatus::ROW_REMOVED : SimpStatus::UNCHANGED};
+		}
+	}
+
 	// Accumulate overlap directly from signed-literal postings. Each matching
 	// pair of terms contributes min(a_i, b_i), once for both directions.
 	struct Posting {
 		size_t row;
 		Int coefficient;
 	};
-	std::unordered_map<Int, std::vector<Posting>> occurrences;
-	for (size_t i = 0; i < rows.size(); ++i)
+	std::unordered_map<Int, std::vector<Posting>> general_postings, clause_postings;
+	for (size_t i = 0; i < rows.size(); ++i) {
+		if (!rows[i].active) continue;
 		for (const auto& [lit, coefficient] : rows[i].terms)
-			occurrences[lit].push_back({i, coefficient});
+			(rows[i].indexed ? clause_postings : general_postings)[lit].push_back({i, coefficient});
+	}
 
 	std::vector<size_t> seen(rows.size(), rows.size());
 	std::vector<rs::BigVal> overlap(rows.size());
 	std::vector<size_t> candidates;
 	std::uint64_t work = 0;
-	bool changed = false;
 	auto canHelp = [&](const Row& row) {
 		return row.helper_safe && (row.group == NO_EQUALITY_GROUP ||
 				counter.simp_rows_.find(row.version) == nullptr);
@@ -2145,8 +2255,10 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 		checkStop();
 		if (!rows[i].active) continue;
 		candidates.clear();
-		for (const auto& [lit, coefficient] : rows[i].terms) {
-			const auto& list = occurrences.at(lit);
+		auto accumulate = [&](const auto& index, Int lit, Int coefficient) {
+			const auto found = index.find(lit);
+			if (found == index.end()) return;
+			const auto& list = found->second;
 			for (auto it = std::upper_bound(list.begin(), list.end(), i,
 					[](size_t index, const Posting& entry) { return index < entry.row; });
 					it != list.end(); ++it) {
@@ -2160,6 +2272,11 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 				}
 				overlap[j] += std::min(coefficient, it->coefficient);
 			}
+		};
+		for (const auto& [lit, coefficient] : rows[i].terms) {
+			accumulate(general_postings, lit, coefficient);
+			// Only indexed/indexed pairs have already been settled.
+			if (!rows[i].indexed && !clause_postings.empty()) accumulate(clause_postings, lit, coefficient);
 		}
 		if (!std::is_sorted(candidates.begin(), candidates.end()))
 			std::sort(candidates.begin(), candidates.end());
@@ -2177,13 +2294,7 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 			// deletions may remove witnesses only after their own check.
 			const bool keep_first = first && (!second || rows[i].version < rows[j].version);
 			Row& target = rows[keep_first ? j : i];
-			deactivate(counter, counter.rowInfo(target.version));
-			target.active = false;
-			changed = true;
-			++counter.simp_stats.rsr_proposals;
-			++counter.simp_stats.rsr_revalidations;
-			++counter.simp_stats.rsr_removed_rows;
-			++counter.simp_stats.rsr_commits;
+			remove(target);
 			if (!rows[i].active) break;
 		}
 	}
@@ -2191,7 +2302,110 @@ SimpResult Simplifier::rsr(PBcounter& counter) {
 	return {changed ? SimpStatus::ROW_REMOVED : SimpStatus::UNCHANGED};
 }
 
-SimpResult Simplifier::rup(PBcounter& counter) {
+// Positive clauses, optionally with a single global sum(x) <= bound.
+// A witness refutes redundancy only. Failure always leaves the original
+// proof enabled. Local variables are dense, and residual rows canonical.
+template<class Rows>
+static void clauseWitnesses(const Rows& rows, size_t n, bool try_rir,
+		std::vector<bool>& skip_rup, std::unordered_set<RowVersionID>& skip_lp) {
+	size_t bound = n, cap = rows.size(), terms = 0;
+	bool half_feasible = true;
+	for (size_t i = 0; i < rows.size(); ++i) {
+		const auto& row = rows[i].target;
+		if (row.lits.empty() || !std::all_of(row.coeffs.begin(), row.coeffs.end(),
+				[](Int weight) { return weight == 1; })) return;
+		if (row.rhs == 1 && std::all_of(row.lits.begin(), row.lits.end(), [](Int x) { return x > 0; })) {
+			terms += row.lits.size();
+			if (row.lits.size() < 2) half_feasible = false;
+		} else {
+			if (cap != rows.size() || row.lits.size() != n || row.rhs <= 0 ||
+					static_cast<size_t>(row.rhs) > n ||
+					!std::all_of(row.lits.begin(), row.lits.end(), [](Int x) { return x < 0; })) return;
+			cap = i;
+			bound = n - row.rhs;
+		}
+	}
+	if (!fitsPostings(rows.size(), n, terms)) return;
+	// RIR-LP can also discover global conflict. Only bypass that test
+	// when x = 1/2 satisfies the entire relaxation, including the cap.
+	const bool use_lp = try_rir && half_feasible && n <= 2 * bound;
+	std::vector<RowBits> hits(n + 1, RowBits(rows.size()));
+	RowBits clauses(rows.size());
+	for (size_t i = 0; i < rows.size(); ++i) {
+		if (i == cap) continue;
+		clauses.set(i);
+		for (Int x : rows[i].target.lits) hits[x].set(i);
+	}
+	std::vector<bool> forbidden(n + 1);
+	RowBits missing, once(rows.size()), fresh;
+	auto allowed = [&](size_t j) {
+		for (Int x : rows[j].target.lits)
+			if (!forbidden[x]) return x;
+		return Int(0);
+	};
+	for (size_t i = 0; i < rows.size(); ++i) {
+		checkStop();
+		if (i == cap) {
+			// All ones violate only the upper bound.
+			skip_rup[i] = true;
+			if (use_lp) skip_lp.insert(rows[i].version);
+			continue;
+		}
+		const auto& target = rows[i].target.lits;
+		for (Int x : target) forbidden[x] = true;
+		// Set the target to zero. Greedily cover each remaining clause
+		// with one true variable, leaving all unselected variables false.
+		missing = clauses;
+		missing.reset(i);
+		for (size_t used = 0; used < bound; ++used) {
+			const size_t j = missing.find_first();
+			if (j == RowBits::npos) break;
+			const Int x = allowed(j);
+			if (!x) break;
+			missing -= hits[x];
+		}
+		skip_rup[i] = missing.none();
+		bool witness = skip_rup[i];
+		if (!witness && use_lp) {
+			// Only for LP: give each outside variable 1/2. Helpers with
+			// exactly one outside variable force it to 1. Count it once
+			// even if many helpers force it. Check the cap in half units.
+			missing = clauses;
+			missing.reset(i);
+			once.reset();
+			for (size_t x = 1; x <= n; ++x) {
+				if (forbidden[x]) continue;
+				once -= hits[x];
+				fresh = missing;
+				fresh &= hits[x];
+				once |= fresh;
+				missing -= hits[x];
+			}
+			size_t twice_sum = n - target.size();
+			while (twice_sum <= 2 * bound && once.any()) {
+				const Int x = allowed(once.find_first());
+				once -= hits[x];
+				++twice_sum;
+			}
+			witness = missing.none() && twice_sum <= 2 * bound;
+		}
+		if (witness && use_lp) skip_lp.insert(rows[i].version);
+		for (Int x : target) forbidden[x] = false;
+	}
+}
+
+// E-W uses the number of rows at the end of RUP for the whole LP pass.
+// A narrow row can still be a premise for every eligible target.
+struct Simplifier::RirInput {
+	std::vector<LpSystem::Row> rows;
+	std::unordered_set<RowVersionID> witnessed;
+
+	static bool eligible(size_t m, std::uint64_t kc, size_t width) {
+		return m >= 2 && (m <= kc || m <= width);
+	}
+};
+
+SimpResult Simplifier::rup(PBcounter& counter, RirInput& input) {
 	if (counter.config.disabled(SimpRule::RUP)) return {};
 	counter.simp_stats.rup_calls++;
 
@@ -2214,10 +2428,12 @@ SimpResult Simplifier::rup(PBcounter& counter) {
 
 	std::vector<Row> rows;
 	std::unordered_map<rs::Var, rs::Var> local_variables;
+	size_t max_width = 0;
 	for (const RowInfo* info : counter.simp_dirty_.scope_rows) {
 		checkStop();
 		auto target = current(counter, *info);
 		if (!target.open) continue;
+		max_width = std::max(max_width, target.content.lits.size());
 		++counter.simp_stats.rup_rows;
 		if (info->group != NO_EQUALITY_GROUP) ++counter.simp_stats.rup_equality_rows;
 		for (Int& term : target.content.lits) {
@@ -2229,6 +2445,39 @@ SimpResult Simplifier::rup(PBcounter& counter) {
 	}
 	counter.simp_stats.rup_variables = std::max<std::uint64_t>(
 			counter.simp_stats.rup_variables, local_variables.size());
+
+	size_t remaining = rows.size();
+	const auto kc = counter.pbins.root.kc;
+	const bool enable_rir = !counter.config.disabled(SimpRule::RIRLP);
+	// RUP only deactivates rows. Hand off the surviving residuals in their
+	// original order, undoing the private dense numbering only if needed.
+	auto publish = [&]() {
+		if (!enable_rir || !RirInput::eligible(remaining, kc, max_width)) return;
+		std::vector<rs::Var> original(local_variables.size() + 1);
+		for (const auto& [variable, local] : local_variables) original[local] = variable;
+		input.rows.reserve(remaining);
+		for (auto& row : rows) {
+			if (row.removed) continue;
+			checkStop();
+			for (Int& lit : row.target.lits)
+				lit = lit > 0 ? original[lit] : -original[-lit];
+			input.rows.push_back({row.version, std::move(row.target)});
+		}
+		assert(input.rows.size() == remaining);
+	};
+	std::vector<bool> skip_rup;
+	if (counter.config.indexed_redundancy && rows.size() > 1) {
+		skip_rup.resize(rows.size());
+		// Do not spend time constructing LP-only witnesses on a large
+		// system. RUP may still shrink it below Kc, so decide again after RUP.
+		const bool try_rir = enable_rir && RirInput::eligible(remaining, kc, max_width);
+		clauseWitnesses(rows, local_variables.size(), try_rir, skip_rup, input.witnessed);
+		if (std::all_of(skip_rup.begin(), skip_rup.end(), [](bool skip) { return skip; })) {
+			counter.simp_stats.rup_targets += rows.size();
+			publish();
+			return {};
+		}
+	}
 
 	// A PB row cannot propagate until its remaining slack falls below
 	// its largest coefficient. Index the literals that can cause this.
@@ -2298,12 +2547,17 @@ SimpResult Simplifier::rup(PBcounter& counter) {
 	};
 
 	bool changed = false;
-	size_t remaining = rows.size();
+	// Track only survivors, including rows skipped by a Boolean witness.
+	max_width = 0;
 	for (size_t i = 0; i < rows.size(); ++i) {
 		checkStop();
 		++counter.simp_stats.rup_targets;
-		++counter.simp_stats.rup_checks;
-		if (!prove(i)) continue;
+		const bool check = skip_rup.empty() || !skip_rup[i];
+		if (check) ++counter.simp_stats.rup_checks;
+		if (!check || !prove(i)) {
+			max_width = std::max(max_width, rows[i].target.lits.size());
+			continue;
+		}
 		++counter.simp_stats.rup_proofs;
 		++counter.simp_stats.rup_revalidations;
 #ifndef NDEBUG
@@ -2323,37 +2577,65 @@ SimpResult Simplifier::rup(PBcounter& counter) {
 		changed = true;
 		if (--remaining == 1) break;
 	}
+	publish();
 	return {changed ? SimpStatus::ROW_REMOVED : SimpStatus::UNCHANGED};
 }
 
-SimpResult Simplifier::rirlp(PBcounter& counter) {
-	if (counter.config.disabled(SimpRule::RIRLP) || !aboveRootK(counter)) return {};
-
+SimpResult Simplifier::rirlp(PBcounter& counter, RirInput& input) {
+	if (counter.config.disabled(SimpRule::RIRLP)) return {};
+	const auto& root = counter.pbins.root;
+	if (counter.config.disabled(SimpRule::RUP)) {
+		// Substitution and strengthening cannot widen the original support.
+		input.rows = LpSystem::rowsForModel(counter, root.max_support);
+	}
+	auto& open_rows = input.rows;
+	const size_t m = open_rows.size();
+	if (m < 2) return {};
+	const auto& skip_lp = input.witnessed;
+	auto eligible = [&](const LpSystem::Row& row) {
+		return RirInput::eligible(m, root.kc, row.residual.lits.size());
+	};
 	auto& stats = counter.simp_stats;
 	SimpClock clock(stats.rirlp_seconds);
-	auto open_rows = MipSystem::rowsForModel(counter);
-	if (open_rows.empty()) return {};
+	// Do not allocate a GLPK model if every eligible target has a witness.
+	size_t witnessed = 0;
+	bool needs_model = false;
+	for (const auto& row : open_rows) {
+		if (!eligible(row)) continue;
+		if (!skip_lp.count(row.version)) {
+			needs_model = true;
+			break;
+		}
+		++witnessed;
+	}
+	if (!needs_model) {
+		if (witnessed) ++stats.rirlp_calls;
+		stats.rirlp_targets += witnessed;
+		return {};
+	}
 	++stats.rirlp_calls;
 	GlpkOutput glpk_output;
-	MipSystem system(counter, "RIR-LP", std::move(open_rows), stats.rirlp_rows,
+	LpSystem system(counter, "RIR-LP", std::move(open_rows), stats.rirlp_rows,
 			stats.rirlp_work, stats.rirlp_numeric_rejected, &stats.rirlp_equality_rows);
 	auto& [local, rows, model, lp] = system;
 	if (!lp) return {};
-	MipParameters parameters;
+	LpParameters parameters;
 	// Consecutive tests change one row bound. Reuse the basis with dual
 	// simplex and let GLPK fall back to primal if needed.
 	parameters.simplex.meth = GLP_DUALP;
 	std::vector<bool> removed(rows.size(), false);
 	// A witness satisfying every active row survives all later deletions.
-	bool system_feasible = false;
+	bool system_feasible = !skip_lp.empty();
 	bool changed = false;
 	size_t remaining = rows.size();
 	for (size_t target = 0; target < rows.size(); ++target) {
 		checkStop();
-		stats.rirlp_targets++;
 		const auto& target_row = rows[target];
+		if (!eligible(target_row)) continue;
+		stats.rirlp_targets++;
+		if (!skip_lp.empty() && skip_lp.count(target_row.version)) continue;
 
-		const MipRow& objective_row = model[target];
+		const LpRow& objective_row = model[target];
 		rs::BigVal total = 0;
 		for (Int coefficient : target_row.residual.coeffs)
 			total += coefficient;
@@ -2372,9 +2654,9 @@ SimpResult Simplifier::rirlp(PBcounter& counter) {
 			continue;
 		}
 
-		auto solve = [&](int direction) {
-			++stats.rirlp_mip_calls;
-			return optimize(lp.get(), parameters, direction, stats.rirlp_glpk_seconds);
+		auto solve = [&](int direction, double trivial) {
+			++stats.rirlp_lp_calls;
+			return optimize(lp.get(), parameters, direction, stats.rirlp_glpk_seconds, trivial);
 		};
 		const auto degree = objective_row.degree.convert_to<double>();
 		const rs::BigVal violation_bound = objective_row.degree - 1;
@@ -2382,9 +2664,9 @@ SimpResult Simplifier::rirlp(PBcounter& counter) {
 			// With a full witness, only redundancy remains to be tested.
 			// For integral terms, the negation of L >= d is L <= d-1.
 			glp_set_row_bnds(lp.get(), target + 1, GLP_UP, 0.0, violation_bound.convert_to<double>());
-			const auto result = solve(GLP_MIN);
-			if (result.state != MipState::INFEASIBLE) {
-				if (result.state == MipState::UNKNOWN) ++stats.rirlp_unknown;
+			const auto result = solve(GLP_MIN, 0.0);
+			if (result.state != LpState::INFEASIBLE) {
+				if (result.state == LpState::UNKNOWN) ++stats.rirlp_unknown;
 				glp_set_row_bnds(lp.get(), target + 1, GLP_LO, degree, 0.0);
 				continue;
 			}
@@ -2394,30 +2676,30 @@ SimpResult Simplifier::rirlp(PBcounter& counter) {
 			for (const auto& [column, value] : objective_row.terms)
 				glp_set_obj_coef(lp.get(), column, value.convert_to<double>());
 
-			const auto minimum = solve(GLP_MIN);
+			const double offset = constant.convert_to<double>();
+			const auto minimum = solve(GLP_MIN, -offset);
 			// A witness of the full system also satisfies any subset of its rows.
-			bool infeasible = minimum.state == MipState::INFEASIBLE && !system_feasible;
-			if (minimum.state == MipState::INFEASIBLE && system_feasible)
+			bool infeasible = minimum.state == LpState::INFEASIBLE && !system_feasible;
+			if (minimum.state == LpState::INFEASIBLE && system_feasible)
 				++stats.rirlp_numeric_rejected;
 			bool include_target = false;
 			bool redundant = false;
-			const double offset = constant.convert_to<double>();
 			const rs::BigVal gap(target_row.residual.rhs);
 			rs::BigVal lower = 0;
-			if (minimum.state == MipState::UNKNOWN) {
+			if (minimum.state == LpState::UNKNOWN) {
 				++stats.rirlp_unknown;
-			} else if (minimum.state == MipState::OPTIMAL) {
+			} else if (minimum.state == LpState::BOUNDED) {
 				if (!integerObjective(minimum.objective + offset, lower) || lower < 0 || lower > total) {
 					++stats.rirlp_numeric_rejected;
 				} else if (lower >= gap) {
 					redundant = true;
 					system_feasible = true;
 				} else if (!system_feasible) {
-					const auto maximum = solve(GLP_MAX);
+					const auto maximum = solve(GLP_MAX, total.convert_to<double>() - offset);
 					rs::BigVal upper = 0;
-					if (maximum.state == MipState::UNKNOWN) {
+					if (maximum.state == LpState::UNKNOWN) {
 						++stats.rirlp_unknown;
-					} else if (maximum.state == MipState::INFEASIBLE) {
+					} else if (maximum.state == LpState::INFEASIBLE) {
 						// The minimum already witnessed feasibility of the same helpers.
 						++stats.rirlp_numeric_rejected;
 					} else if (!integerObjective(maximum.objective + offset, upper) ||
@@ -2506,16 +2788,26 @@ SimpResult Simplifier::run(PBcounter& counter, rs::CeSuper& native_conflict) {
 	if (record(result)) return result;
 
 	using Phase = SimpResult (*)(PBcounter&);
-	static constexpr Phase phases[] = {
+	constexpr Phase cardinality = [](PBcounter& c) { return normalize(c, SimpDirty::CARD); };
+	const Phase phases[] = {
 		[](PBcounter& c) { return normalize(c, SimpDirty::CS | SimpDirty::GCD); },
-		[](PBcounter& c) { return normalize(c, SimpDirty::CARD); },
-		strengthenCoefficients, rpr, rsr, rup, rirlp
+		strengthenCoefficients, cardinality,
+		rpr, rsr
 	};
 	for (auto phase : phases) {
 		checkStop();
 		result = phase(counter);
 		if (record(result)) return result;
 	}
+	// RUP only removes rows, so a counterexample for a surviving row
+	// remains valid in RIR-LP. Never carry witnesses across passes.
+	RirInput rir_input;
+	checkStop();
+	result = rup(counter, rir_input);
+	if (record(result)) return result;
+	checkStop();
+	result = rirlp(counter, rir_input);
+	if (record(result)) return result;
 	// Units in retained rows can be propagated on the next node visit.
 	return {rows};
 }

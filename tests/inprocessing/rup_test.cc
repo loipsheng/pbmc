@@ -198,9 +198,10 @@ constexpr const char* kMultipleTriggers =
 		"+1 x1 +1 x2 +1 x3 >= 1 ;\n"
 		"+1 x1 +1 x2 +1 x4 >= 1 ;\n"
 		"+1 x1 +1 x2 +1 ~x4 >= 1 ;\n";
+// Use a signed clause to exercise the full RUP proof and its memory use.
 constexpr const char* kNoProof =
 		"* #variable= 3 #constraint= 2\n"
-		"+1 x1 +1 x3 >= 1 ;\n"
+		"+1 x1 +1 ~x3 >= 1 ;\n"
 		"+1 x1 +1 x2 >= 1 ;\n";
 constexpr const char* kEquality =
 		"* #variable= 3 #constraint= 3\n"

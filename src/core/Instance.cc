@@ -228,9 +228,11 @@ void PBInstance::load(istream& in, bool collect_features) {
 	}
 	if (max_variable > vars)
 		throw std::invalid_argument("OPB literal ID exceeds the declared variable count");
-	if (collect_features)
+	if (collect_features) {
+		root.kc = root.rows ? root.nnz / root.rows : 0;
 		mpz_import(root.incidence_wedges.get_mpz_t(), 1, 1,
 				sizeof(collector.wedges), 0, 0, &collector.wedges);
+	}
 }
 
 void PBInstance::prepareRows() {

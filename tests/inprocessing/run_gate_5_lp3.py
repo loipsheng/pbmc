@@ -92,16 +92,13 @@ def redundant_formula(flips: tuple[bool, bool, bool, bool], free: int = 0) -> st
         for index, flipped in enumerate(flips)
     ]
     a, b, c, d = literals
-    not_c = c[1:] if c.startswith("~") else f"~{c}"
-    not_d = d[1:] if d.startswith("~") else f"~{d}"
-    variables = 4 + free
+    # M=3 > Kc=2. Only the wide target is eligible, and both skipped
+    # two-term inequalities are needed to prove its redundancy.
     return (
-        f"* #variable= {variables} #constraint= 5\n"
+        f"* #variable= {4 + free} #constraint= 3\n"
+        f"+1 {a} +1 {b} +1 {c} +1 {d} >= 2 ;\n"
         f"+1 {a} +1 {b} >= 1 ;\n"
-        f"+1 {a} +1 {b} +1 {c} +1 {d} >= 1 ;\n"
-        f"+1 {a} +1 {b} +1 {c} +1 {not_d} >= 1 ;\n"
-        f"+1 {a} +1 {b} +1 {not_c} +1 {d} >= 1 ;\n"
-        f"+1 {a} +1 {b} +1 {not_c} +1 {not_d} >= 1 ;\n"
+        f"+1 {c} +1 {d} >= 1 ;\n"
     )
 
 
@@ -114,10 +111,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pbmc-gate5-lp3-") as directory:
         root = Path(directory)
         root_conflict = cases / "rpr_opposite_root.opb"
-        guarded = root / "guarded_above_k.opb"
+        guarded = root / "guarded_duplicate.opb"
         rows = (cases / "rpr_opposite_guarded.opb").read_text().splitlines()[1:]
-        # A duplicate preserves the model set and lowers K from 5 to 4, so the
-        # guarded child with five unassigned variables still exercises RIR-LP.
+        # Preserve the duplicate in this guarded-conflict regression. Its
+        # wide guarded rows remain eligible after fixing the guard.
         guarded.write_text("* #variable= 7 #constraint= 4\n" + "\n".join([*rows, rows[0]]) + "\n")
         for rule, ablation, instance in (
             ("SB-LP", "1:3:4:5:6:7:8:9:10", root_conflict),
@@ -139,21 +136,13 @@ def main() -> int:
             "redundant.opb": redundant_formula((False, False, False, False)),
             "negative.opb": redundant_formula((True, False, True, False)),
             "less_equal.opb": (
-                "* #variable= 4 #constraint= 5\n"
+                "* #variable= 4 #constraint= 3\n"
+                "+1 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 <= 2 ;\n"
                 "+1 ~x1 +1 ~x2 <= 1 ;\n"
-                "+1 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 <= 3 ;\n"
-                "+1 ~x1 +1 ~x2 +1 ~x3 +1 x4 <= 3 ;\n"
-                "+1 ~x1 +1 ~x2 +1 x3 +1 ~x4 <= 3 ;\n"
-                "+1 ~x1 +1 ~x2 +1 x3 +1 x4 <= 3 ;\n"
+                "+1 ~x3 +1 ~x4 <= 1 ;\n"
             ),
-            "equality.opb": (
-                "* #variable= 4 #constraint= 5\n"
-                "+1 x1 +1 x2 = 1 ;\n"
-                "+1 x1 +1 x2 +1 x3 +1 x4 >= 1 ;\n"
-                "+1 x1 +1 x2 +1 x3 +1 ~x4 >= 1 ;\n"
-                "+1 x1 +1 x2 +1 ~x3 +1 x4 >= 1 ;\n"
-                "+1 x1 +1 x2 +1 ~x3 +1 ~x4 >= 1 ;\n"
-            ),
+            # Four active directions, including both sides of the equality.
+            "equality.opb": redundant_formula((False,) * 4).replace(">= 2", "= 2"),
         }
         for filename, formula in formulas.items():
             (root / filename).write_text(formula)
@@ -162,8 +151,8 @@ def main() -> int:
         for fixed in ("x5", "~x5"):
             instance = root / f"fixed_{fixed}.opb"
             formula = formulas["redundant.opb"].replace(
-                "#variable= 4 #constraint= 5", "#variable= 5 #constraint= 6"
-            ).replace(">= 1", f"+1 {fixed} >= 2")
+                "#variable= 4 #constraint= 3", "#variable= 5 #constraint= 4"
+            ).replace(">= 2", f"+1 {fixed} >= 3").replace(">= 1", f"+1 {fixed} >= 2")
             instance.write_text(formula + f"+1 {fixed} >= 1 ;\n")
             check_case(solver, instance)
 
@@ -190,7 +179,8 @@ def main() -> int:
         after = root / "model_after.opb"
         before.write_text(formulas["redundant.opb"])
         after.write_text(
-            formulas["redundant.opb"].replace("+1 x1 +1 x2 >= 1 ;\n", "", 1)
+            formulas["redundant.opb"].replace("+1 x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n", "", 1)
+            .replace("#constraint= 3", "#constraint= 2")
         )
         if set(satisfying_assignments(before)) != set(satisfying_assignments(after)):
             raise AssertionError("RIR-LP target removal changed the exact model set")

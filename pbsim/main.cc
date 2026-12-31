@@ -55,6 +55,7 @@ PBSim::Status process(const fs::path& source, const fs::path& target) {
 
 int usage(int code) {
 	std::cerr << "Usage: PBSim [-output PATH] INPUT\n"
+	          << "  SB-LP, SC-LP and RIR-LP use continuous LP relaxation.\n"
 	          << "  INPUT is one OPB file or a directory (recursive *.opb).\n"
 	          << "  Default output: INPUT.preprocessed\n";
 	return code;

@@ -17,8 +17,9 @@ def formula(mask, guarded):
         return ('~' if bool(mask & (1 << (v-1))) ^ negative else '') + f'x{v}'
     rows = [f'+3 {lit(1)} +2 {lit(2)} +1 {lit(3)} >= 3 ;']
     for a,b in itertools.product((False,True),repeat=2):
-        rows.append(f'+1 {lit(2)} +1 {lit(4,a)} +1 {lit(5,b)} '+
-                    (f'+1 {lit(6)} ' if guarded else '') + '>= 1 ;')
+        # Without the guard, summing the helpers yields lit(2) >= 1/2.
+        rows.append(f'+2 {lit(2)} +1 {lit(4,a)} +1 {lit(5,b)} '+
+                    (f'+2 {lit(6)} ' if guarded else '') + '>= 2 ;')
     return f'* #variable= {8 if guarded else 7} #constraint= 5\n'+'\n'.join(rows)+'\n'
 
 

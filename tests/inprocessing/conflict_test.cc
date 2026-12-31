@@ -658,34 +658,34 @@ public:
 		require(cmpmgr.cache().checkLinkConsistency(), "BICP proof corrupted cache links");
 	}
 
-	void integerMipProof(GPMC::ConflictKind source, bool certifiable) {
+	void lpProof(GPMC::ConflictKind source, bool certifiable) {
 		root_k.k = 0;
-		require(split() == 1, "missing guarded MIP component");
+		require(split() == 1, "missing guarded LP component");
 		branch(-7);
 		if (certifiable) {
-			require(split() == 1, "missing residual MIP component");
+			require(split() == 1, "missing residual LP component");
 			branch(4);
 		}
 		const auto result = simplifyNode();
 		require(result.conflict == source && oracle(false, -7) == 0,
-				"wrong guarded MIP conflict");
+				"wrong guarded LP conflict");
 		auto calls = [&]() {
-			return simp_stats.sblp_mip_calls + simp_stats.sclp_mip_calls + simp_stats.rirlp_mip_calls;
+			return simp_stats.sblp_lp_calls + simp_stats.sclp_lp_calls + simp_stats.rirlp_lp_calls;
 		};
 		const auto before = calls();
 		const auto proof = explainSimplification(result);
 		if (certifiable) {
-			require(proof == std::vector<rs::Lit>{-7}, "MIP proof lost the gate or retained x4");
+			require(proof == std::vector<rs::Lit>{-7}, "LP proof lost the gate or retained x4");
 			auto incomplete = result;
 			incomplete.conflict_rows.pop_back();
 			require(explainSimplification(incomplete).empty(), "learned from an insufficient row sum");
 		} else require(proof.empty(), "learned solely from the numerical result");
 		require(resolveSimplification(result) == GPMC::RESOLVED && before == calls() &&
-				nbackjumps == unsigned(certifiable) && simp_stats.mip_learned == unsigned(certifiable) &&
-				simp_stats.mip_local == unsigned(!certifiable) && rs::isTrue(Level, 7),
-				"wrong MIP proof exit or extra optimization");
+				nbackjumps == unsigned(certifiable) && simp_stats.lp_learned == unsigned(certifiable) &&
+				simp_stats.lp_local == unsigned(!certifiable) && rs::isTrue(Level, 7),
+				"wrong LP proof exit or extra optimization");
 		require(finishFree() == GPMC::EXIT && cmpmgr.topDecision().totalModels() == 32 &&
-				cmpmgr.cache().checkLinkConsistency(), "MIP learning damaged count or cache");
+				cmpmgr.cache().checkLinkConsistency(), "LP learning damaged count or cache");
 	}
 
 	void chronologicalLearning() {
@@ -881,21 +881,21 @@ int main() {
 				ConflictCounter counter(cfg);
 				counter.init();
 				const std::string head = helpers ?
-						"* #variable= 7 #constraint= 4\n+1 ~x1 +1 x2 +1 x3 >= 1 ;\n" :
+						"* #variable= 7 #constraint= 4\n+2 ~x1 +2 x2 +1 x3 +1 x5 >= 2 ;\n" :
 						"* #variable= 7 #constraint= 3\n";
 				counter.prepare(head +
 						"+3 ~x1 +1 x2 +1 x3 +1 x4 +1 x5 +1 x6 >= 3 ;\n"
 						"+3 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 +1 ~x5 +1 ~x6 >= 3 ;\n"
 						"+1 x1 +1 x7 = 1 ;\n");
-				counter.integerMipProof(source, true);
+				counter.lpProof(source, true);
 			}
 			if (rule == 2) {
-				// The first pair is feasible over the reals at a half-integer.
+				// The first pair demands ten units from nine available units.
 				// The second system needs all three non-parallel inequalities.
 				for (const std::string body : {
 						"* #variable= 7 #constraint= 3\n"
-						"+5 ~x1 +2 x2 +2 x3 +2 x4 +2 x5 +2 x6 >= 5 ;\n"
-						"+5 ~x1 +2 ~x2 +2 ~x3 +2 ~x4 +2 ~x5 +2 ~x6 >= 5 ;\n",
+						"+5 ~x1 +2 x2 +2 x3 +2 x4 +2 x5 +1 x6 >= 5 ;\n"
+						"+5 ~x1 +2 ~x2 +2 ~x3 +2 ~x4 +2 ~x5 +1 ~x6 >= 5 ;\n",
 						"* #variable= 7 #constraint= 4\n"
 						"+2 ~x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
 						"+2 ~x1 +1 ~x2 +1 x5 +1 x6 >= 2 ;\n"
@@ -903,15 +903,18 @@ int main() {
 					ConflictCounter weighted(cfg);
 					weighted.init();
 					weighted.prepare(body + "+1 x1 +1 x7 = 1 ;\n");
-					weighted.integerMipProof(source, true);
+					weighted.lpProof(source, true);
 				}
 				ConflictCounter counter(cfg);
 				counter.init();
-				counter.prepare("* #variable= 7 #constraint= 5\n"
-						"+1 ~x1 +1 x2 +1 x3 >= 1 ;\n+1 ~x1 +1 x2 +1 ~x3 >= 1 ;\n"
-						"+1 ~x1 +1 ~x2 +1 x3 >= 1 ;\n+1 ~x1 +1 ~x2 +1 ~x3 >= 1 ;\n"
+				// The first two rows contradict each other. The third adds enough
+				// slack to prevent a certificate from the sum of all three.
+				counter.prepare("* #variable= 7 #constraint= 4\n"
+						"+2 ~x1 +1 x2 +1 x3 +1 x4 >= 2 ;\n"
+						"+2 ~x1 +1 ~x2 +1 ~x3 +1 ~x4 >= 2 ;\n"
+						"+1 ~x1 +1 x2 +1 x5 +1 x6 >= 1 ;\n"
 						"+1 x1 +1 x7 = 1 ;\n");
-				counter.integerMipProof(source, false);
+				counter.lpProof(source, false);
 			}
 		}
 		for (bool stale : {false, true}) {

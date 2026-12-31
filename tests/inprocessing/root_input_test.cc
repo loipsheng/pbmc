@@ -23,7 +23,7 @@ int main() {
 			require(original.declared_vars == 7 && original.declared_rows == 99 &&
 					original.vars == 4 && original.active_vars == 2 && original.rows == 3 &&
 					original.equalities == 1 && original.terms == 8 && original.nnz == 2 &&
-					original.empty_rows == 2 && original.max_support == 2 &&
+					original.empty_rows == 2 && original.max_support == 2 && original.kc == 0 &&
 					original.max_degree == 1 && original.peak_entries == 6,
 					"original source statistics are not exact");
 			require(std::abs(original.density() - 1.0 / 6) < 1e-12 &&
@@ -94,8 +94,18 @@ int main() {
 					"x2147483647 -9223372036854775808 ~x1 -9223372036854775808 x1 >= 0 ;\n");
 			input.load(sparse);
 			require(input.root.vars == 2 && input.root.active_vars == 2 &&
-					input.root.nnz == 4 && input.root.incidence_wedges == 2 &&
+					input.root.nnz == 4 && input.root.kc == 1 && input.root.incidence_wedges == 2 &&
 					input.root.max_degree == 2, "sparse or extreme signed support differs");
+		}
+		{
+			GPMC::PBInstance input;
+			std::istringstream formula("* #variable= 4 #constraint= 99\n"
+					"x1 x2 x3 x4 = 2 ;\nx1 x2 >= 1 ;\n");
+			input.load(formula);
+			require(input.root.kc == 3, "Kc must count each original equality once");
+			std::istringstream empty("* #variable= 0 #constraint= 0\n");
+			input.load(empty);
+			require(input.root.kc == 0, "empty input must reset Kc");
 		}
 		for (const char* row : {"x1 >= 10", "2junk x1 >= 1 ;", "x1 >= 1a ;",
 				"x1 >= 1 ; x1 >= 0 ;", "x1 >= 1 ; extra", "1 2 x1 >= 1 ;"}) {
@@ -115,7 +125,7 @@ int main() {
 			std::istringstream formula(text.str());
 			input.load(formula);
 			require(input.root.rows == 45000 && input.root.nnz == 225000 &&
-					input.root.max_degree == 45000 && input.root.max_support == 5 &&
+					input.root.max_degree == 45000 && input.root.max_support == 5 && input.root.kc == 5 &&
 					input.root.peak_entries == 10 && input.root.density() == 1,
 					"large-m statistics or temporary memory grew incorrectly");
 			std::cout << "root metadata bytes=" << sizeof(GPMC::RootStats)

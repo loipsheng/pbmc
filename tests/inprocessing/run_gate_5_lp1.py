@@ -77,8 +77,6 @@ def check_case(
             raise AssertionError(f"{instance.name}: GLPK produced no candidate")
         if stat(sblp.stdout, "SB-LP implied", "SB-LP, SC-LP") == 0:
             raise AssertionError(f"{instance.name}: GLPK candidate was not committed")
-        if stat(sblp.stdout, "SB-LP implied", "SB-LP, SC-LP") == 0:
-            raise AssertionError(f"{instance.name}: no implication was committed")
 
 
 def backbone_formula(target_negated: bool, swap: bool, free_variables: int) -> str:
@@ -95,6 +93,14 @@ def backbone_formula(target_negated: bool, swap: bool, free_variables: int) -> s
     return f"* #variable= {count} #constraint= 4\n" + "\n".join(rows) + "\n"
 
 
+def lp_backbone_formula(target_negated=False, swap=False, free_variables=0):
+    # The two rows imply 2*target >= 1 even over the reals.
+    target = "~x1" if target_negated else "x1"
+    a, b = ("~x2", "x2") if swap else ("x2", "~x2")
+    return (f"* #variable= {2 + free_variables} #constraint= 2\n"
+            f"+1 {target} +1 {a} >= 1 ;\n+1 {target} +1 {b} >= 1 ;\n")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--solver", required=True, type=Path)
@@ -104,8 +110,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pbmc-gate5-lp1-") as directory:
         root = Path(directory)
         formulas = {
-            "positive.opb": backbone_formula(False, False, 0),
-            "negative.opb": backbone_formula(True, False, 0),
+            "positive.opb": lp_backbone_formula(),
+            "negative.opb": lp_backbone_formula(True),
+            "fractional.opb": backbone_formula(False, False, 0),
             "less_equal.opb": (
                 "* #variable= 3 #constraint= 4\n"
                 "+1 ~x1 +1 ~x2 +1 ~x3 <= 2 ;\n"
@@ -132,7 +139,9 @@ def main() -> int:
             (root / filename).write_text(formula)
 
         for filename in ("positive.opb", "negative.opb", "less_equal.opb", "equality.opb", "large_exact.opb"):
-            check_case(solver, root / filename)
+            check_case(solver, root / filename, require_candidate=filename in ("positive.opb", "negative.opb"))
+        # All four three-literal clauses admit x1=0, x2=x3=1/2.
+        check_case(solver, root / "fractional.opb", require_candidate=False)
         for cache in (0, 20):
             check_case(solver, root / "positive.opb", cache=cache)
 
@@ -140,7 +149,7 @@ def main() -> int:
         for index in range(12):
             instance = root / f"random_{index:02d}.opb"
             instance.write_text(
-                backbone_formula(
+                lp_backbone_formula(
                     target_negated=bool(rng.getrandbits(1)),
                     swap=bool(rng.getrandbits(1)),
                     free_variables=rng.randrange(0, 4),
